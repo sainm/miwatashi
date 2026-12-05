@@ -442,3 +442,7 @@ Rust 1.90.0・PostgreSQL 18.4 で `cargo test --locked --manifest-path backend/C
 ## 外部ナレッジ MCP 検索
 
 PostgreSQL 18.4 で Rust 108 件、Playwright の原型テスト 11 件、フロントエンドビルドが合格。さらに製品モードのブラウザーから Rust API と合成 stdio MCP を通し、同じ入力で命中、検索成功 0 件、取得不可の 3/3 を確認した。固定版、出典位置、`Cache-Control: no-store` を確認。Rust テストでは、別版応答の拒否、接続に属さない Snapshot の拒否、未設定を無命中と混同しないことも確認した。実企業 KB、Graph 探索、Run への外部根拠保存は未検証。
+
+## 外部ナレッジの関係探索
+
+Rust 110 件、Playwright の原型テスト 11 件、フロントエンドビルドが合格。製品モードでは合成 MCP を通し、JSP → Java → DB の出典付きの辺 2/2、深さ 1 なら 1 辺のみ、指定方向での無命中、DB 取得不可時の部分結果（JSP → Java を保持）を確認した。範囲外の辺・版違い・起点違いは Rust テストで拒否を確認。実 KB の根拠品質や業務影響の網羅性は検証していない。

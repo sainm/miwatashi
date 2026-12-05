@@ -3,6 +3,7 @@ import { Database, Search } from 'lucide-react'
 import { listKnowledgeConnections, listKnowledgeSnapshots, searchExternalKnowledge } from '../../api/client'
 import { describeApiError } from '../../api/errors'
 import type { ExternalKnowledgeSearch } from '../../api/schemas'
+import { ExternalGraph } from './external-graph'
 import { Badge, Button, Empty, Field, Notice, Panel } from '../../ui/components'
 
 type Connections = Awaited<ReturnType<typeof listKnowledgeConnections>>
@@ -110,6 +111,9 @@ function SnapshotSearch({ projectId, connectionId }: { projectId: string; connec
             <thead><tr><th>資料</th><th>出典位置</th><th>抜粋</th></tr></thead>
             <tbody>{result.response.hits.map((hit, index) => <tr key={`${hit.sourceId}:${hit.locator}:${index}`}><td>{hit.title}<small className="block">{hit.sourceId}</small></td><td>{hit.locator}</td><td>{hit.excerpt}</td></tr>)}</tbody>
           </table></div>}
+      {result.response.state === 'matched' && <ExternalGraph
+        projectId={projectId} connectionId={connectionId} snapshotId={result.response.snapshotId}
+        snapshotKey={result.response.snapshotKey} sources={result.response.hits}/>}
     </section>}
   </>
 }

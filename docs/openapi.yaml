@@ -1875,6 +1875,78 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots/{snapshotId}/graph:
+    post:
+      tags: [knowledge]
+      operationId: traceKnowledgeSnapshot
+      summary: 固定 Snapshot から出典付きの関係を読み取り専用で探索
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ConnectionIdPath'
+        - name: snapshotId
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceId, direction, depth]
+              properties:
+                sourceId: { type: string, minLength: 1, maxLength: 200 }
+                direction: { type: string, enum: [incoming, outgoing, both] }
+                depth: { type: integer, minimum: 1, maximum: 3 }
+      responses:
+        '200':
+          description: 出典付き関係、部分結果、無命中、取得不可のいずれか
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshotId, snapshotKey, sourceId, direction, depth, state, unavailableReason, edges, gaps, truncated]
+                properties:
+                  snapshotId: { type: integer, format: int64 }
+                  snapshotKey: { type: string }
+                  sourceId: { type: string }
+                  direction: { type: string, enum: [incoming, outgoing, both] }
+                  depth: { type: integer, minimum: 1, maximum: 3 }
+                  state: { type: string, enum: [matched, partial, no_match, source_unavailable] }
+                  unavailableReason: { type: [string, 'null'] }
+                  edges:
+                    type: array
+                    maxItems: 24
+                    items:
+                      type: object
+                      required: [from, to, relation, evidenceSourceId, locator, excerpt]
+                      properties:
+                        from: { type: string, maxLength: 200 }
+                        to: { type: string, maxLength: 200 }
+                        relation: { type: string, maxLength: 100 }
+                        evidenceSourceId: { type: string, maxLength: 200 }
+                        locator: { type: string, maxLength: 400 }
+                        excerpt: { type: string, maxLength: 1200 }
+                  gaps:
+                    type: array
+                    maxItems: 24
+                    items:
+                      type: object
+                      required: [sourceId, reason]
+                      properties:
+                        sourceId: { type: string }
+                        reason: { type: string, maxLength: 300 }
+                  truncated: { type: boolean }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/runs/{runId}/external-evidence:
     post:
       tags: [knowledge]

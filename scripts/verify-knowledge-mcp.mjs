@@ -13,7 +13,7 @@ try {
     return response.json()
   }
   const connection = await post(root, { requestId: 'verify-mcp-connection', kind: 'external_kb', refKey: 'synthetic-readonly', displayName: '合成資料 MCP' })
-  for (const snapshotKey of ['synthetic-complete', 'synthetic-empty', 'synthetic-unavailable']) {
+  for (const snapshotKey of ['synthetic-complete', 'synthetic-empty', 'synthetic-unavailable', 'synthetic-partial']) {
     await post(`${root}/${connection.id}/snapshots`, { requestId: snapshotKey, snapshotKey })
   }
   await page.goto('/#/explore')
@@ -37,6 +37,34 @@ try {
     await expect(output).toContainText(expected)
     await expect(output.getByRole('row')).toHaveCount(rows)
   }
+  const graph = page.getByRole('region', { name: '外部ナレッジの関係探索' })
+  for (const [snapshot, sourceId, depth, expected, rows] of [
+    ['synthetic-complete', 'screen.jsp', '2', 'schema.sql', 3],
+    ['synthetic-complete', 'screen.jsp', '1', 'Check.java', 2],
+    ['synthetic-complete', 'schema.sql', '2', '関係は 0 件', 0],
+    ['synthetic-partial', 'screen.jsp', '2', 'DB 定義を取得できません', 2],
+  ]) {
+    await scope.selectOption({ label: snapshot })
+    await page.getByRole('button', { name: '外部ナレッジを検索' }).click()
+    await expect(output).toContainText(snapshot)
+    await graph.getByLabel('探索の起点').selectOption(sourceId)
+    await graph.getByLabel('探索の深さ').selectOption(depth)
+    await graph.getByRole('button', { name: '関係を探索' }).click()
+    await expect(graph).toContainText(expected)
+    await expect(graph.getByRole('row')).toHaveCount(rows)
+    if (rows > 0) {
+      await expect(graph.getByRole('img', { name: '固定版の関係グラフ' })).toBeVisible()
+      await expect(graph.locator('summary').first()).toContainText('screen.jsp:1')
+      await expect(graph.getByRole('row').nth(1)).toContainText('Check.java')
+      if (rows === 3) {
+        await expect(graph.getByRole('row').nth(2)).toContainText('schema.sql')
+        await expect(graph.locator('summary').nth(1)).toContainText('Check.java:1')
+      } else {
+        await expect(graph.getByRole('row').nth(1)).not.toContainText('schema.sql')
+      }
+    }
+  }
+  console.log('製品モード: 関係の深さ、2 本の出典付きの辺、無命中、一部取得と不明箇所を確認')
   console.log('製品モード: 命中・成功 0 件・取得不可 3/3、出典位置・固定版の表示、no-store を確認')
 } finally {
   await browser.close()

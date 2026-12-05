@@ -495,6 +495,35 @@ export const externalKnowledgeSearchSchema = z.object({
   : hits.length === 0 && (state === 'no_match' ? unavailableReason === null : !!unavailableReason))
 export type ExternalKnowledgeSearch = z.infer<typeof externalKnowledgeSearchSchema>
 
+export const knowledgeGraphDirectionSchema = z.enum(['incoming', 'outgoing', 'both'])
+export type KnowledgeGraphDirection = z.infer<typeof knowledgeGraphDirectionSchema>
+
+export const externalKnowledgeGraphSchema = z.object({
+  snapshotId: positiveInteger,
+  snapshotKey: z.string(),
+  sourceId: z.string(),
+  direction: knowledgeGraphDirectionSchema,
+  depth: z.number().int().min(1).max(3),
+  state: z.enum(['matched', 'partial', 'no_match', 'source_unavailable']),
+  unavailableReason: z.string().nullable(),
+  edges: z.array(z.object({
+    from: z.string(),
+    to: z.string(),
+    relation: z.string(),
+    evidenceSourceId: z.string(),
+    locator: z.string(),
+    excerpt: z.string(),
+  })).max(24),
+  gaps: z.array(z.object({ sourceId: z.string(), reason: z.string() })).max(24),
+  truncated: z.boolean(),
+}).refine(({ state, edges, gaps, truncated, unavailableReason }) => {
+  const hasGap = gaps.length > 0 || truncated
+  if (state === 'partial') return hasGap && unavailableReason === null
+  if (state === 'matched') return edges.length > 0 && !hasGap && unavailableReason === null
+  return edges.length === 0 && !hasGap && (state === 'no_match' ? unavailableReason === null : !!unavailableReason)
+})
+export type ExternalKnowledgeGraph = z.infer<typeof externalKnowledgeGraphSchema>
+
 export const knowledgeSnapshotSchema = z.object({
   id: z.number().int().positive(),
   snapshotKey: z.string(),

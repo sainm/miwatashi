@@ -568,6 +568,17 @@ async fn knowledge_connection_snapshot_evidence_and_review() {
     let (status, _) = call(harness.address, "POST", &search_path, Some(json!({"query":"   "}))).await;
     assert_eq!(status, 400);
 
+    let graph_path = format!(
+        "/api/projects/{project_id}/knowledge/connections/{connection_id}/snapshots/{snapshot_id}/graph"
+    );
+    let (status, graph) = call(harness.address, "POST", &graph_path,
+        Some(json!({"sourceId":"screen.jsp","direction":"outgoing","depth":2}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(graph["state"], "source_unavailable");
+    let (status, _) = call(harness.address, "POST", &graph_path,
+        Some(json!({"sourceId":"screen.jsp","direction":"outgoing","depth":4}))).await;
+    assert_eq!(status, 400);
+
     let run_id = create_run(&harness, &project_id, "run-1").await;
     let evidence_path = format!("/api/runs/{run_id}/external-evidence?projectId={project_id}");
     let (status, evidence) = call(

@@ -1,4 +1,5 @@
 mod error;
+mod graph;
 mod models;
 mod search;
 mod store;
@@ -158,14 +159,7 @@ async fn search_snapshot(
     let snapshot_id = support::parse_id(&snapshot_id, "snapshotId")?;
     let query = request.query.trim();
     support::validate_required_text(query, 500, "query")?;
-    authorize(&state, &project_id, &support::READ_ROLES).await?;
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT c.kind, c.ref_key, s.snapshot_key
-         FROM knowledge_connections c JOIN knowledge_snapshots s ON s.connection_id = c.id
-         WHERE c.project_id = $1 AND c.id = $2 AND s.id = $3",
-    ).bind(&project_id).bind(connection_id).bind(snapshot_id)
-        .fetch_optional(state.store.pool()).await?;
-    let (kind, key, snapshot_key) = row.ok_or_else(|| support::not_found("スナップショットが見つかりません。"))?;
+    let (kind, key, snapshot_key) = resolve_snapshot(&state, &project_id, connection_id, snapshot_id).await?;
     let result = if kind != "external_kb" {
         Err(search::Failure::Unconfigured)
     } else {
@@ -180,6 +174,19 @@ async fn search_snapshot(
         Err(error) => ("source_unavailable", Some(error.code()), Vec::new()),
     };
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(SearchBody { snapshot_id, snapshot_key, state, unavailable_reason, hits })))
+}
+
+async fn resolve_snapshot(
+    state: &AppState, project_id: &str, connection_id: i64, snapshot_id: i64,
+) -> Result<(String, String, String), KnowledgeError> {
+    authorize(state, project_id, &support::READ_ROLES).await?;
+    sqlx::query_as(
+        "SELECT c.kind, c.ref_key, s.snapshot_key
+         FROM knowledge_connections c JOIN knowledge_snapshots s ON s.connection_id = c.id
+         WHERE c.project_id = $1 AND c.id = $2 AND s.id = $3",
+    ).bind(project_id).bind(connection_id).bind(snapshot_id)
+        .fetch_optional(state.store.pool()).await?
+        .ok_or_else(|| support::not_found("スナップショットが見つかりません。").into())
 }
 
 async fn add_external_evidence(
@@ -316,6 +323,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots/{snapshotId}/search",
             post(search_snapshot),
+        )
+        .route(
+            "/api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots/{snapshotId}/graph",
+            post(graph::trace_snapshot),
         )
         .route("/api/runs/{id}/external-evidence", post(add_external_evidence))
         .route(

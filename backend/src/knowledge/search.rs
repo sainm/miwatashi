@@ -9,7 +9,6 @@ use tokio::{
 };
 
 const VERSION: &str = "2025-06-18";
-const TOOL: &str = "search_knowledge";
 const MAX_FRAME: usize = 128 * 1024;
 const MAX_HITS: usize = 20;
 static SLOTS: Semaphore = Semaphore::const_new(4);
@@ -45,13 +44,19 @@ impl Binding {
     }
 
     pub(super) async fn search(&self, snapshot: &str, query: &str) -> Result<Vec<Hit>, Failure> {
-        let _permit = SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
-        let result = tokio::time::timeout(Duration::from_secs(5), self.request(snapshot, query))
-            .await.map_err(|_| Failure::Timeout)??;
+        let result = self.call_tool("search_knowledge", json!({
+            "snapshotKey": snapshot, "query": query, "limit": MAX_HITS,
+        })).await?;
         validate_result(result, snapshot)
     }
 
-    async fn request(&self, snapshot: &str, query: &str) -> Result<Value, Failure> {
+    pub(super) async fn call_tool(&self, tool: &'static str, arguments: Value) -> Result<Value, Failure> {
+        let _permit = SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
+        tokio::time::timeout(Duration::from_secs(5), self.request(tool, arguments))
+            .await.map_err(|_| Failure::Timeout)?
+    }
+
+    async fn request(&self, tool: &'static str, arguments: Value) -> Result<Value, Failure> {
         // Only an operator-configured program can run; requests cannot change executable or args.
         let mut command = Command::new(&self.command);
         command.args(&self.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped())
@@ -72,9 +77,7 @@ impl Binding {
             return Err(Failure::InvalidResponse);
         }
         rpc.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await?;
-        rpc.call(2, "tools/call", json!({
-            "name": TOOL, "arguments": {"snapshotKey": snapshot, "query": query, "limit": MAX_HITS}
-        })).await
+        rpc.call(2, "tools/call", json!({"name":tool,"arguments":arguments})).await
     }
 }
 
@@ -159,13 +162,17 @@ struct SourceResults {
     hits: Vec<Hit>,
 }
 
-fn validate_result(result: Value, snapshot: &str) -> Result<Vec<Hit>, Failure> {
+pub(super) fn structured_content(result: Value) -> Result<Value, Failure> {
     match result.get("isError") {
         Some(Value::Bool(true)) => return Err(Failure::Unavailable),
         Some(Value::Bool(false)) | None => {}
         _ => return Err(Failure::InvalidResponse),
     }
-    let contents = result.get("structuredContent").cloned().ok_or(Failure::InvalidResponse)?;
+    result.get("structuredContent").cloned().ok_or(Failure::InvalidResponse)
+}
+
+fn validate_result(result: Value, snapshot: &str) -> Result<Vec<Hit>, Failure> {
+    let contents = structured_content(result)?;
     let output: SourceResults = serde_json::from_value(contents).map_err(|_| Failure::InvalidResponse)?;
     if output.snapshot_key != snapshot || output.hits.len() > MAX_HITS || output.hits.iter().any(|hit| {
         !valid(&hit.source_id, 200) || !valid(&hit.title, 200)
@@ -176,7 +183,7 @@ fn validate_result(result: Value, snapshot: &str) -> Result<Vec<Hit>, Failure> {
     Ok(output.hits)
 }
 
-fn valid(value: &str, max: usize) -> bool {
+pub(super) fn valid(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max
         && !value.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
 }

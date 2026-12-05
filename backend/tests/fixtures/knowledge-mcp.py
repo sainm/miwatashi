@@ -14,6 +14,36 @@ HITS = [
 ]
 
 
+EDGES = [
+    {"from": "screen.jsp", "to": "Check.java", "relation": "呼出",
+     "evidenceSourceId": "screen.jsp", "locator": "screen.jsp:1", "excerpt": HITS[0]["excerpt"]},
+    {"from": "Check.java", "to": "schema.sql", "relation": "参照",
+     "evidenceSourceId": "Check.java", "locator": "Check.java:1", "excerpt": HITS[1]["excerpt"]},
+]
+
+
+def trace(snapshot, args):
+    root = args["sourceId"]
+    frontier, seen, selected = {root}, {root}, []
+    pool = EDGES[:1] if snapshot == "synthetic-partial" else EDGES
+    for _ in range(args["depth"]):
+        discovered = set()
+        for edge in pool:
+            if edge["from"] in frontier and args["direction"] != "incoming":
+                discovered.add(edge["to"])
+            elif edge["to"] in frontier and args["direction"] != "outgoing":
+                discovered.add(edge["from"])
+            else:
+                continue
+            if edge not in selected:
+                selected.append(edge)
+        frontier = discovered - seen
+        seen.update(frontier)
+    return {"snapshotKey": snapshot, "sourceId": root, "edges": selected, "truncated": False,
+            "gaps": [{"sourceId": "Check.java", "reason": "DB 定義を取得できません。"}]
+            if snapshot == "synthetic-partial" and "Check.java" in seen else []}
+
+
 def send(request, result):
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
@@ -29,14 +59,26 @@ for frame in sys.stdin:
     elif method == "notifications/initialized":
         initialized = True
     elif method == "tools/call":
-        assert initialized and request["params"]["name"] == "search_knowledge"
+        assert initialized
+        tool = request["params"]["name"]
         args = request["params"]["arguments"]
         snapshot = args["snapshotKey"]
-        assert args["limit"] == 20
-        if snapshot not in ("synthetic-complete", "synthetic-empty", "synthetic-wrong-snapshot"):
+        if snapshot not in ("synthetic-complete", "synthetic-partial", "synthetic-empty", "synthetic-wrong-snapshot"):
             send(request, {"isError": True, "content": [{"type": "text", "text": "資料が取得できません。"}]})
+        elif tool == "trace_knowledge":
+            assert args["limit"] == 24
+            output = trace(snapshot, args)
+            if snapshot == "synthetic-empty":
+                output["edges"] = []
+            send(request, {"content": [], "structuredContent": output})
         else:
-            hits = HITS if snapshot == "synthetic-complete" and "入力チェック" in args["query"] else []
+            assert tool == "search_knowledge" and args["limit"] == 20
+            hits = []
+            if "入力チェック" in args["query"]:
+                if snapshot == "synthetic-complete":
+                    hits = HITS
+                elif snapshot == "synthetic-partial":
+                    hits = HITS[:2]
             send(request, {"content": [], "structuredContent": {
                 "snapshotKey": "other-version" if snapshot == "synthetic-wrong-snapshot" else snapshot,
                 "hits": hits,

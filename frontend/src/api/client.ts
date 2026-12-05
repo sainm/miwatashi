@@ -21,6 +21,7 @@ import {
   investigationPlanSchema,
   investigationDashboardSchema,
   externalKnowledgeSearchSchema,
+  externalKnowledgeGraphSchema,
   knowledgeConnectionSchema,
   knowledgeSnapshotSchema,
   messageSchema,
@@ -802,6 +803,16 @@ export async function listKnowledgeSnapshots(projectId: string, connectionId: nu
 export async function searchExternalKnowledge(projectId: string, connectionId: number, snapshotId: number, query: string, signal?: AbortSignal) {
   return (await send(`/api/projects/${encodeURIComponent(projectId)}/knowledge/connections/${connectionId}/snapshots/${snapshotId}/search`, {
     method: 'POST', body: { query }, schema: externalKnowledgeSearchSchema, signal,
+  })).data
+}
+
+export async function traceExternalKnowledge(
+  projectId: string, connectionId: number, snapshotId: number,
+  body: { sourceId: string; direction: import('./schemas').KnowledgeGraphDirection; depth: number },
+  signal?: AbortSignal,
+) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/knowledge/connections/${connectionId}/snapshots/${snapshotId}/graph`, {
+    method: 'POST', body, schema: externalKnowledgeGraphSchema, signal,
   })).data
 }
 
