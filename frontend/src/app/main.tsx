@@ -22,6 +22,8 @@ import { AssetList, AssetEditor } from '../features/studio/assets'
 import { AssetStudioProduct } from '../features/studio/asset-product'
 import { Projects } from '../features/management/projects'
 import { Plugins } from '../features/management/plugins'
+import { MarketProduct } from '../features/management/market-product'
+import { GrantsProduct } from '../features/management/grants-product'
 import { Evals } from '../features/management/evals'
 import { Settings } from '../features/management/settings'
 import { Dashboard } from '../features/investigation/dashboard'
@@ -64,8 +66,8 @@ function screen(path: string) {
       ? <AssetStudioProduct key={`agent-${id ?? 'list'}`} kind="agent" id={id}/>
       : id ? <AssetEditor id={id} key={id} kind="agent"/> : <AssetList kind="agent"/>
     case 'projects': return <Projects/>
-    case 'plugins': return <Plugins key="plugins"/>
-    case 'market': return <Plugins key="market" market/>
+    case 'plugins': return isProductMode ? <GrantsProduct key="plugins-product"/> : <Plugins key="plugins"/>
+    case 'market': return isProductMode ? <MarketProduct key="market-product"/> : <Plugins key="market" market/>
     case 'reviews': return <Reviews/>
     case 'evals': return <Evals/>
     case 'settings': return <Settings/>
@@ -109,7 +111,7 @@ function AppShell() {
         <div className="top-actions">{isProductMode && <ApiStatus/>}<Badge tone={isProductMode ? 'blue' : 'gold'}>{modeLabels[appMode].badge}</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
       </header>
       <main className="content" id="page-content" tabIndex={-1}>
-        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && <Notice tone="gold">{demoScreenNotice}</Notice>}
+        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && !path.startsWith('/market') && !path.startsWith('/plugins') && <Notice tone="gold">{demoScreenNotice}</Notice>}
         <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense>
       </main>
     </div>

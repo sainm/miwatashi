@@ -15,12 +15,16 @@ import {
   findingSchema,
   healthSchema,
   localSourceSchema,
+  marketPackageSchema,
+  marketReleaseSchema,
+  marketSubmissionSchema,
+  pluginGrantSchema,
   projectSettingsSchema,
   runEventSchema,
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, ProjectSettings, Run, RunEvent, SearchResult, Target } from './schemas'
+import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, ProjectSettings, Run, RunEvent, SearchResult, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
@@ -420,6 +424,115 @@ export async function getAssetSuggestion(
 ): Promise<AssetSuggestion> {
   const { data } = await send(`/api/projects/${projectId}/assets/${assetId}/suggestions/${suggestionId}`, {
     schema: assetSuggestionSchema,
+    signal,
+  })
+  return data
+}
+
+export async function listMarketPackages(projectId: string, signal?: AbortSignal): Promise<MarketPackage[]> {
+  const { data } = await send(`/api/projects/${projectId}/market/packages`, { schema: z.array(marketPackageSchema), signal })
+  return data
+}
+
+export async function createMarketPackage(
+  projectId: string,
+  input: { name: string; category: string; semver: string; draft: Record<string, unknown>; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<MarketPackage>> {
+  const { status, data } = await send(`/api/projects/${projectId}/market/packages`, {
+    method: 'POST',
+    schema: marketPackageSchema,
+    body: {
+      requestId: input.requestId ?? newRequestId(),
+      name: input.name,
+      category: input.category,
+      semver: input.semver,
+      draft: input.draft,
+    },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function createMarketSubmission(
+  projectId: string,
+  packageId: number,
+  input: { revision: number; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<MarketSubmission>> {
+  const { status, data } = await send(`/api/projects/${projectId}/market/packages/${packageId}/submissions`, {
+    method: 'POST',
+    schema: marketSubmissionSchema,
+    body: { requestId: input.requestId ?? newRequestId(), revision: input.revision },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function decideMarketSubmission(
+  projectId: string,
+  submissionId: number,
+  input: { decision: 'approved' | 'returned'; comment?: string; requestId?: string },
+  signal?: AbortSignal,
+): Promise<MarketSubmission> {
+  const { data } = await send(`/api/projects/${projectId}/market/submissions/${submissionId}/decision`, {
+    method: 'POST',
+    schema: marketSubmissionSchema,
+    body: {
+      requestId: input.requestId ?? newRequestId(),
+      decision: input.decision,
+      ...(input.comment === undefined ? {} : { comment: input.comment }),
+    },
+    signal,
+  })
+  return data
+}
+
+/** 承認済みの配布版を探す。プロジェクト単位の認可を通らない全体のカタログ。 */
+export async function listMarketReleases(
+  query: { category?: string; q?: string } = {},
+  signal?: AbortSignal,
+): Promise<MarketRelease[]> {
+  const params: Record<string, string> = {}
+  if (query.category) params.category = query.category
+  if (query.q) params.q = query.q
+  const { data } = await send('/api/market/releases', { schema: z.array(marketReleaseSchema), query: params, signal })
+  return data
+}
+
+export async function listPluginGrants(projectId: string, signal?: AbortSignal): Promise<PluginGrant[]> {
+  const { data } = await send(`/api/projects/${projectId}/grants`, { schema: z.array(pluginGrantSchema), signal })
+  return data
+}
+
+export async function createPluginGrant(
+  projectId: string,
+  input: { marketReleaseId: number; consent: Record<string, unknown>; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<PluginGrant>> {
+  const { status, data } = await send(`/api/projects/${projectId}/grants`, {
+    method: 'POST',
+    schema: pluginGrantSchema,
+    body: {
+      requestId: input.requestId ?? newRequestId(),
+      marketReleaseId: input.marketReleaseId,
+      consent: input.consent,
+    },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function updatePluginGrant(
+  projectId: string,
+  grantId: number,
+  input: { revision: number; state: 'enabled' | 'disabled' | 'revoked' },
+  signal?: AbortSignal,
+): Promise<PluginGrant> {
+  const { data } = await send(`/api/projects/${projectId}/grants/${grantId}`, {
+    method: 'PATCH',
+    schema: pluginGrantSchema,
+    body: { revision: input.revision, state: input.state },
     signal,
   })
   return data

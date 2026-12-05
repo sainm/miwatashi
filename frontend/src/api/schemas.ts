@@ -235,6 +235,54 @@ export const assetSchema = z.object({
   updatedAt: timestamp,
 })
 
+export const submissionStateSchema = z.enum(['submitted', 'approved', 'returned'])
+
+export const marketPackageSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  name: z.string(),
+  category: z.string(),
+  semver: z.string(),
+  draft: jsonObject,
+  revision: positiveInteger,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+})
+
+export const marketSubmissionSchema = z.object({
+  id: positiveInteger,
+  packageId: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  state: submissionStateSchema,
+  submittedBy: z.string().optional(),
+  reviewerId: z.string().nullable().optional(),
+  comment: z.string().nullable().optional(),
+  createdAt: timestamp,
+  decidedAt: timestamp.nullable().optional(),
+})
+
+export const marketReleaseSchema = z.object({
+  id: positiveInteger,
+  packageId: positiveInteger,
+  releaseNo: positiveInteger,
+  contentHash: z.string(),
+  content: jsonObject,
+  assetVersionIds: z.array(positiveInteger),
+  publishedAt: timestamp,
+})
+
+export const pluginGrantSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  marketReleaseId: positiveInteger,
+  state: z.enum(['enabled', 'disabled', 'revoked']),
+  consent: jsonObject,
+  revision: positiveInteger,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+})
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -278,5 +326,10 @@ export type AssetValidation = z.infer<typeof assetValidationSchema>
 export type AssetTrial = z.infer<typeof assetTrialSchema>
 export type AssetRelease = z.infer<typeof assetReleaseSchema>
 export type AssetSuggestion = z.infer<typeof assetSuggestionSchema>
+export type SubmissionState = z.infer<typeof submissionStateSchema>
+export type MarketPackage = z.infer<typeof marketPackageSchema>
+export type MarketSubmission = z.infer<typeof marketSubmissionSchema>
+export type MarketRelease = z.infer<typeof marketReleaseSchema>
+export type PluginGrant = z.infer<typeof pluginGrantSchema>
 export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
 export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>

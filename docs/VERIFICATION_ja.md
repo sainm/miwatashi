@@ -211,7 +211,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 草案生成 | 合格。生成ランタイムが未接続のため `state=failed`／`failureCode=runtime_unconfigured` を保存して 202 を返す。`baseRevision` が現在の revision と違う場合は 409 `revision_conflict`、未知の suggestion は 404 |
 | イベント | 対象外。契約は制作資産のイベントを定めておらず、資産の履歴は `asset_validations`／`asset_trials`／`asset_releases`／`asset_suggestions` の各テーブルで追う（`run_events` は Run 専用） |
 | 画面 | 接続済み。製品モードの `#/skills`／`#/mcp`／`#/agents` を `frontend/src/features/studio/asset-product.tsx` で実 API に接続した（詳細は「制作資産スタジオの画面実機確認」） |
-| 残件 | 隔離試行ワーカーと草案生成ランタイム（`blocked`／`failed` を成功へ変えないため公開はできない）、市場（5 操作）、メンバー（2）、プロファイル（4）、利用許可（3）の 14 操作 |
+| 残件 | 隔離試行ワーカーと草案生成ランタイム（`blocked`／`failed` を成功へ変えないため公開はできない）。市場・利用許可・メンバー・プロファイルの操作は実装済み |
 
 ## 市場 API（パッケージ・申請・審査・カタログ）（2026-12-05）
 
@@ -228,8 +228,8 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 配布版 | 合格。承認で `market_releases` に releaseNo 1 を発行し、`market_release_assets` に構成資産版を記録。公開前に申請時の `contentHash`（草案のハッシュ）と現在のパッケージを照合し、一致しなければ 422。`contentHash` は `content`（name／category／semver／draft）のハッシュ |
 | カタログ検索 | 合格。`category` は完全一致、`q` は name と summary の部分一致（大文字小文字無視、`%`／`_`／`\` はエスケープ）。121 文字の `q` は 400 `invalid_input`。上限 200 件 |
 | 差し戻し | 合格。200 `returned` を保存し、配布版は作らない。同じ revision・同じ内容での再申請は 409 `request_conflict`（`market_submissions` の一意制約） |
-| 画面 | 未接続。`frontend/src/features/management/market-publishing.tsx` はデモのまま |
-| 残件 | 契約にパッケージ下書きの更新と申請一覧の操作がないため、差し戻し後の再申請は新しい semver のパッケージ作成が必要。導入（`grants` 3 操作）、メンバー 2、プロフィール 4 の計 9 操作が未実装 |
+| 画面 | 接続済み。製品モードの `#/market` を `frontend/src/features/management/market-product.tsx` で実 API に接続した（詳細は「市場・利用許可の画面実機確認」） |
+| 残件 | 契約にパッケージ下書きの更新と申請一覧の操作がないため、差し戻し後の再申請は新しい semver のパッケージ作成が必要。導入（`grants` 3 操作）、メンバー 2、プロフィール 4 は実装済み |
 
 ## 利用許可 API（導入・有効化・撤回）（2026-12-05）
 
@@ -242,8 +242,8 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | プロジェクト単位 | 合格。別プロジェクトは同じ配布版を許可できる。他プロジェクトの許可 ID は 404 |
 | 状態変更 | 合格。`enabled`→`disabled`（revision 2）→`enabled`（3）→`revoked`（4）。古い revision は 409 `revision_conflict`、同じ状態への変更と撤回後の変更は 422 `invalid_transition`、不正な `state` は 400。変更ごとに `plugin_grant_events` へ履歴を追加（4 件） |
 | 撤回の終端 | 合格。撤回後は同じ配布版を再導入できない（`plugin_grants` の `(project_id, market_release_id)` 一意制約） |
-| 画面 | 未接続。`frontend/src/features/management/plugins.tsx` はデモのまま |
-| 残件 | 利用時の権限再確認（実行・Engine 参照時に許可状態を再確認する経路）と `engine_release_market_assets` への記録は未実装。メンバー 2、プロフィール 4 の計 6 操作が未実装 |
+| 画面 | 接続済み。製品モードの `#/plugins` を `frontend/src/features/management/grants-product.tsx` で実 API に接続した（詳細は「市場・利用許可の画面実機確認」） |
+| 残件 | 利用時の権限再確認（実行・Engine 参照時に許可状態を再確認する経路）と `engine_release_market_assets` への記録は未実装。メンバー 2、プロフィール 4 は実装済み |
 
 ## メンバー API（2026-12-05）
 
@@ -257,7 +257,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 存在しない利用者 | 合格。404 `not_found`。契約に利用者作成の操作がないため、存在しない `subjectId` は自動作成しない（勝手な身份へ権限を付与しない） |
 | 権限 | 追加はプロジェクト管理者のみ。一覧は reader 以上 |
 | 画面 | 未接続 |
-| 残件 | プロフィールの 4 操作が未実装。利用者の招待・作成は契約にない |
+| 残件 | プロフィールの 4 操作は実装済み。利用者の招待・作成は契約にない |
 
 ## プロファイル API（2026-12-05）
 
@@ -271,7 +271,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 最新版 | 作成直後は `latestVersionId` が null。版の一覧と公開は次段階 |
 | 権限 | 作成は author 以上、一覧は reader 以上 |
 | 画面 | 未接続 |
-| 残件 | プロファイル版の 2 操作（`listProfileVersions`／`createProfileVersion`）が未実装 |
+| 残件 | プロファイル版の 2 操作（`listProfileVersions`／`createProfileVersion`）は実装済み。画面は未接続 |
 
 ## プロファイル版 API と契約の全操作（2026-12-05）
 
@@ -287,7 +287,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 設定からの参照 | 合格。公開した版を `PUT /api/projects/{projectId}/settings` の `profileVersionId` に指定でき、設定に保存される |
 | 権限 | 公開は author 以上、一覧は reader 以上 |
 | 画面 | 未接続 |
-| 残件 | 契約上の未実装は 0。画面接続は制作資産まで完了し、市場・利用許可・メンバー・プロファイルが未接続。隔離試行ワーカー、草案生成ランタイム、Evals 実行ワーカー、報告の Markdown 出力、正式 KB 反映は未実装 |
+| 残件 | 契約上の未実装は 0。画面接続は制作資産・市場・利用許可まで完了し、メンバー・プロファイルが未接続。隔離試行ワーカー、草案生成ランタイム、Evals 実行ワーカー、報告の Markdown 出力、正式 KB 反映は未実装 |
 
 
 ## 制作資産スタジオの画面実機確認（2026-12-05）
@@ -310,3 +310,21 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | Agent の参照版 | 合格。公開版がない場合は「選択できる公開版はありません。」を表示する。参照版の一覧は同一プロジェクト内の Skill／MCP の公開版から作る |
 | 実行時エラー | 合格。ページエラー、コンソールエラー、API の 4xx／5xx は 0 件（`favicon.ico` の 404 は既存の未設定で無関係） |
 | 残件 | 検証・試行の結果を一覧する API が契約にないため、画面の再読み込みで状態が失われる。公開版の発行は隔離試行ワーカーが接続されるまで UI から実行できない。市場・利用許可・メンバー・プロファイルの画面接続は未実装 |
+
+## 市場・利用許可の画面実機確認（2026-12-05）
+
+製品モード（`?mode=product`）の `#/market` と `#/plugins` を市場 API・利用許可 API に接続した（`frontend/src/features/management/market-product.tsx`、`grants-product.tsx`、`market-shared.ts`）。`npm run typecheck` と `npm run build` は成功し、実 API（`cargo run`）＋ `npx vite --mode app` の組み合わせで Chrome 実機から 11 項目を確認した。既存のデモモード受入テスト（`npm test`）は 11 件すべて合格した。
+
+| 検証項目 | 結果 |
+|---|---|
+| 製品モードで開く | 合格。`プラグイン市場`／`プラグイン` が実 API のプロジェクト選択で開き、デモ注記は表示されない |
+| 審査前の非表示 | 合格。出品申請前のパッケージは `GET /api/market/releases` の検索に出ず、「該当するパッケージがありません」を表示する |
+| パッケージ作成 | 合格。名前・カテゴリ・バージョン・説明・収録する公開版・要求能力を入力して作成し、一覧に「未申請」で並ぶ。作成時に草案の不足を画面で先に示す |
+| 申請 | 合格。「審査に提出」で `submitted` になり、状態が「申請中」に変わる。パッケージの revision をそのまま送る |
+| 審査 | 合格。審査コメント付きで承認すると `approved` になり、状態が「公開済み」に変わる。承認後にカタログ検索へ出ると、配布版 release 1 が並ぶ |
+| カタログ検索 | 合格。`q` は名前と概要の部分一致、`category` は完全一致。別カテゴリでは 0 件になる |
+| 同意の強制 | 合格。要求能力に同意するまで「同意して許可を付与」は無効で、未同意の能力を一覧する。同意後に付与すると `enabled` で記録される |
+| 状態変更 | 合格。`enabled`→`disabled`→`enabled`→`revoked` を順に実行でき、状態が通知とバッジに反映される |
+| 撤回の終端 | 合格。撤回後は「撤回」「導入と権限を確認」の導線が出ない（再導入できない） |
+| 実行時エラー | 合格。ページエラー、コンソールエラー、API の 4xx／5xx は 0 件（`favicon.ico` の 404 は既存の未設定で無関係） |
+| 残件 | 契約に申請一覧の操作がないため、申請中の内容は画面の再読み込みで失われる（画面で明示）。パッケージの下書きを更新する操作がないため、差し戻し後の再申請は新しいバージョンで作成する。利用時の権限再確認と `engine_release_market_assets` への記録は未実装。検証では隔離試行が未接続のため、公開済みの資産版を検証用プロジェクトへ直接投入した |
