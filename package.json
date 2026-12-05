@@ -1,0 +1,25 @@
+{
+  "name": "miwatashi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:app": "node scripts/dev.mjs",
+    "dev:ui": "npm run dev --workspace frontend",
+    "dev:poc": "npm run dev:poc --workspace frontend",
+    "typecheck": "npm run typecheck --workspace frontend",
+    "build": "npm run build --workspace frontend",
+    "preview": "npm run preview --workspace frontend",
+    "test": "npm test --workspace frontend"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "devDependencies": {
+    "vite": "7.3.1"
+  }
+}

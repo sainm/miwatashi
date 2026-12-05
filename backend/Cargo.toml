@@ -1,0 +1,11 @@
+[package]
+name = "miwatashi-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[dependencies]
+axum = "=0.8.9"
+serde = { version = "=1.0.228", features = ["derive"] }
+tokio = { version = "=1.51.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
