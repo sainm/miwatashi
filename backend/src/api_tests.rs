@@ -1984,3 +1984,259 @@ async fn market_packages_submissions_and_catalog() {
     cleanup(&harness, &project_id).await;
     cleanup(&harness, &other_project).await;
 }
+
+/// パッケージを作成して申請し、承認まで通して配布版 ID を返す。
+async fn publish_market_release(harness: &Harness, project_id: &str, prefix: &str, asset_id: i64) -> i64 {
+    let packages_path = format!("/api/projects/{project_id}/market/packages");
+    let (status, package) = call(
+        harness.address,
+        "POST",
+        &packages_path,
+        Some(json!({
+            "requestId": format!("{prefix}-package"),
+            "name": "受付調査パック",
+            "category": "調査・分析",
+            "semver": "1.0.0",
+            "draft": package_draft(asset_id, 1)
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{package}");
+    let package_id = package["id"].as_i64().expect("package id");
+    let (status, submission) = call(
+        harness.address,
+        "POST",
+        &format!("{packages_path}/{package_id}/submissions"),
+        Some(json!({ "requestId": format!("{prefix}-submission"), "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 201, "{submission}");
+    let submission_id = submission["id"].as_i64().expect("submission id");
+    let (status, decided) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{project_id}/market/submissions/{submission_id}/decision"),
+        Some(json!({
+            "requestId": format!("{prefix}-decision"),
+            "decision": "approved",
+            "comment": "要求能力を確認済み"
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{decided}");
+    sqlx::query_scalar("SELECT id FROM market_releases WHERE submission_id = $1")
+        .bind(submission_id)
+        .fetch_one(harness.store.pool())
+        .await
+        .expect("market release")
+}
+
+#[tokio::test]
+async fn plugin_grants_follow_approved_releases() {
+    let harness = harness().await;
+    let project_id = unique_id("grant");
+    let other_project = unique_id("grant-other");
+    create_project(&harness, &project_id).await;
+    create_project(&harness, &other_project).await;
+    let grants_path = format!("/api/projects/{project_id}/grants");
+
+    let (asset_id, _) = publish_skill(&harness, &project_id, "grant").await;
+    let release_id = publish_market_release(&harness, &project_id, "grant", asset_id).await;
+
+    let (status, listed) = call(harness.address, "GET", &grants_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed.as_array().expect("array").len(), 0);
+
+    // 要求能力を同意に含めないと許可できない。
+    let (status, refused) = call(
+        harness.address,
+        "POST",
+        &grants_path,
+        Some(json!({
+            "requestId": "grant-1",
+            "marketReleaseId": release_id,
+            "consent": { "permissions": ["ナレッジの読み取り"] }
+        })),
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], "invalid_input");
+
+    let (status, missing) = call(
+        harness.address,
+        "POST",
+        &grants_path,
+        Some(json!({
+            "requestId": "grant-x",
+            "marketReleaseId": release_id + 100_000,
+            "consent": { "permissions": ["ナレッジの読み取り", "確定済み調査の読み取り"] }
+        })),
+    )
+    .await;
+    assert_eq!(status, 404, "{missing}");
+    assert_eq!(missing["code"], "not_found");
+
+    let consent = json!({
+        "permissions": ["ナレッジの読み取り", "確定済み調査の読み取り"],
+        "note": "確認済み"
+    });
+    let body = json!({ "requestId": "grant-2", "marketReleaseId": release_id, "consent": consent });
+    let (status, grant) = call(harness.address, "POST", &grants_path, Some(body.clone())).await;
+    assert_eq!(status, 201, "{grant}");
+    assert_eq!(grant["projectId"], project_id.as_str());
+    assert_eq!(grant["marketReleaseId"], release_id);
+    assert_eq!(grant["state"], "enabled");
+    assert_eq!(grant["revision"], 1);
+    assert_eq!(grant["consent"]["note"], "確認済み");
+    let grant_id = grant["id"].as_i64().expect("grant id");
+
+    let (status, resent) = call(harness.address, "POST", &grants_path, Some(body)).await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["id"], grant["id"]);
+
+    let (status, changed) = call(
+        harness.address,
+        "POST",
+        &grants_path,
+        Some(json!({
+            "requestId": "grant-2",
+            "marketReleaseId": release_id,
+            "consent": { "permissions": ["ナレッジの読み取り", "確定済み調査の読み取り"], "note": "変更" }
+        })),
+    )
+    .await;
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "request_conflict");
+
+    let (status, duplicated) = call(
+        harness.address,
+        "POST",
+        &grants_path,
+        Some(json!({ "requestId": "grant-3", "marketReleaseId": release_id, "consent": consent })),
+    )
+    .await;
+    assert_eq!(status, 409, "{duplicated}");
+    assert_eq!(duplicated["code"], "request_conflict");
+
+    // 導入はプロジェクト単位なので、別プロジェクトは同じ配布版を許可できる。
+    let (status, other_grant) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{other_project}/grants"),
+        Some(json!({ "requestId": "grant-4", "marketReleaseId": release_id, "consent": consent })),
+    )
+    .await;
+    assert_eq!(status, 201, "{other_grant}");
+
+    let (status, crossed) = call(
+        harness.address,
+        "PATCH",
+        &format!("/api/projects/{other_project}/grants/{grant_id}"),
+        Some(json!({ "revision": 1, "state": "disabled" })),
+    )
+    .await;
+    assert_eq!(status, 404, "{crossed}");
+    assert_eq!(crossed["code"], "not_found");
+
+    let grant_path = format!("{grants_path}/{grant_id}");
+    let (status, disabled) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 1, "state": "disabled" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{disabled}");
+    assert_eq!(disabled["state"], "disabled");
+    assert_eq!(disabled["revision"], 2);
+
+    let (status, stale) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 1, "state": "enabled" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{stale}");
+    assert_eq!(stale["code"], "revision_conflict");
+
+    let (status, same) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 2, "state": "disabled" })),
+    )
+    .await;
+    assert_eq!(status, 422, "{same}");
+    assert_eq!(same["code"], "invalid_transition");
+
+    let (status, invalid) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 2, "state": "removed" })),
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    let (status, enabled) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 2, "state": "enabled" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{enabled}");
+    assert_eq!(enabled["revision"], 3);
+
+    let (status, revoked) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 3, "state": "revoked" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{revoked}");
+    assert_eq!(revoked["state"], "revoked");
+    assert_eq!(revoked["revision"], 4);
+
+    // 撤回は終端で、戻せない。
+    let (status, terminal) = call(
+        harness.address,
+        "PATCH",
+        &grant_path,
+        Some(json!({ "revision": 4, "state": "enabled" })),
+    )
+    .await;
+    assert_eq!(status, 422, "{terminal}");
+    assert_eq!(terminal["code"], "invalid_transition");
+
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plugin_grant_events WHERE grant_id = $1")
+        .bind(grant_id)
+        .fetch_one(harness.store.pool())
+        .await
+        .expect("events");
+    assert_eq!(events, 4);
+
+    let (status, listed) = call(harness.address, "GET", &grants_path, None).await;
+    assert_eq!(status, 200);
+    let items = listed.as_array().expect("array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["state"], "revoked");
+    assert_eq!(items[0]["revision"], 4);
+
+    // 撤回した配布版は再導入できない。
+    let (status, again) = call(
+        harness.address,
+        "POST",
+        &grants_path,
+        Some(json!({ "requestId": "grant-5", "marketReleaseId": release_id, "consent": consent })),
+    )
+    .await;
+    assert_eq!(status, 409, "{again}");
+    assert_eq!(again["code"], "request_conflict");
+
+    cleanup(&harness, &other_project).await;
+    cleanup(&harness, &project_id).await;
+}

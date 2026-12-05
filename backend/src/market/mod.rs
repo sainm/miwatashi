@@ -1,3 +1,4 @@
+mod consent;
 mod draft;
 mod models;
 mod store;
@@ -6,29 +7,33 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use serde_json::{Value, json};
 
 use crate::runs::{ApiError, AppState};
 use crate::support::{
-    AUTHOR_ROLES, JsonBody, READ_ROLES, REVIEWER_ROLES, SUBJECT_ID, authorize_run, canonical, content_hash,
-    invalid_input, invalid_transition, not_found, parse_id, request_conflict, revision_conflict, validate_choice,
-    validate_identifier, validate_object, validate_optional_text, validate_required_text, validate_revision,
+    ADMIN_ROLES, AUTHOR_ROLES, JsonBody, READ_ROLES, REVIEWER_ROLES, SUBJECT_ID, authorize_run, canonical,
+    content_hash, invalid_input, invalid_transition, not_found, parse_id, request_conflict, revision_conflict,
+    validate_choice, validate_identifier, validate_object, validate_optional_text, validate_positive,
+    validate_required_text, validate_revision,
 };
 use models::{
-    CreateMarketPackageRequest, CreateMarketSubmissionRequest, DecideMarketSubmissionRequest, MarketPackageBody,
-    MarketReleaseBody, MarketReleaseQuery, MarketSubmissionBody,
+    CreateMarketPackageRequest, CreateMarketSubmissionRequest, CreatePluginGrantRequest,
+    DecideMarketSubmissionRequest, MarketPackageBody, MarketReleaseBody, MarketReleaseQuery, MarketSubmissionBody,
+    PluginGrantBody, UpdatePluginGrantRequest,
 };
-use store::{DecisionOutcome, PackageOutcome, SubmissionOutcome};
+use store::{DecisionOutcome, GrantOutcome, GrantUpdateOutcome, PackageOutcome, SubmissionOutcome};
 
 const MAX_DRAFT_BYTES: usize = 262_144;
+const MAX_CONSENT_BYTES: usize = 65_536;
 const MAX_NAME_CHARS: usize = 160;
 const MAX_CATEGORY_CHARS: usize = 100;
 const MAX_SEMVER_CHARS: usize = 40;
 const MAX_COMMENT_CHARS: usize = 2000;
 const MAX_QUERY_CHARS: usize = 120;
 const DECISIONS: [&str; 2] = ["approved", "returned"];
+const GRANT_STATES: [&str; 3] = ["enabled", "disabled", "revoked"];
 
 fn validate_draft(draft: &Value) -> Result<(), ApiError> {
     validate_object(draft, "draft")?;
@@ -180,6 +185,86 @@ async fn list_market_releases(
     Ok(Json(releases.into_iter().map(MarketReleaseBody::from).collect()))
 }
 
+async fn list_plugin_grants(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<PluginGrantBody>>, ApiError> {
+    validate_identifier(&project_id, "projectId")?;
+    authorize_run(&state, &project_id, &READ_ROLES).await?;
+    let grants = store::list_grants(state.store.pool(), &project_id).await?;
+    Ok(Json(grants.into_iter().map(PluginGrantBody::from).collect()))
+}
+
+async fn create_plugin_grant(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    JsonBody(request): JsonBody<CreatePluginGrantRequest>,
+) -> Result<(StatusCode, Json<PluginGrantBody>), ApiError> {
+    validate_identifier(&project_id, "projectId")?;
+    validate_identifier(&request.request_id, "requestId")?;
+    validate_positive(request.market_release_id, "marketReleaseId")?;
+    validate_object(&request.consent, "consent")?;
+    if canonical(&request.consent).len() > MAX_CONSENT_BYTES {
+        return Err(invalid_input("consent は 64 KiB 以下にしてください。"));
+    }
+    authorize_run(&state, &project_id, &ADMIN_ROLES).await?;
+    let request_hash = content_hash(&json!({
+        "marketReleaseId": request.market_release_id,
+        "consent": request.consent,
+    }));
+    match store::create_grant(
+        state.store.pool(),
+        SUBJECT_ID,
+        &project_id,
+        &request.request_id,
+        &request_hash,
+        request.market_release_id,
+        &request.consent,
+    )
+    .await?
+    {
+        GrantOutcome::Created(record) => Ok((StatusCode::CREATED, Json(PluginGrantBody::from(record)))),
+        GrantOutcome::Existing(record) => Ok((StatusCode::OK, Json(PluginGrantBody::from(record)))),
+        GrantOutcome::Conflict => Err(request_conflict(
+            "この配布版は既に導入済みか、同じ requestId で異なる内容が送信されました。",
+        )),
+        GrantOutcome::Missing => Err(not_found("承認済みの配布版が見つかりません。")),
+        GrantOutcome::ConsentRequired(missing) => Err(invalid_input(format!(
+            "要求能力を同意に含めてください: {}",
+            missing.join("、")
+        ))),
+    }
+}
+
+async fn update_plugin_grant(
+    State(state): State<AppState>,
+    Path((project_id, grant_id)): Path<(String, String)>,
+    JsonBody(request): JsonBody<UpdatePluginGrantRequest>,
+) -> Result<Json<PluginGrantBody>, ApiError> {
+    validate_identifier(&project_id, "projectId")?;
+    let grant_id = parse_id(&grant_id, "grantId")?;
+    validate_revision(request.revision)?;
+    validate_choice(&request.state, &GRANT_STATES, "state")?;
+    authorize_run(&state, &project_id, &ADMIN_ROLES).await?;
+    match store::update_grant(
+        state.store.pool(),
+        SUBJECT_ID,
+        &project_id,
+        grant_id,
+        request.revision,
+        &request.state,
+    )
+    .await?
+    {
+        GrantUpdateOutcome::Updated(record) => Ok(Json(PluginGrantBody::from(record))),
+        GrantUpdateOutcome::Missing => Err(not_found("利用許可が見つかりません。")),
+        GrantUpdateOutcome::RevisionConflict => Err(revision_conflict()),
+        GrantUpdateOutcome::InvalidTransition => Err(invalid_transition(
+            "この許可は撤回済みか、同じ状態への変更です。",
+        )),
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route(
@@ -195,5 +280,10 @@ pub fn router(state: AppState) -> Router {
             post(decide_market_submission),
         )
         .route("/api/market/releases", get(list_market_releases))
+        .route(
+            "/api/projects/{projectId}/grants",
+            get(list_plugin_grants).post(create_plugin_grant),
+        )
+        .route("/api/projects/{projectId}/grants/{grantId}", patch(update_plugin_grant))
         .with_state(state)
 }

@@ -231,3 +231,17 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 画面 | 未接続。`frontend/src/features/management/market-publishing.tsx` はデモのまま |
 | 残件 | 契約にパッケージ下書きの更新と申請一覧の操作がないため、差し戻し後の再申請は新しい semver のパッケージ作成が必要。導入（`grants` 3 操作）、メンバー 2、プロフィール 4 の計 9 操作が未実装 |
 
+## 利用許可 API（導入・有効化・撤回）（2026-12-05）
+
+`backend/src/market` に `consent.rs` と `grants` の 3 操作（`listPluginGrants`／`createPluginGrant`／`updatePluginGrant`）を追加した。実 API は 75 操作から 78 操作になった。`cargo check --all-targets` は警告 0、`cargo test` は 74 件合格（既存 70 件＋`market::consent` 3 件＋API 統合 1 件）。
+
+| 検証項目 | 結果 |
+|---|---|
+| 付与の前提 | 合格。承認済みの配布版だけを許可でき、未知の `marketReleaseId` は 404。配布版が要求する能力（承認時に `content_json` の `draft.permissions` へ固定）が `consent.permissions` に含まれていない場合は 400 `invalid_input` で、不足している能力を返す |
+| 付与 | 合格。201 で `state=enabled`・`revision=1`・`consent` を保存し、`plugin_grant_events` に履歴を 1 件追加。同一 requestId・同一内容再送は 200、同一 requestId で内容を変えると 409、既導入の配布版は 409 `request_conflict` |
+| プロジェクト単位 | 合格。別プロジェクトは同じ配布版を許可できる。他プロジェクトの許可 ID は 404 |
+| 状態変更 | 合格。`enabled`→`disabled`（revision 2）→`enabled`（3）→`revoked`（4）。古い revision は 409 `revision_conflict`、同じ状態への変更と撤回後の変更は 422 `invalid_transition`、不正な `state` は 400。変更ごとに `plugin_grant_events` へ履歴を追加（4 件） |
+| 撤回の終端 | 合格。撤回後は同じ配布版を再導入できない（`plugin_grants` の `(project_id, market_release_id)` 一意制約） |
+| 画面 | 未接続。`frontend/src/features/management/plugins.tsx` はデモのまま |
+| 残件 | 利用時の権限再確認（実行・Engine 参照時に許可状態を再確認する経路）と `engine_release_market_assets` への記録は未実装。メンバー 2、プロフィール 4 の計 6 操作が未実装 |
+

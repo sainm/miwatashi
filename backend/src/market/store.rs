@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgConnection, postgres::PgRow};
 
+use super::consent;
 use super::draft;
 use crate::registry::hash;
 use crate::registry::store::{journal_entry, record_request};
@@ -11,6 +12,7 @@ use crate::registry::store::{journal_entry, record_request};
 pub const OPERATION_CREATE_PACKAGE: &str = "market.packages.create";
 pub const OPERATION_CREATE_SUBMISSION: &str = "market.submissions.create";
 pub const OPERATION_DECIDE_SUBMISSION: &str = "market.submissions.decide";
+pub const OPERATION_CREATE_GRANT: &str = "market.grants.create";
 
 const MAX_RELEASES: i64 = 200;
 
@@ -22,6 +24,10 @@ const SUBMISSION_COLUMNS: &str = "s.id, s.package_id, s.revision, s.content_hash
 const SUBMISSION_RETURN: &str =
     "id, package_id, revision, content_hash, state, submitted_by, reviewer_id, comment, created_at, decided_at";
 const RELEASE_COLUMNS: &str = "r.id, r.package_id, r.release_no, r.content_hash, r.content_json, r.published_at";
+const GRANT_COLUMNS: &str =
+    "g.id, g.project_id, g.market_release_id, g.state, g.consent_json, g.revision, g.created_at, g.updated_at";
+const GRANT_RETURN: &str =
+    "id, project_id, market_release_id, state, consent_json, revision, created_at, updated_at";
 
 pub struct MarketPackageRecord {
     pub id: i64,
@@ -58,6 +64,17 @@ pub struct MarketReleaseRecord {
     pub published_at: DateTime<Utc>,
 }
 
+pub struct PluginGrantRecord {
+    pub id: i64,
+    pub project_id: String,
+    pub market_release_id: i64,
+    pub state: String,
+    pub consent: Value,
+    pub revision: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 pub enum PackageOutcome {
     Created(MarketPackageRecord),
     Existing(MarketPackageRecord),
@@ -83,6 +100,21 @@ pub enum DecisionOutcome {
     AlreadyDecided,
     DraftChanged,
     UnresolvedAssets,
+}
+
+pub enum GrantOutcome {
+    Created(PluginGrantRecord),
+    Existing(PluginGrantRecord),
+    Conflict,
+    Missing,
+    ConsentRequired(Vec<String>),
+}
+
+pub enum GrantUpdateOutcome {
+    Updated(PluginGrantRecord),
+    Missing,
+    RevisionConflict,
+    InvalidTransition,
 }
 
 pub async fn list_packages(pool: &PgPool, project_id: &str) -> Result<Vec<MarketPackageRecord>, sqlx::Error> {
@@ -409,6 +441,156 @@ pub async fn list_releases(
         .collect())
 }
 
+pub async fn list_grants(pool: &PgPool, project_id: &str) -> Result<Vec<PluginGrantRecord>, sqlx::Error> {
+    let rows = sqlx::query(&format!(
+        "SELECT {GRANT_COLUMNS} FROM plugin_grants g WHERE g.project_id = $1 ORDER BY g.updated_at DESC, g.id DESC"
+    ))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(grant_from_row).collect())
+}
+
+/// 承認済みの配布版にプロジェクト単位の利用許可を与える。同意が要求能力を満たさない場合は許可しない。
+pub async fn create_grant(
+    pool: &PgPool,
+    subject: &str,
+    project_id: &str,
+    request_id: &str,
+    request_hash: &str,
+    market_release_id: i64,
+    consent: &Value,
+) -> Result<GrantOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    if let Some((stored_hash, resource_id)) =
+        journal_entry(&mut transaction, subject, project_id, OPERATION_CREATE_GRANT, request_id).await?
+    {
+        transaction.rollback().await?;
+        if stored_hash != request_hash {
+            return Ok(GrantOutcome::Conflict);
+        }
+        let Some(grant_id) = resource_id else {
+            return Ok(GrantOutcome::Missing);
+        };
+        return Ok(match grant_record(pool, project_id, grant_id).await? {
+            Some(record) => GrantOutcome::Existing(record),
+            None => GrantOutcome::Missing,
+        });
+    }
+    let content: Option<Value> = sqlx::query_scalar(
+        "SELECT r.content_json FROM market_releases r JOIN market_submissions s ON s.id = r.submission_id WHERE r.id = $1 AND s.state = 'approved'",
+    )
+    .bind(market_release_id)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(content) = content else {
+        transaction.rollback().await?;
+        return Ok(GrantOutcome::Missing);
+    };
+    let required = content
+        .get("draft")
+        .and_then(|draft| draft.get("permissions"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let missing = consent::missing_permissions(&required, consent);
+    if !missing.is_empty() {
+        transaction.rollback().await?;
+        return Ok(GrantOutcome::ConsentRequired(missing));
+    }
+    let inserted = sqlx::query(&format!(
+        "INSERT INTO plugin_grants (project_id, market_release_id, state, consent_json, granted_by) VALUES ($1, $2, 'enabled', $3, $4) RETURNING {GRANT_RETURN}"
+    ))
+    .bind(project_id)
+    .bind(market_release_id)
+    .bind(consent)
+    .bind(subject)
+    .fetch_one(&mut *transaction)
+    .await;
+    let row = match inserted {
+        Ok(row) => row,
+        Err(sqlx::Error::Database(error))
+            if error.constraint() == Some("plugin_grants_project_id_market_release_id_key") =>
+        {
+            transaction.rollback().await?;
+            return Ok(GrantOutcome::Conflict);
+        }
+        Err(error) => return Err(error),
+    };
+    let record = grant_from_row(row);
+    sqlx::query("INSERT INTO plugin_grant_events (grant_id, state, actor_id) VALUES ($1, $2, $3)")
+        .bind(record.id)
+        .bind(&record.state)
+        .bind(subject)
+        .execute(&mut *transaction)
+        .await?;
+    record_request(
+        &mut transaction,
+        subject,
+        project_id,
+        OPERATION_CREATE_GRANT,
+        request_id,
+        request_hash,
+        Some(record.id),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(GrantOutcome::Created(record))
+}
+
+/// 許可の状態を変更する。撤回は終端で、同じ状態への変更は受け付けない。
+pub async fn update_grant(
+    pool: &PgPool,
+    subject: &str,
+    project_id: &str,
+    grant_id: i64,
+    revision: i32,
+    state: &str,
+) -> Result<GrantUpdateOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let Some(row) = sqlx::query(&format!(
+        "SELECT {GRANT_COLUMNS} FROM plugin_grants g WHERE g.id = $1 AND g.project_id = $2 FOR UPDATE"
+    ))
+    .bind(grant_id)
+    .bind(project_id)
+    .fetch_optional(&mut *transaction)
+    .await?
+    else {
+        transaction.rollback().await?;
+        return Ok(GrantUpdateOutcome::Missing);
+    };
+    let current = grant_from_row(row);
+    if current.revision != revision {
+        transaction.rollback().await?;
+        return Ok(GrantUpdateOutcome::RevisionConflict);
+    }
+    if current.state == "revoked" || current.state == state {
+        transaction.rollback().await?;
+        return Ok(GrantUpdateOutcome::InvalidTransition);
+    }
+    let updated = sqlx::query(&format!(
+        "UPDATE plugin_grants SET state = $3, revision = revision + 1, updated_at = now() WHERE id = $1 AND project_id = $2 AND revision = $4 RETURNING {GRANT_RETURN}"
+    ))
+    .bind(grant_id)
+    .bind(project_id)
+    .bind(state)
+    .bind(revision)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(row) = updated else {
+        transaction.rollback().await?;
+        return Ok(GrantUpdateOutcome::RevisionConflict);
+    };
+    let record = grant_from_row(row);
+    sqlx::query("INSERT INTO plugin_grant_events (grant_id, state, actor_id) VALUES ($1, $2, $3)")
+        .bind(record.id)
+        .bind(&record.state)
+        .bind(subject)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(GrantUpdateOutcome::Updated(record))
+}
+
 async fn package_record(
     pool: &PgPool,
     project_id: &str,
@@ -437,6 +619,21 @@ async fn submission_record(
     .fetch_optional(pool)
     .await?;
     Ok(row.map(submission_from_row))
+}
+
+async fn grant_record(
+    pool: &PgPool,
+    project_id: &str,
+    grant_id: i64,
+) -> Result<Option<PluginGrantRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {GRANT_COLUMNS} FROM plugin_grants g WHERE g.id = $1 AND g.project_id = $2"
+    ))
+    .bind(grant_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(grant_from_row))
 }
 
 /// 草案の (assetId, releaseNo) を同一プロジェクトの公開版 ID へ解決する。見つからない項目は problems に積む。
@@ -533,6 +730,19 @@ fn release_from_row(row: PgRow) -> MarketReleaseRecord {
         content: row.get("content_json"),
         asset_version_ids: Vec::new(),
         published_at: row.get("published_at"),
+    }
+}
+
+fn grant_from_row(row: PgRow) -> PluginGrantRecord {
+    PluginGrantRecord {
+        id: row.get("id"),
+        project_id: row.get("project_id"),
+        market_release_id: row.get("market_release_id"),
+        state: row.get("state"),
+        consent: row.get("consent_json"),
+        revision: row.get("revision"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
     }
 }
 

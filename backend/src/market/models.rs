@@ -2,7 +2,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::store::{MarketPackageRecord, MarketReleaseRecord, MarketSubmissionRecord};
+use super::store::{MarketPackageRecord, MarketReleaseRecord, MarketSubmissionRecord, PluginGrantRecord};
 
 pub fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -111,6 +111,37 @@ impl From<MarketReleaseRecord> for MarketReleaseBody {
     }
 }
 
+#[derive(Serialize)]
+pub struct PluginGrantBody {
+    pub id: i64,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "marketReleaseId")]
+    pub market_release_id: i64,
+    pub state: String,
+    pub consent: Value,
+    pub revision: i32,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+impl From<PluginGrantRecord> for PluginGrantBody {
+    fn from(record: PluginGrantRecord) -> Self {
+        Self {
+            id: record.id,
+            project_id: record.project_id,
+            market_release_id: record.market_release_id,
+            state: record.state,
+            consent: record.consent,
+            revision: record.revision,
+            created_at: timestamp(record.created_at),
+            updated_at: timestamp(record.updated_at),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct CreateMarketPackageRequest {
     #[serde(rename = "requestId")]
@@ -143,6 +174,21 @@ pub struct MarketReleaseQuery {
     pub category: Option<String>,
     #[serde(default)]
     pub q: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreatePluginGrantRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "marketReleaseId")]
+    pub market_release_id: i64,
+    pub consent: Value,
+}
+
+#[derive(Deserialize)]
+pub struct UpdatePluginGrantRequest {
+    pub revision: i32,
+    pub state: String,
 }
 
 #[cfg(test)]
