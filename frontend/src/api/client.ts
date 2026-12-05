@@ -19,12 +19,15 @@ import {
   marketReleaseSchema,
   marketSubmissionSchema,
   pluginGrantSchema,
+  profileSchema,
+  profileVersionSchema,
+  projectMemberSchema,
   projectSettingsSchema,
   runEventSchema,
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, ProjectSettings, Run, RunEvent, SearchResult, Target } from './schemas'
+import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunEvent, SearchResult, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
@@ -296,13 +299,18 @@ export async function getProjectSettings(projectId: string, signal?: AbortSignal
 
 export async function updateProjectSettings(
   projectId: string,
-  input: { revision: number; engineReleaseId?: number | null },
+  input: { revision: number; engineReleaseId?: number | null; profileVersionId?: number | null; knowledgeConnectionId?: number | null },
   signal?: AbortSignal,
 ): Promise<ProjectSettings> {
+  // サーバーは「キーなし＝変更しない」「null＝解除」を区別する。渡された項目だけ送る。
+  const body: Record<string, unknown> = { revision: input.revision }
+  if (input.engineReleaseId !== undefined) body.engineReleaseId = input.engineReleaseId
+  if (input.profileVersionId !== undefined) body.profileVersionId = input.profileVersionId
+  if (input.knowledgeConnectionId !== undefined) body.knowledgeConnectionId = input.knowledgeConnectionId
   const { data } = await send(`/api/projects/${projectId}/settings`, {
     method: 'PUT',
     schema: projectSettingsSchema,
-    body: { revision: input.revision, engineReleaseId: input.engineReleaseId ?? null },
+    body,
     signal,
   })
   return data
@@ -536,4 +544,65 @@ export async function updatePluginGrant(
     signal,
   })
   return data
+}
+
+export async function listProjectMembers(projectId: string, signal?: AbortSignal): Promise<ProjectMember[]> {
+  const { data } = await send(`/api/projects/${projectId}/members`, { schema: z.array(projectMemberSchema), signal })
+  return data
+}
+
+export async function addProjectMember(
+  projectId: string,
+  input: { subjectId: string; role: Role; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<ProjectMember>> {
+  const { status, data } = await send(`/api/projects/${projectId}/members`, {
+    method: 'POST',
+    schema: projectMemberSchema,
+    body: { requestId: input.requestId ?? newRequestId(), subjectId: input.subjectId, role: input.role },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function listProfiles(projectId: string, signal?: AbortSignal): Promise<Profile[]> {
+  const { data } = await send(`/api/projects/${projectId}/profiles`, { schema: z.array(profileSchema), signal })
+  return data
+}
+
+export async function createProfile(
+  projectId: string,
+  input: { key: string; name: string; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<Profile>> {
+  const { status, data } = await send(`/api/projects/${projectId}/profiles`, {
+    method: 'POST',
+    schema: profileSchema,
+    body: { requestId: input.requestId ?? newRequestId(), key: input.key, name: input.name },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function listProfileVersions(projectId: string, profileId: number, signal?: AbortSignal): Promise<ProfileVersion[]> {
+  const { data } = await send(`/api/projects/${projectId}/profiles/${profileId}/versions`, {
+    schema: z.array(profileVersionSchema),
+    signal,
+  })
+  return data
+}
+
+export async function createProfileVersion(
+  projectId: string,
+  profileId: number,
+  input: { content: Record<string, unknown>; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<ProfileVersion>> {
+  const { status, data } = await send(`/api/projects/${projectId}/profiles/${profileId}/versions`, {
+    method: 'POST',
+    schema: profileVersionSchema,
+    body: { requestId: input.requestId ?? newRequestId(), content: input.content },
+    signal,
+  })
+  return { status, created: created(status), data }
 }

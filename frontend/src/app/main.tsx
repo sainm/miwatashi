@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Activity, BookOpen, Bot, Box, ChevronDown, ChevronRight, ChevronsUpDown, CircleHelp, ClipboardCheck, ClipboardList, Compass, Database, FlaskConical, Folder, Home,
-  Layers3, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plug, Puzzle, ScanSearch, Settings2, Store, UserRound, X, Zap,
+  Activity, BookOpen, Bot, Box, ChevronDown, ChevronRight, ChevronsUpDown, CircleHelp, ClipboardCheck, ClipboardList, Compass, Database, FileText, FlaskConical, Folder, Home,
+  Layers3, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plug, Puzzle, ScanSearch, Settings2, Store, UserRound, Users, X, Zap,
 } from 'lucide-react'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
@@ -24,6 +24,8 @@ import { Projects } from '../features/management/projects'
 import { Plugins } from '../features/management/plugins'
 import { MarketProduct } from '../features/management/market-product'
 import { GrantsProduct } from '../features/management/grants-product'
+import { MembersProduct } from '../features/management/members-product'
+import { ProfilesProduct } from '../features/management/profiles-product'
 import { Evals } from '../features/management/evals'
 import { Settings } from '../features/management/settings'
 import { Dashboard } from '../features/investigation/dashboard'
@@ -40,7 +42,7 @@ const groups = [
     { path: '/engines', label: 'エンジン設計', icon: Layers3 }, { path: '/skills', label: 'Skill Studio', icon: Zap }, { path: '/mcp', label: 'MCP Studio', icon: Plug }, { path: '/agents', label: 'Agent Studio', icon: Bot }, { path: '/evals', label: 'Evals', icon: FlaskConical },
   ] },
   { label: '管理', links: [
-    { path: '/projects', label: 'プロジェクト', icon: Folder }, { path: '/market', label: 'プラグイン市場', icon: Store }, { path: '/plugins', label: 'プラグイン', icon: Puzzle }, { path: '/reviews', label: 'レビュー・申請', icon: ClipboardCheck }, { path: '/settings', label: '設定', icon: Settings2 },
+    { path: '/projects', label: 'プロジェクト', icon: Folder }, { path: '/members', label: 'メンバー', icon: Users }, { path: '/profiles', label: '業務プロファイル', icon: FileText }, { path: '/market', label: 'プラグイン市場', icon: Store }, { path: '/plugins', label: 'プラグイン', icon: Puzzle }, { path: '/reviews', label: 'レビュー・申請', icon: ClipboardCheck }, { path: '/settings', label: '設定', icon: Settings2 },
   ] }
 ]
 const routes = groups.flatMap(group => group.links)
@@ -66,6 +68,8 @@ function screen(path: string) {
       ? <AssetStudioProduct key={`agent-${id ?? 'list'}`} kind="agent" id={id}/>
       : id ? <AssetEditor id={id} key={id} kind="agent"/> : <AssetList kind="agent"/>
     case 'projects': return <Projects/>
+    case 'members': return <MembersProduct/>
+    case 'profiles': return <ProfilesProduct/>
     case 'plugins': return isProductMode ? <GrantsProduct key="plugins-product"/> : <Plugins key="plugins"/>
     case 'market': return isProductMode ? <MarketProduct key="market-product"/> : <Plugins key="market" market/>
     case 'reviews': return <Reviews/>
@@ -111,7 +115,7 @@ function AppShell() {
         <div className="top-actions">{isProductMode && <ApiStatus/>}<Badge tone={isProductMode ? 'blue' : 'gold'}>{modeLabels[appMode].badge}</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
       </header>
       <main className="content" id="page-content" tabIndex={-1}>
-        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && !path.startsWith('/market') && !path.startsWith('/plugins') && <Notice tone="gold">{demoScreenNotice}</Notice>}
+        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && !path.startsWith('/market') && !path.startsWith('/plugins') && !path.startsWith('/members') && !path.startsWith('/profiles') && <Notice tone="gold">{demoScreenNotice}</Notice>}
         <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense>
       </main>
     </div>

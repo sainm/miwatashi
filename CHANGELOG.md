@@ -12,6 +12,7 @@
 - 共通 HTTP 補助（`backend/src/support.rs`）と API 統合テスト（`backend/src/api_tests.rs`）
 - 製品モードのエンジン設計スタジオ（`frontend/src/features/studio/engine-product.tsx`）: 下書き保存、検証、公開、有効版の切替、エンジン作成、公開版との差分を実 API に接続
 - 製品モードの制作資産スタジオ（`frontend/src/features/studio/asset-product.tsx`）: Skill／MCP／Agent の一覧・作成、下書き保存、形式検証、隔離試行の記録、公開版の一覧と差分、AI 草案生成の依頼を実 API に接続。公開は検証合格と隔離試行の成功の両方を要求し、隔離実行先が未接続の間は公開ボタンを無効のままにする
+- 製品モードのメンバーと業務プロファイル（`frontend/src/features/management/members-product.tsx`、`profiles-product.tsx`）: 管理カテゴリに `#/members` と `#/profiles` を追加し、メンバー一覧と役割の付与、プロファイルの作成、版の公開と一覧、プロジェクト設定への版の反映を実 API に接続。契約に利用者作成の操作がないため存在しない利用者は追加できないこと、版は上書きできず積み上げることを画面で明示する。デモモードではモードゲートを出す
 - 製品モードのプラグイン市場と利用許可（`frontend/src/features/management/market-product.tsx`、`grants-product.tsx`、`market-shared.ts`）: カタログ検索（`category` 完全一致と `q` 部分一致）、パッケージ作成、申請、審査の決定、要求能力への同意を強制した許可の付与、状態変更と撤回を実 API に接続。申請一覧の操作が契約にないため、申請中の内容が再読み込みで失われることを画面で明示する
 - 制作資産 API（`backend/src/assets`）: Skill／MCP／Agent の一覧・作成・取得・下書き更新、形式検証、試行、版の公開と一覧、自然言語からの草案生成と取得の 11 操作
 - 市場 API（`backend/src/market`）: パッケージの一覧・作成、公開申請、審査の決定、承認済み配布版の検索の 5 操作。審査前はカタログに出さず、承認時に構成資産版を固定して配布版を発行する
@@ -22,6 +23,7 @@
 
 ### 修正
 
+- `updateProjectSettings` が `engineReleaseId` を常に送信していたため、未指定のときにエンジンの公開版を解除していた。渡された項目だけを送るようにし、`profileVersionId` と `knowledgeConnectionId` も指定できるようにする
 - 停止要求と完成が競合した実行が `cancel_requested` のまま残らないよう、破棄した結果を終端させ、Worker のポーリング冒頭で放置された停止要求を `cancelled` に確定する
 - 出典の検証を「実際にモデルへ渡した資料版と行範囲」に限定（`ExaminedScope`）。Prompt の予算で切れた行は保存しない
 - 実行作成の冪等判定を `sourceIds` のみに変更し、公開 Engine 版を切り替えた後の同一 requestId 再送で `request_conflict` を返さない

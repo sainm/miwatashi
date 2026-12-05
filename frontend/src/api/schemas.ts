@@ -283,6 +283,32 @@ export const pluginGrantSchema = z.object({
   updatedAt: timestamp,
 })
 
+export const roleSchema = z.enum(['reader', 'investigator', 'author', 'reviewer', 'admin'])
+
+export const projectMemberSchema = z.object({
+  projectId: identifier,
+  subjectId: z.string(),
+  role: roleSchema,
+  displayName: z.string(),
+})
+
+export const profileSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  key: z.string(),
+  name: z.string(),
+  latestVersionId: positiveInteger.nullable().optional(),
+})
+
+export const profileVersionSchema = z.object({
+  id: positiveInteger,
+  profileId: positiveInteger,
+  versionNo: positiveInteger,
+  content: jsonObject,
+  contentHash: z.string(),
+  publishedAt: timestamp,
+})
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -331,5 +357,9 @@ export type MarketPackage = z.infer<typeof marketPackageSchema>
 export type MarketSubmission = z.infer<typeof marketSubmissionSchema>
 export type MarketRelease = z.infer<typeof marketReleaseSchema>
 export type PluginGrant = z.infer<typeof pluginGrantSchema>
+export type Role = z.infer<typeof roleSchema>
+export type ProjectMember = z.infer<typeof projectMemberSchema>
+export type Profile = z.infer<typeof profileSchema>
+export type ProfileVersion = z.infer<typeof profileVersionSchema>
 export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
 export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>
