@@ -3035,10 +3035,11 @@ components:
           type: string
           minLength: 1
           maxLength: 200
-          description: 拡張子は txt、md、diff、patch、csv、java、sql
+          description: 拡張子は txt、md、diff、patch、csv、java、jsp、jspx、sql
         content:
           type: string
           maxLength: 262144
+          description: UTF-8 テキスト。256 KiB 以下・1 行 4,000 文字以下。JSP も実行しない。
     SearchHit:
       type: object
       required: [source, text]

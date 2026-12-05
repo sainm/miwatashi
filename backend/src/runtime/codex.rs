@@ -913,7 +913,7 @@ mod tests {
         store.initialize().await.unwrap();
         let mut ids = Vec::new();
         for (name, content) in [
-            ("screen.jsp.txt", "<input name=\"check_rule\">"),
+            ("screen.jsp", "<%@ page pageEncoding=\"UTF-8\" %>\n<form action=\"Check.java\">"),
             ("Check.java", "checkRule(\"check_rule\");"),
             ("schema.sql", "CREATE TABLE check_rule(id INT);"),
         ] {
@@ -932,10 +932,10 @@ mod tests {
             timeout: Duration::from_secs(5),
         };
         for (objective, expected, refs, outcome) in [
-            ("入力チェックを確認", "findings_proposed", 2, "replan_adopted"),
-            ("invalid-supplement", "insufficient_evidence", 1, "replan_retained_invalid"),
-            ("no-improvement-supplement", "insufficient_evidence", 1, "replan_retained_insufficient"),
-            ("incomplete-supplement", "insufficient_evidence", 1, "replan_retained_incomplete"),
+            ("入力チェックを確認", "findings_proposed", 3, "replan_adopted"),
+            ("invalid-supplement", "insufficient_evidence", 2, "replan_retained_invalid"),
+            ("no-improvement-supplement", "insufficient_evidence", 2, "replan_retained_insufficient"),
+            ("incomplete-supplement", "insufficient_evidence", 2, "replan_retained_incomplete"),
         ] {
             let input = ExecutionInput {
                 assets: Default::default(),

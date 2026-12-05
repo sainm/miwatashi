@@ -9,7 +9,7 @@ const externalCitationSchema = z.object({
 })
 
 export function evidenceLabel(event: RunEvent): string {
-  if (event.source) return `${event.source.name} L${event.source.line}`
+  if (event.source) return `${event.source.name} L${event.source.line} ／ 版 #${event.source.id}`
   const citation = externalCitationSchema.safeParse(event.payload)
   if (citation.success) {
     const { snapshotKey, verifiedSourceId, locator } = citation.data

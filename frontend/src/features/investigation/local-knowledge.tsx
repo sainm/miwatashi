@@ -23,6 +23,7 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
   const [pending, setPending] = useState(false)
+  const [readingFile, setReadingFile] = useState(false)
   const [notice, setNotice] = useState('')
   const [formError, setFormError] = useState('')
   const [query, setQuery] = useState('')
@@ -85,7 +86,7 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
   }, [projectId, query, searching])
 
   async function submit() {
-    if (!projectId || pending || !name.trim() || !content) return
+    if (!projectId || pending || readingFile || !name.trim() || !content) return
     setPending(true)
     setFormError('')
     try {
@@ -103,11 +104,24 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
 
   async function readFile(file: File) {
     setFormError('')
+    setNotice('')
+    setName('')
+    setContent('')
+    if (file.size > 256 * 1024) {
+      setFormError(localKnowledgeText.fileTooLarge)
+      return
+    }
+    setReadingFile(true)
     try {
-      setContent(await file.text())
+      // Preserve decoded source text and reject damaged encoding instead of substituting characters.
+      const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
+      if (source.includes('\0')) throw new Error('not text')
+      setContent(source)
       setName(file.name)
     } catch {
       setFormError(localKnowledgeText.fileError)
+    } finally {
+      setReadingFile(false)
     }
   }
 
@@ -146,12 +160,16 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
       </div>
       <Panel title={localKnowledgeText.importTitle} icon={FilePlus}>
         <div className="form-rows">
-          <Field label={localKnowledgeText.file} hint={localKnowledgeText.nameHint}><input type="file" accept=".txt,.md,.diff,.patch,.csv,.java,.sql" onChange={event => { const file = event.target.files?.[0]; if (file) void readFile(file) }}/></Field>
-          <Field label={localKnowledgeText.name}><input value={name} onChange={event => setName(event.target.value)}/></Field>
-          <Field label={localKnowledgeText.content} hint={localKnowledgeText.contentHint}><textarea rows={12} value={content} onChange={event => setContent(event.target.value)}/></Field>
+          <Field label={localKnowledgeText.file} hint={localKnowledgeText.nameHint}><input type="file" disabled={pending || readingFile} accept=".txt,.md,.diff,.patch,.csv,.java,.jsp,.jspx,.sql" onChange={event => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) void readFile(file)
+          }}/></Field>
+          <Field label={localKnowledgeText.name}><input value={name} disabled={readingFile || pending} onChange={event => setName(event.target.value)}/></Field>
+          <Field label={localKnowledgeText.content} hint={localKnowledgeText.contentHint}><textarea rows={12} disabled={readingFile || pending} value={content} onChange={event => setContent(event.target.value)}/></Field>
           {formError && <Notice tone="red">{formError}</Notice>}
           {notice && <Notice tone="green">{notice}</Notice>}
-          <Button tone="primary" icon={FilePlus} disabled={pending || !name.trim() || !content} onClick={() => void submit()}>{localKnowledgeText.importAction}</Button>
+          <Button tone="primary" icon={FilePlus} disabled={pending || readingFile || !name.trim() || !content} onClick={() => void submit()}>{localKnowledgeText.importAction}</Button>
           <LinkButton to="/local-runs" icon={BookOpen}>{localKnowledgeText.backToRuns}</LinkButton>
         </div>
       </Panel>
