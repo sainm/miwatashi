@@ -1360,7 +1360,7 @@ async fn asset_drafts_validation_trials_and_releases() {
     assert_eq!(status, 409, "{stale}");
     assert_eq!(stale["code"], "revision_conflict");
 
-    // 隔離実行先は未接続のため、試行は blocked として記録される。
+    // Skill の試行は採用ランタイムが未接続のため、blocked として理由を残す。
     let trials_path = format!("{asset_path}/trials");
     let (status, trial) = call(
         harness.address,
@@ -1371,7 +1371,7 @@ async fn asset_drafts_validation_trials_and_releases() {
     .await;
     assert_eq!(status, 200, "{trial}");
     assert_eq!(trial["result"], "blocked");
-    assert_eq!(trial["detail"]["reason"], "runtime_unconfigured");
+    assert_eq!(trial["detail"]["reason"], "model_runtime_unconfigured");
     assert_eq!(trial["contentHash"], content_hash.as_str());
 
     let releases_path = format!("{asset_path}/releases");

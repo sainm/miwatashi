@@ -287,7 +287,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 設定からの参照 | 合格。公開した版を `PUT /api/projects/{projectId}/settings` の `profileVersionId` に指定でき、設定に保存される |
 | 権限 | 公開は author 以上、一覧は reader 以上 |
 | 画面 | 接続済み。製品モードの `#/profiles` で版の一覧・公開・設定への反映まで接続した（詳細は「メンバー・プロファイルの画面実機確認」） |
-| 残件 | 契約上の未実装は 0。画面接続は制作資産・市場・利用許可・メンバー・プロファイル・アーカイブと審査まで完了し、残り未接続は Dashboard・Chat・影響調査・探索・Evals・設定。隔離試行ワーカー、草案生成ランタイム、報告の Markdown 出力、正式 KB 反映は未実装（Evals 実行ワーカーは実装済み） |
+| 残件 | 契約上の未実装は 0。画面接続は制作資産・市場・利用許可・メンバー・プロファイル・アーカイブと審査まで完了し、残り未接続は Dashboard・Chat・影響調査・探索・Evals・設定。草案生成ランタイム、報告の Markdown 出力、正式 KB 反映は未実装（Evals 実行ワーカーと MCP author の隔離試行は実装済み） |
 
 
 ## 制作資産スタジオの画面実機確認（2026-12-05）
@@ -386,3 +386,24 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 実測（合致） | 合格。`requiredTaskKinds: ["search"]`・`minVerifiedEvidence: 2`・`allowedImpactStates: ["impact"]` で baseline／comparison とも `passed`。照合済み出典 2 件、タスク種別は `plan`／`search`／`verify`／`findings` |
 | 実測（不一致） | 合格。`requiredTaskKinds: ["replan"]`・`minVerifiedEvidence: 5` では両 side が `failed` になり、実行自体は `succeeded` で終端する |
 | 残件 | `runtimeProfile` は実行時に検証せず、構成済みの adapter との不一致は `detail.runtimeMismatch` に記録する。判定条件が未対応または空の既存ケース版は `not_evaluated` になる。隔離試行ワーカーと草案生成ランタイムは未実装。Evals の画面は未接続 |
+
+## 隔離試行ワーカーの実装と実機確認（2026-12-05）
+
+`backend/src/assets/trial.rs` を追加し、`trial_asset` を「実行せず blocked を書く」実装から実際に起動する実装へ置き換えた。対象は `mcp` の author モードだけで、草案の `runtime.command`／`runtime.args` を宣言すると、草案のファイルを一時ディレクトリへ展開し、stdio の JSON-RPC で `initialize` → `tools/list` → `tools/call` を確認する。プロセスには作業ディレクトリ以外を渡さず、環境変数は `PATH` と `NO_COLOR` だけに絞る。応答は 1 行 1 MiB、標準エラーは 8 KiB、1 回の読み取り 5 秒、試行全体 10 秒で打ち切る。スキーマ変更はない。`cargo check --all-targets` は警告 0、`cargo test` は 100 件合格（既存 91 件＋新規 9 件）、`python docs/verify_contracts.py` は 55 件合格、既存のデモモード受入テスト（`npm test`）は 11 件すべて合格した。実 API（`cargo run`）で 22 項目を確認した。
+
+| 検証項目 | 結果 |
+|---|---|
+| 起動宣言つきの MCP | 合格。`runtime: { command: python3, args: [src/server.py] }` を宣言すると、検証 passed → 隔離試行 passed → 公開 201 まで通る |
+| 試行の中身 | 合格。`initialize`（protocolVersion 2024-11-05）→ `tools/list`（宣言 Tool が全て advertised）→ `tools/call`（`isError` なし）を `detail.steps` に記録する |
+| 公開の前提 | 合格。成功した隔離試行がない草案の公開は 422 `invalid_transition` のまま |
+| 再試行 | 合格。`(asset_id, revision, content_hash, runtime_profile)` が同じなら上書きされ、試行 id が変わらない |
+| revision の不一致 | 合格。試行を実行する前に 409 `revision_conflict` を返す |
+| 起動宣言なし | 合格。`blocked`＋`entrypoint_undeclared`。検証は従来どおり通る |
+| 宣言 Tool が一覧にない | 合格。`failed`＋`tools_not_advertised`（不足した Tool 名を `detail.steps` に残す） |
+| 応答しないプロセス | 合格。`failed`＋`timeout`（読み取り 5 秒で打ち切り） |
+| 起動コマンドの制限 | 合格。`node`／`python3` 以外は検証で不合格（`runtime: command は node、python3 のいずれかで指定してください。`） |
+| 引数の制限 | 合格。絶対パス・`..`・制御文字を含む引数は `blocked`＋`entrypoint_undeclared` |
+| Skill と Agent | 合格。採用ランタイムが未接続のため `blocked`＋`model_runtime_unconfigured`（旧 `runtime_unconfigured` から理由名を明確化） |
+| connection モード | 合格。接続先の参照をサーバーが解決できないため `blocked`＋`endpoint_unresolved` |
+| 画面の入力欄 | 合格。製品モードの MCP author に「起動コマンド」「起動引数」を追加した。宣言しないと試行が blocked になる旨を補足に表示する |
+| 残件 | プロセス級の隔離のため、試行中のプロセスが自分で外部へ通信するのを止められない（コンテナー隔離は未実装）。Skill／Agent の試行は採用ランタイムの接続待ち。接続モードの MCP は接続先参照の解決待ち |

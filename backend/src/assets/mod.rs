@@ -1,5 +1,6 @@
 mod models;
 mod store;
+mod trial;
 mod validate;
 
 use axum::{
@@ -160,20 +161,22 @@ async fn trial_asset(
     validate_required_text(&request.runtime_profile, MAX_RUNTIME_PROFILE_CHARS, "runtimeProfile")?;
     validate_required_text(&request.input, MAX_INPUT_CHARS, "input")?;
     authorize_run(&state, &project_id, &AUTHOR_ROLES).await?;
-    // 隔離実行先が未接続のため、試行は実行せず blocked として記録する。成功を暗黙に作らない。
-    let detail = json!({
-        "reason": "runtime_unconfigured",
-        "message": "隔離実行先が設定されていません。",
-        "inputChars": request.input.chars().count(),
-    });
+    // 試行は草案に対して行う。版がずれていれば実行せずに衝突として返す。
+    let Some(asset) = store::get_asset(state.store.pool(), &project_id, asset_id).await? else {
+        return Err(not_found("資産が見つかりません。"));
+    };
+    if asset.revision != request.revision {
+        return Err(revision_conflict());
+    }
+    let report = trial::run(&asset.kind, &asset.draft, &request.input, &request.runtime_profile).await;
     match store::save_trial(
         state.store.pool(),
         &project_id,
         asset_id,
         request.revision,
         &request.runtime_profile,
-        "blocked",
-        &detail,
+        report.result,
+        &report.detail,
     )
     .await?
     {

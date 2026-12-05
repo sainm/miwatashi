@@ -199,9 +199,55 @@ fn check_mcp(object: &Map<String, Value>, files: &[(String, String)], problems: 
             if !files.iter().any(|(path, _)| path.starts_with("src/")) {
                 problems.push("src/ に実装ファイルを追加してください。".to_owned());
             }
+            // 起動の宣言は任意。宣言がある場合だけ形を検査する。
+            if let Some(runtime) = object.get("runtime").filter(|value| !value.is_null()) {
+                if let Err(message) = check_runtime(runtime, &files) {
+                    problems.push(format!("runtime: {message}"));
+                }
+            }
         }
         _ => problems.push("mode は author または connection で指定してください。".to_owned()),
     }
+}
+
+/// 隔離試行の起動宣言。宣言されたときだけ検査する。
+fn check_runtime(value: &Value, files: &[(String, String)]) -> Result<(), String> {
+    const MAX_RUNTIME_ARGS: usize = 20;
+    let Some(object) = value.as_object() else {
+        return Err("オブジェクトで指定してください。".to_owned());
+    };
+    for key in object.keys() {
+        if key != "command" && key != "args" {
+            return Err(format!("未対応の項目です: {key}"));
+        }
+    }
+    let Some(command) = object.get("command").and_then(Value::as_str) else {
+        return Err("command を指定してください。".to_owned());
+    };
+    if !super::trial::ALLOWED_COMMANDS.contains(&command) {
+        return Err(format!(
+            "command は {} のいずれかで指定してください。",
+            super::trial::ALLOWED_COMMANDS.join("、")
+        ));
+    }
+    let Some(args) = object.get("args").and_then(Value::as_array) else {
+        return Err("args を配列で指定してください。".to_owned());
+    };
+    if args.is_empty() || args.len() > MAX_RUNTIME_ARGS {
+        return Err(format!("args は 1～{MAX_RUNTIME_ARGS} 件で指定してください。"));
+    }
+    for (index, argument) in args.iter().enumerate() {
+        let Some(text) = argument.as_str() else {
+            return Err("args は文字列の配列で指定してください。".to_owned());
+        };
+        if !super::trial::safe_argument(text) {
+            return Err("args は絶対パスや .. を含まない 200 文字以内の文字列で指定してください。".to_owned());
+        }
+        if index == 0 && !files.iter().any(|(path, _)| path == text) {
+            return Err(format!("args の先頭には files にある起動ファイルを指定してください（{text}）。"));
+        }
+    }
+    Ok(())
 }
 
 fn valid_tool_name(name: &str) -> bool {
@@ -391,6 +437,28 @@ mod tests {
         assert!(check.problems.iter().any(|problem| problem.contains("最大ステップ数")));
         assert!(check.problems.iter().any(|problem| problem.contains("形式が不正")));
         assert!(check.refs.is_empty());
+    }
+
+    #[test]
+    fn runtime_declaration_is_checked_when_present() {
+        let mut draft = mcp_draft();
+        // 宣言なしは従来どおり通る。
+        assert!(inspect("mcp", &draft).problems.is_empty());
+
+        draft["runtime"] = json!({ "command": "python3", "args": ["src/server.ts", "--stdio"] });
+        assert!(inspect("mcp", &draft).problems.is_empty());
+
+        draft["runtime"] = json!({ "command": "sh", "args": ["src/server.ts"] });
+        assert!(inspect("mcp", &draft).problems.iter().any(|problem| problem.contains("command は")));
+
+        draft["runtime"] = json!({ "command": "node", "args": ["../escape.js"] });
+        assert!(inspect("mcp", &draft).problems.iter().any(|problem| problem.contains("絶対パス")));
+
+        draft["runtime"] = json!({ "command": "node", "args": ["src/missing.js"] });
+        assert!(inspect("mcp", &draft).problems.iter().any(|problem| problem.contains("起動ファイル")));
+
+        draft["runtime"] = json!({ "command": "node", "args": ["src/server.ts"], "env": {} });
+        assert!(inspect("mcp", &draft).problems.iter().any(|problem| problem.contains("未対応の項目")));
     }
 
     #[test]

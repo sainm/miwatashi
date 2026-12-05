@@ -66,6 +66,16 @@ function agentOf(draft: Record<string, unknown>): AgentConfig {
   }
 }
 
+/** 隔離試行の起動宣言。未宣言なら command は空文字。 */
+type RuntimeConfig = { command: string; args: string }
+
+function runtimeOf(draft: Record<string, unknown>): RuntimeConfig {
+  const runtime = draft.runtime
+  const config = runtime && typeof runtime === 'object' && !Array.isArray(runtime) ? (runtime as Record<string, unknown>) : {}
+  const args = Array.isArray(config.args) ? config.args.filter((item): item is string => typeof item === 'string') : []
+  return { command: text(config.command), args: args.join(' ') }
+}
+
 /** SKILL.md／AGENT.md の frontmatter に入れる名前。英小文字・数字・ハイフンだけにする。 */
 function slug(name: string, fallback: string): string {
   const value = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
@@ -204,6 +214,7 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
   const files = filesOf(draft)
   const tools = toolsOf(draft)
   const agent = agentOf(draft)
+  const runtime = runtimeOf(draft)
   const connection = text(draft.mode) === 'connection'
   const currentTool = tools[toolIndex]
   const latestRelease = releases[0] ?? null
@@ -330,6 +341,12 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
     edit({ agent: { ...agent, refs } })
   }
 
+  /** 起動宣言を更新する。コマンド未選択なら宣言なし（null）として送る。 */
+  function setRuntime(command: string, argsText: string) {
+    const args = argsText.split(/\s+/).filter(Boolean)
+    edit({ runtime: command ? { command, args } : null })
+  }
+
   function setTool(index: number, change: Partial<ToolRow>) {
     edit({ tools: tools.map((item, position) => (position === index ? { ...item, ...change } : item)) })
   }
@@ -450,7 +467,19 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
               <Field label="モード"><select value={connection ? 'connection' : 'author'} onChange={event => edit({ mode: event.target.value })}><option value="author">author（Tool と実装を定義）</option><option value="connection">connection（既存サービスを参照）</option></select></Field>
               {connection
                 ? <Field label="接続先の参照名" hint="実 URL や認証情報は入力しません。"><input value={text(draft.endpoint)} onChange={event => edit({ endpoint: event.target.value })}/></Field>
-                : <Notice>author では重複しない Tool 名・説明・入出力 Schema と、src/ 配下の実装ファイルが必要です。</Notice>}
+                : <>
+                  <Notice>author では重複しない Tool 名・説明・入出力 Schema と、src/ 配下の実装ファイルが必要です。</Notice>
+                  <Field label="起動コマンド" hint="隔離試行で実際に起動するコマンド。宣言しないと試行は blocked になります。">
+                    <select value={runtime.command} onChange={event => setRuntime(event.target.value, runtime.args)}>
+                      <option value="">未宣言</option>
+                      <option value="node">node</option>
+                      <option value="python3">python3</option>
+                    </select>
+                  </Field>
+                  <Field label="起動引数" hint="先頭は files にある起動ファイル。空白区切り。例：src/index.mjs --stdio">
+                    <input value={runtime.args} onChange={event => setRuntime(runtime.command, event.target.value)} placeholder="src/index.mjs"/>
+                  </Field>
+                </>}
             </>}
             {kind === 'agent' && <>
               <Field label="モデル参照"><input value={agent.model} onChange={event => edit({ agent: { ...agent, model: event.target.value } })}/></Field>
