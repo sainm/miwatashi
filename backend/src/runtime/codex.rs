@@ -93,24 +93,24 @@ impl CodexAdapter {
         progress.report("verify", "出典の行を照合する").await?;
         let mut output = parse_output(&message, names.clone(), scopes.clone())?;
         if should_replan(input, &output) && tokio::time::Instant::now() < deadline {
-            progress.report("replan", "不足している根拠を同じ資料版で再確認する").await?;
+            progress.report("replan", "初回の調査で確認できない事項が残ったため、同じ資料版で根拠を再確認する").await?;
             let follow_up = replan_prompt(&prompt, &output);
             let retry = tokio::time::timeout_at(deadline, self.run_turn(&follow_up, &schema, progress, text_only)).await;
-            let (next, notice) = match retry {
+            let (next, stage, notice) = match retry {
                 Ok(Ok(message)) => match parse_output(&message, names, scopes) {
                     Ok(candidate) if improves_evidence(&output, &candidate) =>
-                        (Some(candidate), "補足調査で追加の出典を確認した"),
-                    Ok(_) => (None, "補足調査で根拠が揃わなかったため、初回結果を保持した"),
-                    Err(_) => (None, "補足調査の出典を検証できなかったため、初回結果を保持した"),
+                        (Some(candidate), "replan_adopted", "追加の出典を照合し、補足調査の所見案を採用した"),
+                    Ok(_) => (None, "replan_retained_insufficient", "追加の根拠が揃わなかったため、初回結果を保持した"),
+                    Err(_) => (None, "replan_retained_invalid", "補足調査の結果を検証できなかったため、初回結果を保持した"),
                 },
                 Ok(Err(ExecutionFailure::Interrupted)) => return Err(ExecutionFailure::Interrupted),
                 Ok(Err(ExecutionFailure::StorageFailed)) => return Err(ExecutionFailure::StorageFailed),
-                Ok(Err(_)) | Err(_) => (None, "補足調査を完了できなかったため、初回結果を保持した"),
+                Ok(Err(_)) | Err(_) => (None, "replan_retained_incomplete", "補足調査を完了できなかったため、初回結果を保持した"),
             };
             if let Some(candidate) = next {
                 output = candidate;
             }
-            progress.report("verify", notice).await?;
+            progress.report(stage, notice).await?;
         }
         for finding in &mut output.findings {
             if finding.target.process_id.is_none() && finding.target.domain_id.is_none() {
@@ -913,7 +913,7 @@ mod tests {
         store.initialize().await.unwrap();
         let mut ids = Vec::new();
         for (name, content) in [
-            ("screen.jsp", "<input name=\"check_rule\">"),
+            ("screen.jsp.txt", "<input name=\"check_rule\">"),
             ("Check.java", "checkRule(\"check_rule\");"),
             ("schema.sql", "CREATE TABLE check_rule(id INT);"),
         ] {
@@ -931,9 +931,11 @@ mod tests {
             version: "test-peer".to_owned(),
             timeout: Duration::from_secs(5),
         };
-        for (objective, expected, refs) in [
-            ("入力チェックを確認", "findings_proposed", 2),
-            ("invalid-supplement", "insufficient_evidence", 1),
+        for (objective, expected, refs, outcome) in [
+            ("入力チェックを確認", "findings_proposed", 2, "replan_adopted"),
+            ("invalid-supplement", "insufficient_evidence", 1, "replan_retained_invalid"),
+            ("no-improvement-supplement", "insufficient_evidence", 1, "replan_retained_insufficient"),
+            ("incomplete-supplement", "insufficient_evidence", 1, "replan_retained_incomplete"),
         ] {
             let input = ExecutionInput {
                 assets: Default::default(),
@@ -952,7 +954,9 @@ mod tests {
             assert_eq!(output.result_kind, expected);
             assert_eq!(output.evidence_refs.len(), refs);
             assert!(output.evidence_refs.iter().any(|reference| reference.source_id == ids[1]));
-            assert_eq!(stages.kinds().iter().filter(|stage| stage.as_str() == "replan").count(), 1);
+            let kinds = stages.kinds();
+            let replan: Vec<_> = kinds.iter().filter(|stage| stage.starts_with("replan")).map(String::as_str).collect();
+            assert_eq!(replan, ["replan", outcome]);
         }
     }
 

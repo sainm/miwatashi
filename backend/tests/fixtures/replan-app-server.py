@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import time
 
 
 def send(value):
@@ -24,12 +25,16 @@ for line in sys.stdin:
         prompt = request["params"]["input"][0]["text"]
         ids = dict((name, int(source_id)) for source_id, name in
                    re.findall(r"### 資料 ID=(\d+) 名前=(\S+)", prompt))
-        assert {"screen.jsp", "Check.java", "schema.sql"} == set(ids)
+        assert {"screen.jsp.txt", "Check.java", "schema.sql"} == set(ids)
         second = prompt.startswith("補足調査です。")
+        if second and "incomplete-supplement" in prompt:
+            sys.exit(2)
+        if second and "browser-pending-supplement" in prompt:
+            time.sleep(1.5)
         ref = {"sourceId": ids["Check.java"], "line": 1}
         output = {"resultKind": "insufficient_evidence", "evidence": [ref],
                   "openQuestions": ["DB 定義との関係は未確認。"], "findings": []}
-        if second:
+        if second and "no-improvement-supplement" not in prompt:
             assert "DB 定義との関係は未確認。" in prompt
             db = {"sourceId": ids["schema.sql"],
                   "line": 99 if "invalid-supplement" in prompt else 1}

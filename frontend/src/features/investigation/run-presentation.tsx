@@ -10,14 +10,16 @@ import { z } from 'zod/v4'
 import type { Execution, Finding, InvestigationPlan, RunEvent } from '../../api/schemas'
 import { executionStatusLabels, impactLabels, reviewStateLabels, targetKindLabels } from '../../app/strings'
 import { evidenceLabel } from './evidence-label'
+import { readSupplementEvent, supplementFor } from './supplement-progress'
 import { Empty } from '../../ui/components'
 
-type Section = 'plan' | 'findings' | 'evidence' | 'briefing'
+type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement'
 type Presentation = {
   plan?: InvestigationPlan
   execution?: Execution
   findings?: Finding[]
   evidence?: RunEvent[]
+  supplementEvents?: RunEvent[]
   renderFinding?: (finding: Finding) => ReactNode
 }
 const dataContext = createContext<Presentation>({})
@@ -70,15 +72,37 @@ function Evidence({ evidence }: { evidence?: RunEvent[] }) {
   </Table></div>
 }
 
+function Supplement({ execution, supplementEvents }: Presentation) {
+  const progress = supplementFor(execution, supplementEvents)
+  if (!progress) return null
+  const started = readSupplementEvent(progress.started)
+  const outcome = progress.outcome && readSupplementEvent(progress.outcome)
+  if (!started) return null
+  const finalized = execution?.status === 'succeeded'
+  const interrupted = execution?.status === 'cancelled' || execution?.status === 'failed'
+  return <div className="side-stack">
+    <Steps>
+      <StepsItem title="補足調査の理由" details={started.message}/>
+    </Steps>
+    {outcome && <TextCallout
+      variant={outcome.stage === 'replan_adopted' && finalized ? 'success' : 'neutral'}
+      title={outcome.stage === 'replan_adopted' ? '追加根拠を確認' : '追加結果は不採用'}
+      description={outcome.message}/>}
+    {interrupted ? <TextCallout variant="neutral" title="実行は未完了" description="記録は途中経過です。補足調査の所見は確定していません。"/>
+      : !outcome && <TextCallout variant="neutral" title={finalized ? '補足結果の記録なし' : '補足調査の結果待ち'}/>}
+  </div>
+}
+
 const RunView = defineComponent({
   name: 'RunView',
   description: 'Shows the selected section of the stored investigation and its review state.',
-  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing']) }),
+  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement']) }),
   component: ({ props }) => {
     const data = useContext(dataContext)
     switch (props.section) {
       case 'plan': return <Plan plan={data.plan}/>
       case 'findings': return <Findings {...data}/>
+      case 'supplement': return <Supplement {...data}/>
       case 'evidence': return <Evidence evidence={data.evidence}/>
       case 'briefing': return <>
         {data.execution && <div className="investigation-tags">
@@ -87,6 +111,7 @@ const RunView = defineComponent({
         </div>}
         <Accordion type="multiple" variant="clear">
           <AccordionItem value="plan"><AccordionTrigger text="調査計画"/><AccordionContent><Plan plan={data.plan}/></AccordionContent></AccordionItem>
+          {supplementFor(data.execution, data.supplementEvents) && <AccordionItem value="supplement"><AccordionTrigger text="補足調査"/><AccordionContent><Supplement {...data}/></AccordionContent></AccordionItem>}
           {data.execution && <AccordionItem value="findings"><AccordionTrigger text="影響所見"/><AccordionContent><Findings {...data}/></AccordionContent></AccordionItem>}
           {!!data.evidence?.length && <AccordionItem value="evidence"><AccordionTrigger text="最近の根拠"/><AccordionContent><Evidence evidence={data.evidence}/></AccordionContent></AccordionItem>}
         </Accordion>

@@ -21,6 +21,7 @@ import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Pan
 
 import { evidenceLabel } from './evidence-label'
 import { RunPresentation } from './run-presentation'
+import { supplementFor } from './supplement-progress'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
 const activeStatuses: ExecutionStatus[] = ['queued', 'running', 'cancel_requested']
@@ -380,6 +381,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
 
   const evidenceEvents = events.filter(event => event.kind === 'run.evidence_added')
   const noteEvents = events.filter(event => event.kind === 'run.note_added')
+  const selectedExecution = executions.find(item => item.id === selected)
+  const supplement = supplementFor(selectedExecution, events)
   const quoted = (sourceId: number, line: number) => evidenceEvents.some(event => event.source?.id === sourceId && event.source.line === line)
 
   async function submitNote() {
@@ -658,6 +661,10 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         </Panel>
       </div>
       <div className="side-stack">
+        {supplement && <Panel title={`補足調査（実行 #${selectedExecution?.id}）`} icon={History}>
+          <div className="panel-body"><RunPresentation section="supplement" execution={selectedExecution}
+            supplementEvents={supplement.outcome ? [supplement.started, supplement.outcome] : [supplement.started]}/></div>
+        </Panel>}
         <Panel title={localRunsText.findings.title} icon={Layers3}>
           <div className="panel-body"><RunPresentation section="findings" findings={detail?.findings} plan={plan}
             renderFinding={finding => <FindingCard finding={finding} events={events} onEdit={() => setDraft(draftFrom(finding))} onConfirm={() => setConfirming(finding)}/>}/></div>

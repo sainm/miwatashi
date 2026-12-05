@@ -10,6 +10,7 @@ import { describeApiError } from '../api/errors'
 import type { ExecutionDetail, InvestigationPlan, Message, Run, RunEvent, Thread } from '../api/schemas'
 import { subscribeRunEvents } from '../api/events'
 import { RunPresentation } from './investigation/run-presentation'
+import { readSupplementEvent } from './investigation/supplement-progress'
 import { go, useRoute } from '../app/store'
 import { Badge, Button, Empty, LinkButton, Notice, PageHeader, Panel } from '../ui/components'
 
@@ -22,9 +23,11 @@ const RunSummary = defineComponent({
     const [plan, setPlan] = useState<InvestigationPlan>()
     const [detail, setDetail] = useState<ExecutionDetail>()
     const [evidence, setEvidence] = useState<RunEvent[]>([])
+    const [supplementEvents, setSupplementEvents] = useState<RunEvent[]>([])
     const [error, setError] = useState('')
     useEffect(() => {
       const controller = new AbortController()
+      setSupplementEvents([])
       let timer: number | undefined
       let request = 0
       function refresh() {
@@ -49,6 +52,10 @@ const RunSummary = defineComponent({
         if (event.kind === 'run.evidence_added') {
           setEvidence(current => [event, ...current.filter(item => item.sequence !== event.sequence)].slice(0, 15))
         }
+        if (readSupplementEvent(event)) {
+          setSupplementEvents(current => [...current.filter(item => item.sequence !== event.sequence), event]
+            .sort((left, right) => left.sequence - right.sequence).slice(-100))
+        }
         if (!['run.context_registered', 'execution.queued', 'execution.started', 'execution.finished', 'finding.updated', 'finding.confirmed'].includes(event.kind)) return
         window.clearTimeout(timer)
         timer = window.setTimeout(refresh, 300)
@@ -63,7 +70,7 @@ const RunSummary = defineComponent({
       <div className="summary-band"><div className="summary-name"><ClipboardList size={18}/><strong>{run?.title ?? '影響調査'}</strong></div><code>Run #{runId}</code></div>
       {error && <Notice tone="red">{error}</Notice>}
       {run && <TextContent>{run.objective}</TextContent>}
-      {run && <RunPresentation section="briefing" plan={plan} findings={detail?.findings} execution={detail?.execution} evidence={evidence}/>}
+      {run && <RunPresentation section="briefing" plan={plan} findings={detail?.findings} execution={detail?.execution} evidence={evidence} supplementEvents={supplementEvents}/>}
       <div className="transcript-actions"><LinkButton to={`/investigations/${runId}?thread=${threadId}`} icon={ScanSearch}>調査ワークスペースを開く</LinkButton></div>
     </section>
   },
