@@ -17,21 +17,24 @@ use serde_json::{Value, json};
 use crate::runs::{ApiError, AppState};
 use error::RegistryError;
 use models::{
-    CreateEngineRequest, CreateProjectRequest, CreateReleaseRequest, EngineBody, ProjectBody, ReleaseBody,
-    SettingsBody, UpdateEngineRequest, UpdateSettingsRequest, ValidateRevisionRequest, ValidationBody,
+    AddProjectMemberRequest, CreateEngineRequest, CreateProjectRequest, CreateReleaseRequest, EngineBody,
+    ProjectBody, ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest, UpdateSettingsRequest,
+    ValidateRevisionRequest, ValidationBody,
 };
 use store::{
-    EngineOutcome, EnginePatchOutcome, ProjectOutcome, ReleaseOutcome, SettingsOutcome, SettingsPatch,
+    EngineOutcome, EnginePatchOutcome, MemberOutcome, ProjectOutcome, ReleaseOutcome, SettingsOutcome, SettingsPatch,
     ValidationOutcome,
 };
 
 const SUBJECT_ID: &str = "local-user";
 const MAX_NAME_CHARS: usize = 160;
+const MAX_SUBJECT_CHARS: usize = 100;
 const MAX_DRAFT_BYTES: usize = 262_144;
 const MAX_ASSET_VERSIONS: usize = 100;
 const READ_ROLES: [&str; 5] = ["reader", "investigator", "author", "reviewer", "admin"];
 const AUTHOR_ROLES: [&str; 1] = ["author"];
 const ADMIN_ROLES: [&str; 1] = ["admin"];
+const MEMBER_ROLES: [&str; 5] = ["reader", "investigator", "author", "reviewer", "admin"];
 
 pub struct JsonBody<T>(pub T);
 
@@ -99,6 +102,29 @@ fn validate_revision(revision: i32) -> Result<(), RegistryError> {
     } else {
         Err(invalid_input("revision は正の整数で指定してください。"))
     }
+}
+
+fn validate_choice(value: &str, allowed: &[&str], label: &str) -> Result<(), RegistryError> {
+    if allowed.contains(&value) {
+        Ok(())
+    } else {
+        Err(invalid_input(format!(
+            "{label} は {} のいずれかで指定してください。",
+            allowed.join("、")
+        )))
+    }
+}
+
+fn validate_subject(value: &str) -> Result<(), RegistryError> {
+    if value.trim().is_empty() {
+        return Err(invalid_input("subjectId を指定してください。"));
+    }
+    if value.chars().count() > MAX_SUBJECT_CHARS {
+        return Err(invalid_input(format!(
+            "subjectId は {MAX_SUBJECT_CHARS} 文字以内で指定してください。"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<(), RegistryError> {
@@ -180,6 +206,53 @@ async fn get_project(
     match store::get_project(state.store.pool(), SUBJECT_ID, &project_id).await? {
         Some(record) => Ok(Json(ProjectBody::from(record))),
         None => Err(not_found("プロジェクトが見つかりません。")),
+    }
+}
+
+async fn list_members(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<ProjectMemberBody>>, RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    authorize(&state, &project_id, &READ_ROLES).await?;
+    let members = store::list_members(state.store.pool(), &project_id).await?;
+    Ok(Json(members.into_iter().map(ProjectMemberBody::from).collect()))
+}
+
+async fn add_member(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    JsonBody(request): JsonBody<AddProjectMemberRequest>,
+) -> Result<(StatusCode, Json<ProjectMemberBody>), RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    validate_identifier(&request.request_id, "requestId")?;
+    validate_subject(&request.subject_id)?;
+    validate_choice(&request.role, &MEMBER_ROLES, "role")?;
+    authorize(&state, &project_id, &ADMIN_ROLES).await?;
+    let request_hash = hash::content_hash(&json!({
+        "subjectId": request.subject_id,
+        "role": request.role,
+    }));
+    match store::add_member(
+        state.store.pool(),
+        SUBJECT_ID,
+        &project_id,
+        &request.request_id,
+        &request_hash,
+        &request.subject_id,
+        &request.role,
+    )
+    .await?
+    {
+        MemberOutcome::Created(record) => Ok((StatusCode::CREATED, Json(ProjectMemberBody::from(record)))),
+        MemberOutcome::Existing(record) => Ok((StatusCode::OK, Json(ProjectMemberBody::from(record)))),
+        MemberOutcome::Conflict => Err(ApiError::conflict(
+            "同じ役割が既に付与されているか、同じ requestId で異なる内容が送信されました。",
+        )
+        .with_code("request_conflict")
+        .into()),
+        MemberOutcome::MissingProject => Err(not_found("プロジェクトが見つかりません。")),
+        MemberOutcome::UnknownSubject => Err(not_found("対象の利用者が見つかりません。")),
     }
 }
 
@@ -376,6 +449,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{projectId}", get(get_project))
+        .route(
+            "/api/projects/{projectId}/members",
+            get(list_members).post(add_member),
+        )
         .route(
             "/api/projects/{projectId}/settings",
             get(get_settings).put(update_settings),

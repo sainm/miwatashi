@@ -9,9 +9,11 @@ use super::{hash, validate};
 pub const OPERATION_CREATE_PROJECT: &str = "projects.create";
 pub const OPERATION_CREATE_ENGINE: &str = "engines.create";
 pub const OPERATION_CREATE_RELEASE: &str = "engines.releases.create";
+pub const OPERATION_ADD_MEMBER: &str = "projects.members.add";
 
 const PROJECT_COLUMNS: &str = "p.id, p.display_name, p.revision, p.created_at, p.updated_at";
 const PROJECT_ROLES: &str = "COALESCE((SELECT array_agg(m.role ORDER BY m.role) FROM project_members m WHERE m.project_id = p.id AND m.subject_id = $1), ARRAY[]::text[]) AS roles";
+const MEMBER_COLUMNS: &str = "m.project_id, m.subject_id, m.role, s.display_name";
 const ENGINE_COLUMNS: &str = "e.id, e.project_id, e.name, e.draft_json, e.revision, e.created_at, e.updated_at";
 const ENGINE_RETURN: &str = "id, project_id, name, draft_json, revision, created_at, updated_at";
 const VALIDATION_COLUMNS: &str =
@@ -31,6 +33,13 @@ pub struct ProjectRecord {
     pub roles: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+pub struct ProjectMemberRecord {
+    pub project_id: String,
+    pub subject_id: String,
+    pub role: String,
+    pub display_name: String,
 }
 
 pub struct SettingsRecord {
@@ -87,6 +96,14 @@ pub enum ProjectOutcome {
     Created(ProjectRecord),
     Existing(ProjectRecord),
     Conflict,
+}
+
+pub enum MemberOutcome {
+    Created(ProjectMemberRecord),
+    Existing(ProjectMemberRecord),
+    Conflict,
+    MissingProject,
+    UnknownSubject,
 }
 
 pub enum SettingsOutcome {
@@ -158,6 +175,88 @@ pub async fn member_roles(
     .fetch_all(pool)
     .await?;
     Ok(if roles.is_empty() { None } else { Some(roles) })
+}
+
+pub async fn list_members(pool: &PgPool, project_id: &str) -> Result<Vec<ProjectMemberRecord>, sqlx::Error> {
+    let rows = sqlx::query(&format!(
+        "SELECT {MEMBER_COLUMNS} FROM project_members m JOIN subjects s ON s.id = m.subject_id WHERE m.project_id = $1 ORDER BY m.subject_id, m.role"
+    ))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(member_from_row).collect())
+}
+
+/// 既存の利用者にプロジェクトの役割を一つ追加する。存在しない利用者は自動作成しない。
+pub async fn add_member(
+    pool: &PgPool,
+    subject: &str,
+    project_id: &str,
+    request_id: &str,
+    request_hash: &str,
+    member_subject: &str,
+    role: &str,
+) -> Result<MemberOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    if let Some((stored_hash, _)) =
+        journal_entry(&mut transaction, subject, project_id, OPERATION_ADD_MEMBER, request_id).await?
+    {
+        transaction.rollback().await?;
+        if stored_hash != request_hash {
+            return Ok(MemberOutcome::Conflict);
+        }
+        let mut connection = pool.acquire().await?;
+        return Ok(match member_record(&mut connection, project_id, member_subject, role).await? {
+            Some(record) => MemberOutcome::Existing(record),
+            None => MemberOutcome::Conflict,
+        });
+    }
+    let project_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
+        .bind(project_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if !project_exists {
+        transaction.rollback().await?;
+        return Ok(MemberOutcome::MissingProject);
+    }
+    let subject_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM subjects WHERE id = $1)")
+        .bind(member_subject)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if !subject_exists {
+        transaction.rollback().await?;
+        return Ok(MemberOutcome::UnknownSubject);
+    }
+    let inserted = sqlx::query("INSERT INTO project_members (project_id, subject_id, role) VALUES ($1, $2, $3)")
+        .bind(project_id)
+        .bind(member_subject)
+        .bind(role)
+        .execute(&mut *transaction)
+        .await;
+    match inserted {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(error)) if error.constraint() == Some("project_members_pkey") => {
+            transaction.rollback().await?;
+            return Ok(MemberOutcome::Conflict);
+        }
+        Err(error) => return Err(error),
+    }
+    record_request(
+        &mut transaction,
+        subject,
+        project_id,
+        OPERATION_ADD_MEMBER,
+        request_id,
+        request_hash,
+        None,
+    )
+    .await?;
+    let record = member_record(&mut transaction, project_id, member_subject, role).await?;
+    transaction.commit().await?;
+    Ok(match record {
+        Some(record) => MemberOutcome::Created(record),
+        None => MemberOutcome::Conflict,
+    })
 }
 
 pub async fn create_project(
@@ -874,6 +973,23 @@ pub(crate) async fn record_request(
     Ok(())
 }
 
+async fn member_record(
+    connection: &mut PgConnection,
+    project_id: &str,
+    subject_id: &str,
+    role: &str,
+) -> Result<Option<ProjectMemberRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {MEMBER_COLUMNS} FROM project_members m JOIN subjects s ON s.id = m.subject_id WHERE m.project_id = $1 AND m.subject_id = $2 AND m.role = $3"
+    ))
+    .bind(project_id)
+    .bind(subject_id)
+    .bind(role)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(row.map(member_from_row))
+}
+
 fn project_from_row(row: PgRow) -> ProjectRecord {
     ProjectRecord {
         id: row.get("id"),
@@ -882,6 +998,15 @@ fn project_from_row(row: PgRow) -> ProjectRecord {
         roles: row.get("roles"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
+    }
+}
+
+fn member_from_row(row: PgRow) -> ProjectMemberRecord {
+    ProjectMemberRecord {
+        project_id: row.get("project_id"),
+        subject_id: row.get("subject_id"),
+        role: row.get("role"),
+        display_name: row.get("display_name"),
     }
 }
 

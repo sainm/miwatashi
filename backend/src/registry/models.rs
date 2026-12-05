@@ -2,7 +2,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::store::{EngineRecord, ProjectRecord, ReleaseRecord, SettingsRecord, ValidationRecord};
+use super::store::{EngineRecord, ProjectMemberRecord, ProjectRecord, ReleaseRecord, SettingsRecord, ValidationRecord};
 
 pub fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -158,6 +158,28 @@ impl From<ReleaseRecord> for ReleaseBody {
     }
 }
 
+#[derive(Serialize)]
+pub struct ProjectMemberBody {
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "subjectId")]
+    pub subject_id: String,
+    pub role: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+impl From<ProjectMemberRecord> for ProjectMemberBody {
+    fn from(record: ProjectMemberRecord) -> Self {
+        Self {
+            project_id: record.project_id,
+            subject_id: record.subject_id,
+            role: record.role,
+            display_name: record.display_name,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct CreateProjectRequest {
     #[serde(rename = "projectId")]
@@ -207,6 +229,15 @@ pub struct CreateReleaseRequest {
     pub asset_version_ids: Vec<i64>,
 }
 
+#[derive(Deserialize)]
+pub struct AddProjectMemberRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "subjectId")]
+    pub subject_id: String,
+    pub role: String,
+}
+
 fn nullable_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
@@ -240,5 +271,14 @@ mod tests {
         let explicit: CreateReleaseRequest =
             serde_json::from_str(r#"{"requestId":"r-1","revision":1,"assetVersionIds":[3,4]}"#).expect("body");
         assert_eq!(explicit.asset_version_ids, vec![3, 4]);
+    }
+
+    #[test]
+    fn member_request_reads_camel_case_fields() {
+        let request: AddProjectMemberRequest =
+            serde_json::from_str(r#"{"requestId":"r-1","subjectId":"local-user","role":"reviewer"}"#).expect("body");
+        assert_eq!(request.request_id, "r-1");
+        assert_eq!(request.subject_id, "local-user");
+        assert_eq!(request.role, "reviewer");
     }
 }

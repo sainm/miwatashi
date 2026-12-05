@@ -245,3 +245,17 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 画面 | 未接続。`frontend/src/features/management/plugins.tsx` はデモのまま |
 | 残件 | 利用時の権限再確認（実行・Engine 参照時に許可状態を再確認する経路）と `engine_release_market_assets` への記録は未実装。メンバー 2、プロフィール 4 の計 6 操作が未実装 |
 
+## メンバー API（2026-12-05）
+
+`backend/src/registry` に `listProjectMembers`／`addProjectMember` の 2 操作を追加した。実 API は 78 操作から 80 操作になった。`cargo check --all-targets` は警告 0、`cargo test` は 76 件合格（既存 74 件＋`registry::models` 1 件＋API 統合 1 件）。
+
+| 検証項目 | 結果 |
+|---|---|
+| 一覧 | 合格。作成直後は作成者（`local-user`・`admin`）の 1 件。`projectId`／`subjectId`／`role`／`displayName` を返し、他プロジェクトのメンバーは見えない |
+| 追加 | 合格。201／同一 requestId・同一内容再送 200／同一 requestId で役割を変えると 409 `request_conflict`／同じ役割の再付与は 409／同じ利用者への別役割の追加は 201 |
+| 入力検証 | 合格。不正な `role` は 400 `invalid_input`、空や 100 文字超の `subjectId` は 400 |
+| 存在しない利用者 | 合格。404 `not_found`。契約に利用者作成の操作がないため、存在しない `subjectId` は自動作成しない（勝手な身份へ権限を付与しない） |
+| 権限 | 追加はプロジェクト管理者のみ。一覧は reader 以上 |
+| 画面 | 未接続 |
+| 残件 | プロフィールの 4 操作が未実装。利用者の招待・作成は契約にない |
+

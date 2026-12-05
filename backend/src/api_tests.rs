@@ -2240,3 +2240,126 @@ async fn plugin_grants_follow_approved_releases() {
     cleanup(&harness, &other_project).await;
     cleanup(&harness, &project_id).await;
 }
+
+#[tokio::test]
+async fn project_members_are_listed_and_added() {
+    let harness = harness().await;
+    let project_id = unique_id("member");
+    let other_project = unique_id("member-other");
+    create_project(&harness, &project_id).await;
+    create_project(&harness, &other_project).await;
+    let members_path = format!("/api/projects/{project_id}/members");
+
+    // 作成直後は作成者だけが admin。
+    let (status, listed) = call(harness.address, "GET", &members_path, None).await;
+    assert_eq!(status, 200);
+    let members = listed.as_array().expect("array");
+    assert_eq!(members.len(), 1, "{listed}");
+    assert_eq!(members[0]["subjectId"], "local-user");
+    assert_eq!(members[0]["role"], "admin");
+    assert_eq!(members[0]["projectId"], project_id.as_str());
+    assert!(members[0]["displayName"].is_string());
+
+    // 存在しない利用者は自動作成しない。
+    let (status, unknown) = call(
+        harness.address,
+        "POST",
+        &members_path,
+        Some(json!({ "requestId": "member-1", "subjectId": "unknown-user", "role": "reviewer" })),
+    )
+    .await;
+    assert_eq!(status, 404, "{unknown}");
+    assert_eq!(unknown["code"], "not_found");
+
+    let (status, invalid) = call(
+        harness.address,
+        "POST",
+        &members_path,
+        Some(json!({ "requestId": "member-2", "subjectId": "local-user", "role": "owner" })),
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    // 既存の利用者に役割を追加する。
+    sqlx::query("INSERT INTO subjects (id, kind, display_name) VALUES ($1, 'user', $2)")
+        .bind(format!("{project_id}-reviewer"))
+        .bind("審査担当")
+        .execute(harness.store.pool())
+        .await
+        .expect("subject");
+    let reviewer = format!("{project_id}-reviewer");
+    let body = json!({ "requestId": "member-3", "subjectId": reviewer, "role": "reviewer" });
+    let (status, added) = call(harness.address, "POST", &members_path, Some(body.clone())).await;
+    assert_eq!(status, 201, "{added}");
+    assert_eq!(added["subjectId"], reviewer.as_str());
+    assert_eq!(added["role"], "reviewer");
+    assert_eq!(added["displayName"], "審査担当");
+
+    let (status, resent) = call(harness.address, "POST", &members_path, Some(body)).await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["subjectId"], added["subjectId"]);
+
+    let (status, changed) = call(
+        harness.address,
+        "POST",
+        &members_path,
+        Some(json!({ "requestId": "member-3", "subjectId": reviewer, "role": "author" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "request_conflict");
+
+    let (status, duplicated) = call(
+        harness.address,
+        "POST",
+        &members_path,
+        Some(json!({ "requestId": "member-4", "subjectId": reviewer, "role": "reviewer" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{duplicated}");
+    assert_eq!(duplicated["code"], "request_conflict");
+
+    // 同じ利用者に別の役割は追加できる。
+    let (status, second_role) = call(
+        harness.address,
+        "POST",
+        &members_path,
+        Some(json!({ "requestId": "member-5", "subjectId": reviewer, "role": "author" })),
+    )
+    .await;
+    assert_eq!(status, 201, "{second_role}");
+
+    let (status, listed) = call(harness.address, "GET", &members_path, None).await;
+    assert_eq!(status, 200);
+    let members = listed.as_array().expect("array");
+    assert_eq!(members.len(), 3, "{listed}");
+
+    // 他プロジェクトからは見えない。
+    let (status, other_listed) = call(
+        harness.address,
+        "GET",
+        &format!("/api/projects/{other_project}/members"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(other_listed.as_array().expect("array").len(), 1);
+
+    let (status, crossed) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{other_project}/members"),
+        Some(json!({ "requestId": "member-6", "subjectId": reviewer, "role": "reader" })),
+    )
+    .await;
+    assert_eq!(status, 201, "{crossed}");
+
+    cleanup(&harness, &other_project).await;
+    cleanup(&harness, &project_id).await;
+    sqlx::query("DELETE FROM subjects WHERE id = $1")
+        .bind(&reviewer)
+        .execute(harness.store.pool())
+        .await
+        .expect("subject cleanup");
+}
