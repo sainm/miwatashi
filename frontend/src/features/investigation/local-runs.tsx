@@ -1,0 +1,592 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, BookOpen, Check, ClipboardList, FileText, History, Layers3, Pencil, Play, Plus, RefreshCw, Search, Square } from 'lucide-react'
+import { newRequestId } from '../../api/config'
+import {
+  addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun,
+  listExecutions, listLocalSources, listRuns, patchFinding, searchLocalSources,
+} from '../../api/client'
+import { describeApiError, errorCodeOf } from '../../api/errors'
+import { subscribeRunEvents } from '../../api/events'
+import type { EventStreamState } from '../../api/events'
+import { executionEventPayloadSchema } from '../../api/schemas'
+import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, LocalSource, Run, RunEvent, SearchHit, Target } from '../../api/schemas'
+import { ModeGate } from '../../app/mode-gate'
+import { isProductMode } from '../../app/mode'
+import { go, href, useStore } from '../../app/store'
+import {
+  eventKindLabels, executionFailureLabels, executionModeLabels, executionResultLabels, executionStatusLabels, formatDateTime,
+  impactLabels, localRunsText, reviewStateLabels, targetKindLabels,
+} from '../../app/strings'
+import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, SearchBox, Tabs } from '../../ui/components'
+
+const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
+const activeStatuses: ExecutionStatus[] = ['queued', 'running', 'cancel_requested']
+
+const toImpactState = (value: string): ImpactState => impactStates.find(item => item === value) ?? 'unknown'
+const executionTone = (status: ExecutionStatus) => status === 'succeeded' ? 'green' : status === 'failed' ? 'red' : status === 'cancelled' ? 'neutral' : 'blue'
+const targetKindLabel = (kind: string) => targetKindLabels[kind] ?? kind
+
+function eventDetail(event: RunEvent): string {
+  const parts: string[] = []
+  if (event.text) parts.push(event.text)
+  if (event.source) parts.push(`${event.source.name} ${event.source.line} ${localRunsText.line}`)
+  const payload = executionEventPayloadSchema.safeParse(event.payload)
+  if (payload.success) {
+    if (payload.data.message) parts.push(payload.data.message)
+    if (payload.data.status) parts.push(executionStatusLabels[payload.data.status])
+    if (payload.data.resultKind) parts.push(executionResultLabels[payload.data.resultKind])
+    if (payload.data.failureCode) parts.push(executionFailureLabels[payload.data.failureCode])
+  }
+  return parts.join(' ／ ')
+}
+
+export function LocalRuns() {
+  const { project, notify } = useStore()
+  const [runs, setRuns] = useState<Run[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [token, setToken] = useState(0)
+  const [search, setSearch] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [title, setTitle] = useState('')
+  const [objective, setObjective] = useState('')
+  const [pending, setPending] = useState(false)
+  const [formError, setFormError] = useState('')
+  const requestId = useRef(newRequestId())
+
+  useEffect(() => {
+    if (!isProductMode) return
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    listRuns(project.id, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setRuns(result) })
+      .catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [project.id, token])
+
+  async function create() {
+    if (pending || !title.trim() || !objective.trim()) return
+    setPending(true)
+    setFormError('')
+    try {
+      const result = await createRun({ projectId: project.id, title: title.trim(), objective: objective.trim(), requestId: requestId.current })
+      requestId.current = newRequestId()
+      setCreating(false)
+      setTitle('')
+      setObjective('')
+      notify(result.created ? localRunsText.created : localRunsText.replayed)
+      go(`/local-runs/${result.data.id}`)
+    } catch (cause) {
+      setFormError(describeApiError(cause))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  if (!isProductMode) return <ModeGate title={localRunsText.listTitle} description={localRunsText.listDescription} path="/local-runs"/>
+
+  const rows = runs.filter(run => `${run.title} ${run.objective}`.toLowerCase().includes(search.trim().toLowerCase()))
+  return <>
+    <PageHeader title={localRunsText.listTitle} description={localRunsText.listDescription} actions={<>
+      <Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localRunsText.reload}</Button>
+      <Button tone="primary" icon={Plus} onClick={() => { setFormError(''); setCreating(true) }}>{localRunsText.create}</Button>
+    </>}/>
+    <Panel title={localRunsText.listTitle} icon={ClipboardList} action={<Badge tone="blue">{rows.length} {localRunsText.count}</Badge>}>
+      <div className="toolbar"><SearchBox label={localRunsText.searchLabel} value={search} onChange={setSearch}/></div>
+      {loading ? <div className="panel-body" role="status">{localRunsText.loading}</div>
+        : error ? <div className="panel-body"><Notice tone="red">{error}</Notice><Button icon={RefreshCw} onClick={() => setToken(current => current + 1)}>{localRunsText.retry}</Button></div>
+        : rows.length ? <div className="table-scroll"><table className="data-table">
+          <thead><tr><th>{localRunsText.columns.title}</th><th>{localRunsText.columns.objective}</th><th>{localRunsText.columns.created}</th></tr></thead>
+          <tbody>{rows.map(run => <tr key={run.id}>
+            <td><a className="table-link" href={href(`/local-runs/${run.id}`)}>{run.title}</a></td>
+            <td>{run.objective}</td>
+            <td>{formatDateTime(run.createdAt)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        : <Empty title={localRunsText.emptyTitle}>{localRunsText.emptyBody}</Empty>}
+    </Panel>
+    {creating && <Modal title={localRunsText.createTitle} close={() => setCreating(false)} actions={<Button tone="primary" disabled={pending || !title.trim() || !objective.trim()} onClick={() => void create()}>{localRunsText.createAction}</Button>}>
+      <Field label={localRunsText.form.title} hint={localRunsText.form.titleHint}><input value={title} onChange={event => setTitle(event.target.value)} autoFocus/></Field>
+      <Field label={localRunsText.form.objective} hint={localRunsText.form.objectiveHint}><textarea rows={5} value={objective} onChange={event => setObjective(event.target.value)}/></Field>
+      {formError && <Notice tone="red">{formError}</Notice>}
+    </Modal>}
+  </>
+}
+
+type Draft = {
+  findingId: number
+  executionId: number
+  revision: number
+  kind: string
+  label: string
+  domainId: string
+  processId: string
+  roles: string
+  impactState: ImpactState
+  rationale: string
+  questions: string
+  sequences: number[]
+  assetRef: string
+  error: string
+}
+
+function draftFrom(finding: Finding): Draft {
+  return {
+    findingId: finding.id,
+    executionId: finding.executionId,
+    revision: finding.revision,
+    kind: finding.target.kind,
+    label: finding.target.label,
+    domainId: finding.target.domainId ?? '',
+    processId: finding.target.processId ?? '',
+    roles: (finding.target.roleIds ?? []).join('、'),
+    impactState: finding.impactState,
+    rationale: finding.rationale,
+    questions: finding.openQuestions.join('\n'),
+    sequences: [...finding.evidenceSequences],
+    assetRef: finding.target.assetRef ?? '',
+    error: '',
+  }
+}
+
+export function LocalRunDetail({ id }: { id: string }) {
+  const { project } = useStore()
+  const runId = Number.parseInt(id, 10)
+  const valid = Number.isInteger(runId) && runId > 0 && String(runId) === id
+  const [run, setRun] = useState<Run | null>(null)
+  const [events, setEvents] = useState<RunEvent[]>([])
+  const [sources, setSources] = useState<LocalSource[]>([])
+  const [pinned, setPinned] = useState<number[]>([])
+  const [executions, setExecutions] = useState<Execution[]>([])
+  const [detail, setDetail] = useState<ExecutionDetail | null>(null)
+  const [selected, setSelected] = useState<number | null>(null)
+  const selectedRef = useRef<number | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [backgroundError, setBackgroundError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [token, setToken] = useState(0)
+  const [tab, setTab] = useState('overview')
+  const [streamState, setStreamState] = useState<EventStreamState>('connecting')
+  const [streamError, setStreamError] = useState('')
+  const [noteText, setNoteText] = useState('')
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<SearchHit[]>([])
+  const [truncated, setTruncated] = useState(false)
+  const [searched, setSearched] = useState(false)
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [pendingAction, setPendingAction] = useState('')
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [confirming, setConfirming] = useState<Finding | null>(null)
+  const noteRequestId = useRef(newRequestId())
+  const executionRequestId = useRef(newRequestId())
+  const confirmRequestId = useRef(newRequestId())
+  const refreshTimer = useRef<number | null>(null)
+
+  const mergeEvents = useCallback((incoming: RunEvent[]) => {
+    setEvents(current => {
+      const bySequence = new Map(current.map(item => [item.sequence, item]))
+      for (const event of incoming) bySequence.set(event.sequence, event)
+      return [...bySequence.values()].sort((left, right) => left.sequence - right.sequence)
+    })
+  }, [])
+
+  const loadExecutions = useCallback(async (signal?: AbortSignal) => {
+    const list = await listExecutions(project.id, runId, signal)
+    if (!signal?.aborted) setExecutions(list)
+    return list
+  }, [project.id, runId])
+
+  const loadDetail = useCallback(async (executionId: number, signal?: AbortSignal) => {
+    const result = await getExecution(project.id, runId, executionId, signal)
+    if (!signal?.aborted) setDetail(result)
+    return result
+  }, [project.id, runId])
+
+  const selectExecution = useCallback(async (executionId: number | null, signal?: AbortSignal) => {
+    selectedRef.current = executionId
+    setSelected(executionId)
+    if (executionId === null) { setDetail(null); return }
+    await loadDetail(executionId, signal)
+  }, [loadDetail])
+
+  const load = useCallback(async (signal: AbortSignal) => {
+    setLoading(true)
+    setError('')
+    try {
+      const [runResult, sourceResult, executionResult] = await Promise.all([
+        getRun(project.id, runId, signal), listLocalSources(project.id, signal), listExecutions(project.id, runId, signal),
+      ])
+      if (signal.aborted) return
+      setRun(runResult)
+      setSources(sourceResult)
+      setExecutions(executionResult)
+      setPinned(current => current.length ? current : sourceResult.map(item => item.id))
+      const current = selectedRef.current
+      if (current === null && executionResult.length) await selectExecution(executionResult[0].id, signal)
+      else if (current !== null) await loadDetail(current, signal)
+    } catch (cause) {
+      if (!signal.aborted) setError(describeApiError(cause))
+    } finally {
+      if (!signal.aborted) setLoading(false)
+    }
+  }, [project.id, runId, selectExecution, loadDetail])
+
+  useEffect(() => {
+    selectedRef.current = null
+    if (refreshTimer.current !== null) { window.clearTimeout(refreshTimer.current); refreshTimer.current = null }
+    setSelected(null)
+    setDetail(null)
+    setEvents([])
+    setRun(null)
+    setExecutions([])
+    setSources([])
+    setPinned([])
+    setBackgroundError('')
+    setActionError('')
+    setNotice('')
+    setStreamError('')
+    setDraft(null)
+    setConfirming(null)
+    return () => { if (refreshTimer.current !== null) { window.clearTimeout(refreshTimer.current); refreshTimer.current = null } }
+  }, [project.id, runId])
+
+  useEffect(() => {
+    if (!isProductMode || !valid) return
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load, token, valid])
+
+  const scheduleRefresh = useCallback((executionId: number | null) => {
+    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = null
+      void loadExecutions().catch(cause => setBackgroundError(describeApiError(cause)))
+      if (executionId !== null) void loadDetail(executionId).catch(cause => setBackgroundError(describeApiError(cause)))
+    }, 200)
+  }, [loadExecutions, loadDetail])
+
+  const handleEvent = useCallback((event: RunEvent) => {
+    mergeEvents([event])
+    if (event.kind.startsWith('execution.') || event.kind.startsWith('finding.')) scheduleRefresh(selectedRef.current)
+  }, [mergeEvents, scheduleRefresh])
+
+  useEffect(() => {
+    if (!isProductMode || !valid) return
+    return subscribeRunEvents({
+      projectId: project.id,
+      runId,
+      onEvent: handleEvent,
+      onState: (state, cause) => { setStreamState(state); setStreamError(cause ? describeApiError(cause) : '') },
+    })
+  }, [project.id, runId, valid, handleEvent])
+
+  const active = executions.some(item => activeStatuses.includes(item.status))
+  useEffect(() => {
+    if (!active) return
+    const controller = new AbortController()
+    const timer = window.setInterval(() => {
+      void loadExecutions(controller.signal).catch(cause => { if (!controller.signal.aborted) setBackgroundError(describeApiError(cause)) })
+      const current = selectedRef.current
+      if (current !== null) void loadDetail(current, controller.signal).catch(cause => { if (!controller.signal.aborted) setBackgroundError(describeApiError(cause)) })
+    }, 2000)
+    return () => { controller.abort(); window.clearInterval(timer) }
+  }, [active, loadExecutions, loadDetail])
+
+  const evidenceEvents = events.filter(event => event.kind === 'run.evidence_added' && event.source)
+  const noteEvents = events.filter(event => event.kind === 'run.note_added')
+  const quoted = (sourceId: number, line: number) => evidenceEvents.some(event => event.source?.id === sourceId && event.source.line === line)
+
+  async function submitNote() {
+    const text = noteText.trim()
+    if (!text || pendingAction) return
+    setPendingAction('note')
+    setActionError('')
+    try {
+      const result = await addRunNote(project.id, runId, { text, requestId: noteRequestId.current })
+      noteRequestId.current = newRequestId()
+      mergeEvents([result.data])
+      setNoteText('')
+      setNotice(localRunsText.notes.added)
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function search() {
+    const term = query.trim()
+    if (!term || searching) return
+    setSearching(true)
+    setSearchError('')
+    try {
+      const result = await searchLocalSources(project.id, term)
+      setHits(result.hits)
+      setTruncated(result.truncated)
+      setSearched(true)
+    } catch (cause) {
+      setSearchError(describeApiError(cause))
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  async function addEvidence(hit: SearchHit) {
+    if (pendingAction) return
+    setPendingAction('evidence')
+    setActionError('')
+    try {
+      const result = await addRunEvidence(project.id, runId, { sourceId: hit.source.id, line: hit.source.line })
+      mergeEvents([result.data])
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function startExecution() {
+    if (pendingAction) return
+    const sourceIds = pinned.length === sources.length && sources.length > 0 ? undefined : pinned
+    setPendingAction('execute')
+    setActionError('')
+    try {
+      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current })
+      executionRequestId.current = newRequestId()
+      await loadExecutions()
+      await selectExecution(result.data.id)
+      setNotice(localRunsText.executions.starting)
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function cancel(execution: Execution) {
+    if (pendingAction) return
+    setPendingAction('cancel')
+    setActionError('')
+    try {
+      await cancelExecution(project.id, runId, execution.id)
+      await loadExecutions()
+      setNotice(localRunsText.executions.cancelling)
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function saveDraft() {
+    if (!draft || pendingAction) return
+    const target: Target = { kind: draft.kind.trim(), label: draft.label.trim() }
+    if (draft.domainId.trim()) target.domainId = draft.domainId.trim()
+    if (draft.processId.trim()) target.processId = draft.processId.trim()
+    if (draft.assetRef.trim()) target.assetRef = draft.assetRef.trim()
+    const roleIds = draft.roles.split(/[、,]/).map(item => item.trim()).filter(Boolean)
+    if (roleIds.length) target.roleIds = roleIds
+    const openQuestions = draft.questions.split('\n').map(item => item.trim()).filter(Boolean)
+    setPendingAction('finding')
+    try {
+      const updated = await patchFinding(project.id, runId, draft.findingId, {
+        revision: draft.revision, rationale: draft.rationale, impactState: draft.impactState, target, openQuestions, evidenceSequences: draft.sequences,
+      })
+      setDetail(current => current ? { ...current, findings: current.findings.map(item => item.id === updated.id ? updated : item) } : current)
+      setDraft(null)
+      setNotice(localRunsText.findings.updated)
+    } catch (cause) {
+      const message = describeApiError(cause)
+      if (errorCodeOf(cause) === 'revision_conflict') {
+        const latest = await loadDetail(draft.executionId).catch(() => null)
+        const latestFinding = latest?.findings.find(item => item.id === draft.findingId)
+        setDraft({ ...draft, revision: latestFinding?.revision ?? draft.revision, error: message })
+      } else {
+        setDraft({ ...draft, error: message })
+      }
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function confirm() {
+    if (!confirming || pendingAction) return
+    setPendingAction('confirm')
+    setActionError('')
+    try {
+      const updated = await confirmFinding(project.id, runId, confirming.id, { revision: confirming.revision, requestId: confirmRequestId.current })
+      confirmRequestId.current = newRequestId()
+      setDetail(current => current ? { ...current, findings: current.findings.map(item => item.id === updated.id ? updated : item) } : current)
+      setConfirming(null)
+      setNotice(localRunsText.findings.confirmed)
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+      if (errorCodeOf(cause) === 'revision_conflict') {
+        await loadDetail(confirming.executionId).catch(() => null)
+        setConfirming(null)
+      }
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  if (!isProductMode) return <ModeGate title={localRunsText.detailDescription} description={localRunsText.listDescription} path={`/local-runs/${id}`}/>
+  if (!valid) return <NotFound/>
+  if (loading && !run) return <><PageHeader title={localRunsText.listTitle} description={localRunsText.loading}/><Panel title={localRunsText.loading} icon={ClipboardList}><div className="panel-body" role="status">{localRunsText.loading}</div></Panel></>
+  if (error || !run) return <>
+    <PageHeader title={localRunsText.listTitle} description={localRunsText.detailDescription} actions={<LinkButton to="/local-runs" icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>}/>
+    <Panel title={localRunsText.notFoundTitle} icon={ClipboardList}><div className="panel-body">
+      <Notice tone="red">{error || localRunsText.notFoundBody}</Notice>
+      <Button icon={RefreshCw} onClick={() => setToken(current => current + 1)}>{localRunsText.retry}</Button>
+    </div></Panel>
+  </>
+
+  return <>
+    <PageHeader title={run.title} description={run.objective} meta={<><code>Run {run.id}</code><Badge tone="blue">{project.name}</Badge></>} actions={<>
+      <LinkButton to="/local-runs" icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>
+      <Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localRunsText.refresh}</Button>
+    </>}/>
+    <div className="context-strip">
+      <span><Layers3 size={16}/>{localRunsText.projectLabel}: {project.name}</span>
+      <span><History size={16}/>{formatDateTime(run.createdAt)}</span>
+      <span>{localRunsText.history.stream}: {localRunsText.history.streamStates[streamState]}</span>
+      <span>{localRunsText.executions.title} {executions.length} {localRunsText.count}</span>
+    </div>
+    {streamError && <Notice tone="red">{streamError}</Notice>}
+    {backgroundError && <Notice tone="red">{backgroundError}</Notice>}
+    {actionError && <Notice tone="red">{actionError}</Notice>}
+    {notice && <Notice tone="green">{notice}</Notice>}
+    <Tabs label="ローカル調査タブ" current={tab} onChange={setTab} items={[
+      { id: 'overview', label: localRunsText.tabs.overview, icon: FileText },
+      { id: 'execution', label: localRunsText.tabs.execution, icon: Play },
+      { id: 'history', label: localRunsText.tabs.history, icon: History },
+    ]}/>
+    {tab === 'overview' && <div className="page-grid">
+      <div className="side-stack">
+        <Panel title={localRunsText.notes.title} icon={FileText} action={<Badge tone="blue">{noteEvents.length} {localRunsText.count}</Badge>}>
+          <div className="panel-body">
+            <Field label={localRunsText.notes.label}><textarea rows={3} value={noteText} placeholder={localRunsText.notes.placeholder} onChange={event => setNoteText(event.target.value)}/></Field>
+            <Button icon={Plus} disabled={pendingAction !== '' || !noteText.trim()} onClick={() => void submitNote()}>{localRunsText.notes.action}</Button>
+          </div>
+          {noteEvents.length ? <ol className="timeline panel-body">{[...noteEvents].reverse().map(event => <li key={event.sequence}><strong>{eventKindLabels[event.kind]}</strong><small>{formatDateTime(event.occurredAt)}</small><div>{event.text}</div></li>)}</ol>
+            : <Empty title={localRunsText.notes.empty}/>}
+        </Panel>
+      </div>
+      <div className="side-stack">
+        <Panel title={localRunsText.sources.title} icon={BookOpen} action={<LinkButton to="/local-knowledge" icon={BookOpen}>{localRunsText.sources.openKnowledge}</LinkButton>}>
+          <div className="toolbar"><SearchBox label={localRunsText.sources.search} value={query} onChange={setQuery} placeholder={localRunsText.sources.searchPlaceholder}/><Button icon={Search} disabled={!query.trim() || searching} onClick={() => void search()}>{localRunsText.sources.searchAction}</Button></div>
+          {searchError && <div className="panel-body"><Notice tone="red">{searchError}</Notice></div>}
+          {searched && !searchError && (hits.length ? <div className="table-scroll"><table className="data-table mini">
+            <thead><tr><th>{localRunsText.sources.hits}</th><th>{localRunsText.sources.addEvidence}</th></tr></thead>
+            <tbody>{hits.map(hit => <tr key={`${hit.source.id}-${hit.source.line}`}>
+              <td><strong>{hit.source.name} {hit.source.line} {localRunsText.line}</strong><small className="block">{hit.text}</small></td>
+              <td>{quoted(hit.source.id, hit.source.line) ? <Badge tone="green">{localRunsText.sources.added}</Badge>
+                : <Button icon={Plus} disabled={pendingAction !== ''} onClick={() => void addEvidence(hit)}>{localRunsText.sources.addEvidence}</Button>}</td>
+            </tr>)}</tbody>
+          </table></div> : <Empty title={localRunsText.sources.noHits}/>)}
+          {truncated && <div className="panel-footer"><Notice>{localRunsText.sources.truncated}</Notice></div>}
+          <div className="panel-body"><h3>{localRunsText.sources.evidence}（{evidenceEvents.length} {localRunsText.count}）</h3>
+            {evidenceEvents.length ? evidenceEvents.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{event.source?.name} {event.source?.line} {localRunsText.line}</strong><small>{event.text}</small></span></div>)
+              : <p className="muted">{localRunsText.sources.evidenceEmpty}</p>}
+          </div>
+        </Panel>
+      </div>
+    </div>}
+    {tab === 'execution' && <div className="page-grid">
+      <div className="side-stack">
+        <Panel title={localRunsText.executions.title} icon={Play} action={<Button tone="primary" icon={Play} disabled={pendingAction !== ''} onClick={() => void startExecution()}>{localRunsText.executions.start}</Button>}>
+          <div className="panel-body">
+            <h3>{localRunsText.executions.sources}</h3>
+            <p className="muted">{localRunsText.executions.sourcesHint}</p>
+            {sources.length ? sources.map(source => <label className="filter-row" key={source.id}>
+              <input type="checkbox" checked={pinned.includes(source.id)} onChange={event => setPinned(current => event.target.checked ? [...current, source.id] : current.filter(item => item !== source.id))}/>
+              <span>{source.name}</span><small>{formatDateTime(source.importedAt)}</small>
+            </label>) : <Notice>{localRunsText.executions.noSources}</Notice>}
+          </div>
+          {executions.length ? <div className="table-scroll"><table className="data-table mini">
+            <thead><tr><th>{localRunsText.executions.status}</th><th>{localRunsText.executions.mode}</th><th>{localRunsText.executions.result}</th><th>{localRunsText.executions.queuedAt}</th><th>{localRunsText.executions.title}</th></tr></thead>
+            <tbody>{executions.map(execution => <tr key={execution.id} className={execution.id === selected ? 'active-row' : ''}>
+              <td><Badge tone={executionTone(execution.status)}>{executionStatusLabels[execution.status]}</Badge></td>
+              <td>{executionModeLabels[execution.mode]}<small className="block">{execution.adapter} v{execution.adapterVersion}</small></td>
+              <td>{execution.resultKind ? executionResultLabels[execution.resultKind] : '—'}{execution.failureCode && <small className="block">{executionFailureLabels[execution.failureCode]}</small>}</td>
+              <td>{formatDateTime(execution.queuedAt)}</td>
+              <td><Button disabled={execution.id === selected} onClick={() => void selectExecution(execution.id).catch(cause => setActionError(describeApiError(cause)))}>{execution.id === selected ? localRunsText.executions.selected : localRunsText.executions.select}</Button>
+                {(execution.status === 'queued' || execution.status === 'running') && <Button icon={Square} disabled={pendingAction !== ''} onClick={() => void cancel(execution)}>{localRunsText.executions.cancel}</Button>}</td>
+            </tr>)}</tbody>
+          </table></div> : <Empty title={localRunsText.executions.empty}/>}
+        </Panel>
+      </div>
+      <div className="side-stack">
+        <Panel title={localRunsText.findings.title} icon={Layers3}>
+          {detail && detail.findings.length ? detail.findings.map(finding => <FindingCard key={finding.id} finding={finding} events={events} onEdit={() => setDraft(draftFrom(finding))} onConfirm={() => setConfirming(finding)}/>)
+            : <Empty title={localRunsText.findings.empty}/>}
+        </Panel>
+      </div>
+    </div>}
+    {tab === 'history' && <Panel title={localRunsText.history.title} icon={History} action={<Badge tone={streamState === 'open' ? 'green' : 'gold'}>{localRunsText.history.streamStates[streamState]}</Badge>}>
+      {events.length ? <div className="panel-body"><ol className="timeline">{[...events].reverse().map(event => <li key={event.sequence}>
+        <strong>{eventKindLabels[event.kind]}</strong><small>{formatDateTime(event.occurredAt)}</small><div>{eventDetail(event)}</div>
+      </li>)}</ol></div> : <Empty title={localRunsText.history.empty}/>}
+    </Panel>}
+    {draft && <Modal title={localRunsText.findings.editTitle} close={() => setDraft(null)} actions={<Button tone="primary" disabled={pendingAction !== '' || !draft.rationale.trim() || !draft.label.trim() || !draft.kind.trim()} onClick={() => void saveDraft()}>{localRunsText.findings.save}</Button>}>
+      <Field label={localRunsText.findings.kind}><input value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value })}/></Field>
+      <Field label={localRunsText.findings.label}><input value={draft.label} onChange={event => setDraft({ ...draft, label: event.target.value })}/></Field>
+      <Field label={localRunsText.findings.impact}><select value={draft.impactState} onChange={event => setDraft({ ...draft, impactState: toImpactState(event.target.value) })}>{impactStates.map(item => <option key={item} value={item}>{impactLabels[item]}</option>)}</select></Field>
+      <Field label={localRunsText.findings.domain}><input value={draft.domainId} onChange={event => setDraft({ ...draft, domainId: event.target.value })}/></Field>
+      <Field label={localRunsText.findings.process}><input value={draft.processId} onChange={event => setDraft({ ...draft, processId: event.target.value })}/></Field>
+      <Field label={localRunsText.findings.roles}><input value={draft.roles} onChange={event => setDraft({ ...draft, roles: event.target.value })}/></Field>
+      <Field label={localRunsText.findings.rationale} hint={localRunsText.findings.rationaleHint}><textarea rows={4} value={draft.rationale} onChange={event => setDraft({ ...draft, rationale: event.target.value })}/></Field>
+      <Field label={localRunsText.findings.openQuestions} hint={localRunsText.findings.questionsHint}><textarea rows={3} value={draft.questions} onChange={event => setDraft({ ...draft, questions: event.target.value })}/></Field>
+      <div className="field"><span>{localRunsText.findings.evidence}</span>
+        {evidenceEvents.length ? evidenceEvents.map(event => <label className="filter-row" key={event.sequence}>
+          <input type="checkbox" checked={draft.sequences.includes(event.sequence)} onChange={event_ => setDraft({ ...draft, sequences: event_.target.checked ? [...draft.sequences, event.sequence] : draft.sequences.filter(item => item !== event.sequence) })}/>
+          <span>{event.source?.name} {event.source?.line} {localRunsText.line}</span><small>{event.text}</small>
+        </label>) : <Notice>{localRunsText.findings.noEvidence}</Notice>}
+      </div>
+      {draft.error && <Notice tone="red">{draft.error}</Notice>}
+    </Modal>}
+    {confirming && <Modal title={localRunsText.findings.confirmTitle} close={() => setConfirming(null)} actions={<Button tone="primary" disabled={pendingAction !== ''} onClick={() => void confirm()}>{localRunsText.findings.confirmAction}</Button>}>
+      <p>{localRunsText.findings.confirmBody}</p>
+      <Notice>{confirming.target.label} ／ {impactLabels[confirming.impactState]} ／ {localRunsText.findings.revision} {confirming.revision}</Notice>
+    </Modal>}
+  </>
+}
+
+function NotFound() {
+  return <>
+    <PageHeader title={localRunsText.listTitle} description={localRunsText.detailDescription} actions={<LinkButton to="/local-runs" icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>}/>
+    <Panel title={localRunsText.notFoundTitle} icon={ClipboardList}><Empty title={localRunsText.notFoundTitle}>{localRunsText.notFoundBody}</Empty></Panel>
+  </>
+}
+
+function FindingCard({ finding, events, onEdit, onConfirm }: { finding: Finding; events: RunEvent[]; onEdit: () => void; onConfirm: () => void }) {
+  const evidence = finding.evidenceSequences.map(sequence => events.find(event => event.sequence === sequence)).filter((event): event is RunEvent => Boolean(event))
+  const draft = finding.reviewState === 'draft'
+  return <div className="panel-body">
+    <div className="context-strip">
+      <span><Layers3 size={16}/>{targetKindLabel(finding.target.kind)}</span>
+      <span><strong>{finding.target.label}</strong></span>
+      <span><Badge tone={finding.impactState === 'impact' ? 'gold' : finding.impactState === 'no_impact' ? 'green' : 'neutral'}>{impactLabels[finding.impactState]}</Badge></span>
+      <span><Badge tone={draft ? 'blue' : 'green'}>{reviewStateLabels[finding.reviewState]}</Badge></span>
+      <span>{localRunsText.findings.revision} {finding.revision}</span>
+    </div>
+    <dl className="key-values">
+      {finding.target.roleIds?.length ? <><dt>{localRunsText.findings.roles}</dt><dd>{finding.target.roleIds.join('、')}</dd></> : null}
+      {finding.target.domainId ? <><dt>{localRunsText.findings.domain}</dt><dd>{finding.target.domainId}</dd></> : null}
+      {finding.target.processId ? <><dt>{localRunsText.findings.process}</dt><dd>{finding.target.processId}</dd></> : null}
+      {finding.confirmedAt ? <><dt>{localRunsText.findings.confirmedAt}</dt><dd>{formatDateTime(finding.confirmedAt)}</dd></> : null}
+    </dl>
+    <h3>{localRunsText.findings.rationale}</h3><p className="note-block">{finding.rationale}</p>
+    <h3>{localRunsText.findings.openQuestions}</h3>
+    {finding.openQuestions.length ? <ul>{finding.openQuestions.map(question => <li key={question}>{question}</li>)}</ul> : <p className="muted">—</p>}
+    <h3>{localRunsText.findings.evidence}</h3>
+    {evidence.length ? evidence.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{event.source?.name} {event.source?.line} {localRunsText.line}</strong><small>{event.text}</small></span></div>) : <p className="muted">{localRunsText.findings.noEvidence}</p>}
+    {draft && <div className="actions"><Button icon={Pencil} onClick={onEdit}>{localRunsText.findings.edit}</Button><Button tone="primary" icon={Check} onClick={onConfirm}>{localRunsText.findings.confirm}</Button></div>}
+  </div>
+}

@@ -1,9 +1,15 @@
+mod registry;
+mod runs;
+mod runtime;
+
+use std::{env, io};
+
 use axum::{Json, Router, http::header, response::IntoResponse, routing::get};
 use serde::Serialize;
-use std::io;
 use tokio::{net::TcpListener, signal};
 
 const LOCAL_API_ADDR: &str = "127.0.0.1:4320";
+const DEFAULT_DATABASE_URL: &str = "postgres://sainm@127.0.0.1:5432/miwatashi";
 
 #[derive(Serialize)]
 struct Health {
@@ -14,8 +20,22 @@ struct Health {
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
+    let database_url = env::var("MIWATASHI_DATABASE_URL").unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_owned());
+    let store = runs::Store::connect(&database_url)
+        .await
+        .map_err(|error| io::Error::other(format!("PostgreSQL に接続できません: {error}")))?;
+    store
+        .initialize()
+        .await
+        .map_err(|error| io::Error::other(format!("マイグレーションに失敗しました: {error}")))?;
+    let adapter = runtime::adapter_from_env(store.clone());
+    let state = runs::AppState { store, adapter };
+    runs::spawn_worker(state.clone());
     let listener = TcpListener::bind(LOCAL_API_ADDR).await?;
-    let api = Router::new().route("/api/health", get(health));
+    let api = Router::new()
+        .route("/api/health", get(health))
+        .merge(runs::router(state.clone()))
+        .merge(registry::router(state));
 
     println!("Investigation API: http://{}", listener.local_addr()?);
     axum::serve(listener, api)

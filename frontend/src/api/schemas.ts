@@ -1,0 +1,170 @@
+import { z } from 'zod'
+
+const identifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/)
+const positiveInteger = z.number().int().min(1)
+const timestamp = z.string().refine(value => Number.isFinite(Date.parse(value)))
+
+export const errorCodeSchema = z.enum([
+  'invalid_input',
+  'payload_limit',
+  'session_required',
+  'permission_denied',
+  'not_found',
+  'revision_conflict',
+  'request_conflict',
+  'execution_active',
+  'execution_terminal',
+  'finding_confirmed',
+  'invalid_transition',
+  'evidence_required',
+  'stale_validation',
+  'external_call_failed',
+  'runtime_unconfigured',
+  'knowledge_unconfigured',
+  'storage_failed',
+])
+
+export const errorBodySchema = z.object({ error: z.string(), code: errorCodeSchema.optional() })
+
+export const healthSchema = z.object({ status: z.string(), service: z.string(), version: z.string() })
+
+export const runSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  title: z.string(),
+  objective: z.string(),
+  createdAt: timestamp,
+})
+
+export const eventSourceSchema = z.object({ id: positiveInteger, name: z.string(), line: positiveInteger })
+
+export const runEventKindSchema = z.enum([
+  'run.created',
+  'run.note_added',
+  'run.evidence_added',
+  'execution.queued',
+  'execution.started',
+  'execution.progress',
+  'execution.cancel_requested',
+  'execution.finished',
+  'finding.proposed',
+  'finding.updated',
+  'finding.confirmed',
+  'run.context_registered',
+  'run.candidate_updated',
+  'run.assessment_updated',
+  'run.report_generated',
+  'run.archived',
+  'run.review_submitted',
+  'run.review_decided',
+])
+
+export const runEventSchema = z.object({
+  sequence: positiveInteger,
+  kind: runEventKindSchema,
+  text: z.string().nullable().optional(),
+  occurredAt: timestamp,
+  source: eventSourceSchema.optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const localSourceSchema = z.object({ id: positiveInteger, name: z.string(), importedAt: timestamp })
+
+export const searchHitSchema = z.object({ source: eventSourceSchema, text: z.string() })
+
+export const searchResultSchema = z.object({ hits: z.array(searchHitSchema), truncated: z.boolean() })
+
+export const targetSchema = z.object({
+  kind: z.string(),
+  label: z.string(),
+  domainId: z.string().optional(),
+  processId: z.string().optional(),
+  roleIds: z.array(z.string()).optional(),
+  assetRef: z.string().optional(),
+})
+
+export const executionStatusSchema = z.enum(['queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled'])
+
+export const executionModeSchema = z.enum(['fixture', 'connected'])
+
+export const executionResultKindSchema = z.enum(['findings_proposed', 'source_unavailable', 'no_match', 'insufficient_evidence'])
+
+export const executionFailureCodeSchema = z.enum([
+  'engine_unavailable',
+  'engine_timeout',
+  'engine_interrupted',
+  'engine_invalid_output',
+  'storage_failed',
+])
+
+export const executionSchema = z.object({
+  id: positiveInteger,
+  runId: positiveInteger,
+  status: executionStatusSchema,
+  mode: executionModeSchema,
+  adapter: z.string(),
+  adapterVersion: z.string(),
+  sourceIds: z.array(positiveInteger),
+  resultKind: executionResultKindSchema.nullable().optional(),
+  failureCode: executionFailureCodeSchema.nullable().optional(),
+  queuedAt: timestamp,
+  startedAt: timestamp.nullable().optional(),
+  finishedAt: timestamp.nullable().optional(),
+  engineReleaseId: positiveInteger.nullable().optional(),
+})
+
+export const impactStateSchema = z.enum(['impact', 'no_impact', 'unknown', 'not_examined'])
+
+export const reviewStateSchema = z.enum(['draft', 'confirmed'])
+
+export const findingSchema = z.object({
+  id: positiveInteger,
+  runId: positiveInteger,
+  executionId: positiveInteger,
+  target: targetSchema,
+  impactState: impactStateSchema,
+  rationale: z.string(),
+  openQuestions: z.array(z.string()),
+  evidenceSequences: z.array(positiveInteger),
+  reviewState: reviewStateSchema,
+  revision: positiveInteger,
+  confirmedAt: timestamp.nullable().optional(),
+})
+
+export const executionDetailSchema = z.object({ execution: executionSchema, findings: z.array(findingSchema) })
+
+export const executionEventPayloadSchema = z.object({
+  executionId: positiveInteger,
+  status: executionStatusSchema.optional(),
+  resultKind: executionResultKindSchema.nullable().optional(),
+  failureCode: executionFailureCodeSchema.nullable().optional(),
+  stage: z.string().optional(),
+  message: z.string().optional(),
+})
+
+export const findingEventPayloadSchema = z.object({
+  executionId: positiveInteger.optional(),
+  findingId: positiveInteger,
+  revision: positiveInteger.optional(),
+})
+
+export type ErrorCode = z.infer<typeof errorCodeSchema>
+export type Health = z.infer<typeof healthSchema>
+export type Run = z.infer<typeof runSchema>
+export type EventSource = z.infer<typeof eventSourceSchema>
+export type RunEvent = z.infer<typeof runEventSchema>
+export type RunEventKind = z.infer<typeof runEventKindSchema>
+export type LocalSource = z.infer<typeof localSourceSchema>
+export type SearchHit = z.infer<typeof searchHitSchema>
+export type SearchResult = z.infer<typeof searchResultSchema>
+export type Target = z.infer<typeof targetSchema>
+export type Execution = z.infer<typeof executionSchema>
+export type ExecutionStatus = z.infer<typeof executionStatusSchema>
+export type ExecutionResultKind = z.infer<typeof executionResultKindSchema>
+export type ExecutionFailureCode = z.infer<typeof executionFailureCodeSchema>
+export type Finding = z.infer<typeof findingSchema>
+export type ImpactState = z.infer<typeof impactStateSchema>
+export type ReviewState = z.infer<typeof reviewStateSchema>
+export type ExecutionDetail = z.infer<typeof executionDetailSchema>
+export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
+export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>

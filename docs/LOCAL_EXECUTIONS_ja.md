@@ -1,0 +1,73 @@
+# ローカル調査実行（Execution）
+
+Run に対して調査実行を一件作成し、ワーカーが資料版を固定して所見案と根拠を保存する。実行の状態、根拠、所見、確認は PostgreSQL に保存し、経過は SSE で配信する。実行先は環境変数で選ぶ。
+
+## 1. 保存
+
+| テーブル | 内容 |
+|---|---|
+| `run_executions` | `id`、`run_id`、`request_id`、`request_spec_json`、`status`、`mode`、`adapter`、`adapter_version`、`result_kind`、`failure_code`、`queued_at`、`started_at`、`cancel_requested_at`、`finished_at`。`(run_id,request_id)` が一意、未終端状態は `(run_id)` の部分一意 |
+| `execution_sources` | PK `(execution_id,source_id)`。受付時に固定した資料版 |
+| `run_findings` | `id`、`run_id`、`execution_id`、`target_json`、`impact_state`、`rationale`、`open_questions_json`、`review_state`、`revision`、`confirmed_at`、`confirm_request_id` |
+| `finding_evidence` | PK `(finding_id,evidence_sequence)`。`(run_id,finding_id)` と `(run_id,evidence_sequence)` の複合外部キーで Run 所属を保証 |
+| `run_events` | 003 で `payload_json` と実行・所見の種別を追加 |
+
+マイグレーションは `backend/migrations/003_run_execution.sql`。`run_events` の制約変更は `ALTER TABLE` で行い、既存行を保持する。
+
+## 2. HTTP
+
+| 操作 | 入力 | 正常時 | ドメインエラー |
+|---|---|---|---|
+| POST `/api/runs/{runId}/executions` | query `projectId`、`{requestId,sourceIds?}` | 202 作成、同じ内容の再送は 200 | 400、404、409 `request_conflict`／`execution_active`、503 `runtime_unconfigured` |
+| GET `/api/runs/{runId}/executions` | query `projectId` | 200、新しい実行から降順 | 400、404 |
+| GET `/api/runs/{runId}/executions/{executionId}` | query `projectId` | 200、Execution と所見配列 | 400、404 |
+| POST `/api/runs/{runId}/executions/{executionId}/cancel` | query `projectId` | 202 停止処理中、待ち行列の停止と終端後の再送は 200 | 400、404、409 `execution_terminal` |
+| PATCH `/api/runs/{runId}/findings/{findingId}` | query `projectId`、`{revision,rationale,impactState,target,openQuestions,evidenceSequences}` | 200、更新後の所見 | 400、404、409 `revision_conflict`／`finding_confirmed`、422 `evidence_required` |
+| POST `/api/runs/{runId}/findings/{findingId}/confirm` | query `projectId`、`{revision,requestId}` | 200、同一要求の再送も 200 | 400、404、409、422 |
+
+`sourceIds` 省略は受付時点の最新版、明示した配列は指定版のみ、空配列は資料なしの入力。昇順で正規化し重複は一件にまとめ、上限は 32 件。`evidenceSequences` も重複をまとめて検証する。
+
+## 3. 状態と結果
+
+- 状態は `queued`、`running`、`cancel_requested`、`succeeded`、`failed`、`cancelled`。
+- `resultKind` は `findings_proposed`、`source_unavailable`、`no_match`、`insufficient_evidence`。
+- `failureCode` は `engine_unavailable`、`engine_timeout`、`engine_interrupted`、`engine_invalid_output`、`storage_failed`。
+- 完了保存は `status='running'` のときに限る。停止要求が先に確定した場合、後着の完了は所見も根拠も保存しない。
+- 起動時に `running` を `failed`／`engine_interrupted`、`cancel_requested` を `cancelled` として確定し、`queued` は再開する。
+- 同一 Run の未終端実行は一件。ワーカーは `queued_at,id` の順で一件ずつ取得する。
+
+## 4. イベント
+
+| `kind` | `payload` |
+|---|---|
+| `execution.queued` | `{executionId,mode}` |
+| `execution.started` | `{executionId}` |
+| `execution.progress` | `{executionId,stage,message}` |
+| `execution.cancel_requested` | `{executionId}` |
+| `execution.finished` | `{executionId,status,resultKind?,failureCode?,examinedScopes?,openQuestions?}` |
+| `finding.proposed` | `{executionId,findingId,revision}` |
+| `finding.updated`、`finding.confirmed` | `{findingId,revision}` |
+
+正常結果は根拠イベント、所見イベント、実行終端イベントを一トランザクションで確定する。根拠の原文はサーバー側で資料版から再取得し、固定していない資料や存在しない行は `engine_invalid_output` で終端する。
+
+## 5. 実行先
+
+| 環境変数 | 値 |
+|---|---|
+| `MIWATASHI_EXECUTION_ADAPTER` | `codex`、`fixture`、`fixture-failures`。未設定では実行を受け付けない |
+| `MIWATASHI_CODEX_BIN` | Codex CLI の実行ファイル。既定は `codex` |
+| `MIWATASHI_CODEX_HOME` | 子の `CODEX_HOME`。利用中の設定と分離して実行するときに使う |
+| `MIWATASHI_CODEX_MODEL` | `thread/start` に渡すモデル。未設定なら Codex の既定 |
+| `MIWATASHI_CODEX_TIMEOUT_SECS` | 1 回の実行の上限秒。既定は 300 |
+| `MIWATASHI_FIXTURE_FAILURE` | `fixture-failures` のシナリオ（`unavailable`、`timeout`、`interrupted`、`invalid_output`、`unauthorized_source`、`over_limit`） |
+
+`codex` は Codex App Server を子プロセスとして起動し、`initialize` → `thread/start` → `turn/start` を JSON-RPC で送る。出力は JSON Schema で制約し、受け取った所見は資料版と行番号で照合する。照合できない出典、根拠のない所見、上限超過は `engine_invalid_output` になる。`codex` は `mode='connected'` で、公開済みの Engine 版がない project では実行を受け付けない。実行に使う版は project 設定の `engineReleaseId` を優先し、未設定なら最新の公開版を使う。固定応答アダプターは契約確認用で、製品実行経路には入らない。
+
+## 6. 検証
+
+| 項目 | 結果 |
+|---|---|
+| Rust テスト | 20 件合格。資料版の固定、根拠の検証、停止と復旧、revision 競合、Codex 出力の照合を確認 |
+| API 実測 | 202／200／409、404、422、503、4 種類の `resultKind`、SSE の実行・所見イベントを確認 |
+| 画面 | 未接続。実装は次段階 |
+| 実ランタイム | Codex App Server との接続と進捗保存まで確認。モデル推論は未検証（認証が `403 unsupported_country_region_territory` を返す） |

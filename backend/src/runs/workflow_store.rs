@@ -1,0 +1,793 @@
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
+
+use super::execution_store::{FINDING_COLUMNS, FINDING_FROM, FindingRecord, finding_from_row};
+use super::store::{SourceRecord, append_event};
+use super::Store;
+
+const SUBJECT_ID: &str = "local-user";
+const OPERATION_REGISTER_CONTEXT: &str = "runs.context.register";
+const OPERATION_CREATE_CANDIDATE: &str = "runs.candidates.create";
+const OPERATION_PUT_ASSESSMENT: &str = "runs.assessments.put";
+
+const CONTEXT_COLUMNS: &str =
+    "run_id, project_id, engine_release_id, profile_version_id, knowledge_connection_id, created_at";
+const CANDIDATE_COLUMNS: &str =
+    "id, run_id, kind, target_json, impact_state, rationale, revision, created_at, updated_at";
+const ASSESSMENT_COLUMNS: &str =
+    "id, run_id, candidate_id, process_key, state, note, revision, updated_at";
+const EXTERNAL_COLUMNS: &str = "id, run_id, snapshot_id, locator, excerpt, content_hash, created_at";
+
+pub struct ContextRecord {
+    pub run_id: i64,
+    pub project_id: String,
+    pub engine_release_id: Option<i64>,
+    pub profile_version_id: Option<i64>,
+    pub knowledge_connection_id: Option<i64>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct CandidateRecord {
+    pub id: i64,
+    pub run_id: i64,
+    pub kind: String,
+    pub target: Value,
+    pub impact_state: String,
+    pub rationale: String,
+    pub revision: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+pub struct AssessmentRecord {
+    pub id: i64,
+    pub run_id: i64,
+    pub candidate_id: Option<i64>,
+    pub process_key: String,
+    pub state: String,
+    pub note: String,
+    pub revision: i32,
+    pub updated_at: DateTime<Utc>,
+}
+
+pub struct ExternalEvidenceRecord {
+    pub id: i64,
+    pub run_id: i64,
+    pub snapshot_id: i64,
+    pub locator: String,
+    pub excerpt: String,
+    pub content_hash: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct ReportRecord {
+    pub run_id: i64,
+    pub objective: String,
+    pub findings: Vec<FindingRecord>,
+    pub candidates: Vec<CandidateRecord>,
+    pub assessments: Vec<AssessmentRecord>,
+    pub external_evidence: Vec<ExternalEvidenceRecord>,
+    pub unlinked_sources: Vec<SourceRecord>,
+}
+
+pub enum ContextOutcome {
+    Created(ContextRecord),
+    Existing(ContextRecord),
+    Conflict,
+    Missing,
+    UnknownReference,
+}
+
+pub enum CandidateOutcome {
+    Created(CandidateRecord),
+    Existing(CandidateRecord),
+    Conflict,
+    Missing,
+}
+
+pub enum CandidatePatchOutcome {
+    Updated(CandidateRecord),
+    Conflict,
+    Missing,
+}
+
+pub enum AssessmentOutcome {
+    Saved(AssessmentRecord),
+    Existing(AssessmentRecord),
+    Conflict,
+    RevisionConflict,
+    Missing,
+}
+
+pub enum ReportOutcome {
+    Ready(ReportRecord),
+    Missing,
+    Unconfirmed,
+}
+
+pub(super) fn canonical(value: &Value) -> String {
+    let mut output = String::new();
+    write_canonical(value, &mut output);
+    output
+}
+
+fn write_canonical(value: &Value, output: &mut String) {
+    match value {
+        Value::Null => output.push_str("null"),
+        Value::Bool(true) => output.push_str("true"),
+        Value::Bool(false) => output.push_str("false"),
+        Value::Number(number) => output.push_str(&number.to_string()),
+        Value::String(text) => output.push_str(&serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())),
+        Value::Array(items) => {
+            output.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_canonical(item, output);
+            }
+            output.push(']');
+        }
+        Value::Object(entries) => {
+            let mut keys: Vec<&String> = entries.keys().collect();
+            keys.sort();
+            output.push('{');
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                output.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_owned()));
+                output.push(':');
+                if let Some(item) = entries.get(*key) {
+                    write_canonical(item, output);
+                }
+            }
+            output.push('}');
+        }
+    }
+}
+
+impl Store {
+    pub async fn member_roles(&self, project_id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
+        let roles: Vec<String> = sqlx::query_scalar(
+            "SELECT m.role FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.project_id = $1 AND m.subject_id = $2 ORDER BY m.role",
+        )
+        .bind(project_id)
+        .bind(SUBJECT_ID)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(if roles.is_empty() { None } else { Some(roles) })
+    }
+
+    pub async fn register_context(
+        &self,
+        project_id: &str,
+        run_id: i64,
+        request_id: &str,
+        request_hash: &str,
+        engine_release_id: Option<i64>,
+        profile_version_id: Option<i64>,
+        knowledge_connection_id: Option<i64>,
+    ) -> Result<ContextOutcome, sqlx::Error> {
+        let mut transaction = self.pool().begin().await?;
+        let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
+            .bind(run_id)
+            .bind(project_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if locked.is_none() {
+            transaction.rollback().await?;
+            return Ok(ContextOutcome::Missing);
+        }
+        if let Some((stored_hash, _)) =
+            journal_entry(&mut transaction, project_id, OPERATION_REGISTER_CONTEXT, request_id).await?
+        {
+            transaction.rollback().await?;
+            if stored_hash != request_hash {
+                return Ok(ContextOutcome::Conflict);
+            }
+            let mut connection = self.pool().acquire().await?;
+            return Ok(match context_record(&mut connection, run_id).await? {
+                Some(record) => ContextOutcome::Existing(record),
+                None => ContextOutcome::Conflict,
+            });
+        }
+        if context_record(&mut transaction, run_id).await?.is_some() {
+            transaction.rollback().await?;
+            return Ok(ContextOutcome::Conflict);
+        }
+        if !references_resolved(
+            &mut transaction,
+            project_id,
+            engine_release_id,
+            profile_version_id,
+            knowledge_connection_id,
+        )
+        .await?
+        {
+            transaction.rollback().await?;
+            return Ok(ContextOutcome::UnknownReference);
+        }
+        let row = sqlx::query(&format!(
+            "INSERT INTO run_contexts (run_id, project_id, engine_release_id, profile_version_id, knowledge_connection_id) VALUES ($1, $2, $3, $4, $5) RETURNING {CONTEXT_COLUMNS}"
+        ))
+        .bind(run_id)
+        .bind(project_id)
+        .bind(engine_release_id)
+        .bind(profile_version_id)
+        .bind(knowledge_connection_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = context_from_row(row);
+        append_event(
+            &mut transaction,
+            run_id,
+            "run.context_registered",
+            None,
+            None,
+            None,
+            Some(&json!({
+                "runId": run_id,
+                "engineReleaseId": engine_release_id,
+                "profileVersionId": profile_version_id,
+                "knowledgeConnectionId": knowledge_connection_id,
+            })),
+        )
+        .await?;
+        record_request(
+            &mut transaction,
+            project_id,
+            OPERATION_REGISTER_CONTEXT,
+            request_id,
+            request_hash,
+            Some(run_id),
+        )
+        .await?;
+        transaction.commit().await?;
+        self.signal();
+        Ok(ContextOutcome::Created(record))
+    }
+
+    pub async fn list_candidates(
+        &self,
+        project_id: &str,
+        run_id: i64,
+    ) -> Result<Option<Vec<CandidateRecord>>, sqlx::Error> {
+        let exists = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2")
+            .bind(run_id)
+            .bind(project_id)
+            .fetch_optional(self.pool())
+            .await?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT {CANDIDATE_COLUMNS} FROM run_candidates WHERE run_id = $1 ORDER BY id"
+        ))
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(Some(rows.into_iter().map(candidate_from_row).collect()))
+    }
+
+    pub async fn create_candidate(
+        &self,
+        project_id: &str,
+        run_id: i64,
+        request_id: &str,
+        request_hash: &str,
+        kind: &str,
+        target: &Value,
+        impact_state: &str,
+        rationale: &str,
+    ) -> Result<CandidateOutcome, sqlx::Error> {
+        let mut transaction = self.pool().begin().await?;
+        let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
+            .bind(run_id)
+            .bind(project_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if locked.is_none() {
+            transaction.rollback().await?;
+            return Ok(CandidateOutcome::Missing);
+        }
+        if let Some((stored_hash, resource_id)) =
+            journal_entry(&mut transaction, project_id, OPERATION_CREATE_CANDIDATE, request_id).await?
+        {
+            transaction.rollback().await?;
+            if stored_hash != request_hash {
+                return Ok(CandidateOutcome::Conflict);
+            }
+            let Some(candidate_id) = resource_id else {
+                return Ok(CandidateOutcome::Missing);
+            };
+            let mut connection = self.pool().acquire().await?;
+            return Ok(match candidate_record(&mut connection, run_id, candidate_id).await? {
+                Some(record) => CandidateOutcome::Existing(record),
+                None => CandidateOutcome::Missing,
+            });
+        }
+        let row = sqlx::query(&format!(
+            "INSERT INTO run_candidates (run_id, kind, target_json, impact_state, rationale) VALUES ($1, $2, $3, $4, $5) RETURNING {CANDIDATE_COLUMNS}"
+        ))
+        .bind(run_id)
+        .bind(kind)
+        .bind(target)
+        .bind(impact_state)
+        .bind(rationale)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let record = candidate_from_row(row);
+        append_event(
+            &mut transaction,
+            run_id,
+            "run.candidate_updated",
+            None,
+            None,
+            None,
+            Some(&json!({
+                "candidateId": record.id,
+                "kind": record.kind,
+                "revision": record.revision,
+            })),
+        )
+        .await?;
+        record_request(
+            &mut transaction,
+            project_id,
+            OPERATION_CREATE_CANDIDATE,
+            request_id,
+            request_hash,
+            Some(record.id),
+        )
+        .await?;
+        transaction.commit().await?;
+        self.signal();
+        Ok(CandidateOutcome::Created(record))
+    }
+
+    pub async fn update_candidate(
+        &self,
+        project_id: &str,
+        run_id: i64,
+        candidate_id: i64,
+        revision: i32,
+        target: &Value,
+        impact_state: &str,
+        rationale: &str,
+    ) -> Result<CandidatePatchOutcome, sqlx::Error> {
+        let mut transaction = self.pool().begin().await?;
+        let locked = sqlx::query(&format!(
+            "SELECT {CANDIDATE_COLUMNS} FROM run_candidates WHERE id = $1 AND run_id = $2 AND EXISTS (SELECT 1 FROM runs r WHERE r.id = run_candidates.run_id AND r.project_id = $3) FOR UPDATE"
+        ))
+        .bind(candidate_id)
+        .bind(run_id)
+        .bind(project_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some(locked) = locked else {
+            transaction.rollback().await?;
+            return Ok(CandidatePatchOutcome::Missing);
+        };
+        let current = candidate_from_row(locked);
+        if current.revision != revision {
+            transaction.rollback().await?;
+            return Ok(CandidatePatchOutcome::Conflict);
+        }
+        let updated = sqlx::query(&format!(
+            "UPDATE run_candidates SET target_json = $4, impact_state = $5, rationale = $6, revision = revision + 1, updated_at = now() WHERE id = $1 AND run_id = $2 AND revision = $3 RETURNING {CANDIDATE_COLUMNS}"
+        ))
+        .bind(candidate_id)
+        .bind(run_id)
+        .bind(revision)
+        .bind(target)
+        .bind(impact_state)
+        .bind(rationale)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some(updated) = updated else {
+            transaction.rollback().await?;
+            return Ok(CandidatePatchOutcome::Conflict);
+        };
+        let record = candidate_from_row(updated);
+        append_event(
+            &mut transaction,
+            run_id,
+            "run.candidate_updated",
+            None,
+            None,
+            None,
+            Some(&json!({
+                "candidateId": record.id,
+                "kind": record.kind,
+                "revision": record.revision,
+            })),
+        )
+        .await?;
+        transaction.commit().await?;
+        self.signal();
+        Ok(CandidatePatchOutcome::Updated(record))
+    }
+
+    pub async fn put_assessment(
+        &self,
+        project_id: &str,
+        run_id: i64,
+        process_key: &str,
+        request_id: &str,
+        request_hash: &str,
+        revision: Option<i32>,
+        candidate_id: Option<i64>,
+        state: &str,
+        note: &str,
+    ) -> Result<AssessmentOutcome, sqlx::Error> {
+        let mut transaction = self.pool().begin().await?;
+        let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
+            .bind(run_id)
+            .bind(project_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if locked.is_none() {
+            transaction.rollback().await?;
+            return Ok(AssessmentOutcome::Missing);
+        }
+        if let Some((stored_hash, resource_id)) =
+            journal_entry(&mut transaction, project_id, OPERATION_PUT_ASSESSMENT, request_id).await?
+        {
+            transaction.rollback().await?;
+            if stored_hash != request_hash {
+                return Ok(AssessmentOutcome::Conflict);
+            }
+            let Some(assessment_id) = resource_id else {
+                return Ok(AssessmentOutcome::Missing);
+            };
+            let mut connection = self.pool().acquire().await?;
+            return Ok(match assessment_by_id(&mut connection, assessment_id).await? {
+                Some(record) => AssessmentOutcome::Existing(record),
+                None => AssessmentOutcome::Missing,
+            });
+        }
+        if let Some(candidate_id) = candidate_id {
+            let owned: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM run_candidates WHERE run_id = $1 AND id = $2")
+                    .bind(run_id)
+                    .bind(candidate_id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if owned.is_none() {
+                transaction.rollback().await?;
+                return Ok(AssessmentOutcome::Missing);
+            }
+        }
+        let existing = sqlx::query(&format!(
+            "SELECT {ASSESSMENT_COLUMNS} FROM run_process_assessments WHERE run_id = $1 AND process_key = $2 FOR UPDATE"
+        ))
+        .bind(run_id)
+        .bind(process_key)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let record = match existing {
+            Some(row) => {
+                let current = assessment_from_row(row);
+                if let Some(expected) = revision {
+                    if current.revision != expected {
+                        transaction.rollback().await?;
+                        return Ok(AssessmentOutcome::RevisionConflict);
+                    }
+                }
+                let updated = sqlx::query(&format!(
+                    "UPDATE run_process_assessments SET candidate_id = $3, state = $4, note = $5, revision = revision + 1, updated_at = now() WHERE run_id = $1 AND process_key = $2 RETURNING {ASSESSMENT_COLUMNS}"
+                ))
+                .bind(run_id)
+                .bind(process_key)
+                .bind(candidate_id)
+                .bind(state)
+                .bind(note)
+                .fetch_one(&mut *transaction)
+                .await?;
+                assessment_from_row(updated)
+            }
+            None => {
+                if revision.is_some() {
+                    transaction.rollback().await?;
+                    return Ok(AssessmentOutcome::RevisionConflict);
+                }
+                let inserted = sqlx::query(&format!(
+                    "INSERT INTO run_process_assessments (run_id, candidate_id, process_key, state, note) VALUES ($1, $2, $3, $4, $5) RETURNING {ASSESSMENT_COLUMNS}"
+                ))
+                .bind(run_id)
+                .bind(candidate_id)
+                .bind(process_key)
+                .bind(state)
+                .bind(note)
+                .fetch_one(&mut *transaction)
+                .await?;
+                assessment_from_row(inserted)
+            }
+        };
+        append_event(
+            &mut transaction,
+            run_id,
+            "run.assessment_updated",
+            None,
+            None,
+            None,
+            Some(&json!({
+                "assessmentId": record.id,
+                "processKey": record.process_key,
+                "state": record.state,
+                "revision": record.revision,
+            })),
+        )
+        .await?;
+        record_request(
+            &mut transaction,
+            project_id,
+            OPERATION_PUT_ASSESSMENT,
+            request_id,
+            request_hash,
+            Some(record.id),
+        )
+        .await?;
+        transaction.commit().await?;
+        self.signal();
+        Ok(AssessmentOutcome::Saved(record))
+    }
+
+    pub async fn run_report(&self, project_id: &str, run_id: i64) -> Result<ReportOutcome, sqlx::Error> {
+        let run = sqlx::query("SELECT id, objective FROM runs WHERE id = $1 AND project_id = $2")
+            .bind(run_id)
+            .bind(project_id)
+            .fetch_optional(self.pool())
+            .await?;
+        let Some(run) = run else {
+            return Ok(ReportOutcome::Missing);
+        };
+        let objective: String = run.get("objective");
+        let findings = sqlx::query(&format!(
+            "SELECT {FINDING_COLUMNS} {FINDING_FROM} WHERE f.run_id = $1 AND f.review_state = 'confirmed' ORDER BY f.id"
+        ))
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(finding_from_row)
+        .collect::<Vec<_>>();
+        if findings.is_empty() {
+            return Ok(ReportOutcome::Unconfirmed);
+        }
+        let candidates = sqlx::query(&format!(
+            "SELECT {CANDIDATE_COLUMNS} FROM run_candidates WHERE run_id = $1 ORDER BY id"
+        ))
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(candidate_from_row)
+        .collect();
+        let assessments = sqlx::query(&format!(
+            "SELECT {ASSESSMENT_COLUMNS} FROM run_process_assessments WHERE run_id = $1 ORDER BY id"
+        ))
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(assessment_from_row)
+        .collect();
+        let external_evidence = sqlx::query(&format!(
+            "SELECT {EXTERNAL_COLUMNS} FROM run_external_evidence WHERE run_id = $1 ORDER BY id"
+        ))
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(external_from_row)
+        .collect();
+        let unlinked_sources = sqlx::query(
+            "SELECT latest.id, latest.name, latest.imported_at FROM (SELECT DISTINCT ON (name) id, name, imported_at FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest WHERE NOT EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = $2 AND e.kind = 'run.evidence_added' AND e.source_id = latest.id) ORDER BY latest.id DESC",
+        )
+        .bind(project_id)
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(|row| SourceRecord {
+            id: row.get("id"),
+            name: row.get("name"),
+            imported_at: row.get("imported_at"),
+        })
+        .collect();
+        Ok(ReportOutcome::Ready(ReportRecord {
+            run_id,
+            objective,
+            findings,
+            candidates,
+            assessments,
+            external_evidence,
+            unlinked_sources,
+        }))
+    }
+}
+
+async fn references_resolved(
+    transaction: &mut Transaction<'_, Postgres>,
+    project_id: &str,
+    engine_release_id: Option<i64>,
+    profile_version_id: Option<i64>,
+    knowledge_connection_id: Option<i64>,
+) -> Result<bool, sqlx::Error> {
+    if let Some(release_id) = engine_release_id {
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE r.id = $1 AND e.project_id = $2)",
+        )
+        .bind(release_id)
+        .bind(project_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if !found {
+            return Ok(false);
+        }
+    }
+    if let Some(version_id) = profile_version_id {
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM profile_versions v JOIN profiles p ON p.id = v.profile_id WHERE v.id = $1 AND p.project_id = $2)",
+        )
+        .bind(version_id)
+        .bind(project_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if !found {
+            return Ok(false);
+        }
+    }
+    if let Some(connection_id) = knowledge_connection_id {
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM knowledge_connections WHERE id = $1 AND project_id = $2)",
+        )
+        .bind(connection_id)
+        .bind(project_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if !found {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn context_record(
+    connection: &mut sqlx::PgConnection,
+    run_id: i64,
+) -> Result<Option<ContextRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {CONTEXT_COLUMNS} FROM run_contexts WHERE run_id = $1"
+    ))
+    .bind(run_id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(row.map(context_from_row))
+}
+
+async fn candidate_record(
+    connection: &mut sqlx::PgConnection,
+    run_id: i64,
+    candidate_id: i64,
+) -> Result<Option<CandidateRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {CANDIDATE_COLUMNS} FROM run_candidates WHERE run_id = $1 AND id = $2"
+    ))
+    .bind(run_id)
+    .bind(candidate_id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(row.map(candidate_from_row))
+}
+
+async fn assessment_by_id(
+    connection: &mut sqlx::PgConnection,
+    assessment_id: i64,
+) -> Result<Option<AssessmentRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {ASSESSMENT_COLUMNS} FROM run_process_assessments WHERE id = $1"
+    ))
+    .bind(assessment_id)
+    .fetch_optional(connection)
+    .await?;
+    Ok(row.map(assessment_from_row))
+}
+
+async fn journal_entry(
+    transaction: &mut Transaction<'_, Postgres>,
+    project_id: &str,
+    operation: &str,
+    request_id: &str,
+) -> Result<Option<(String, Option<i64>)>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT request_hash, resource_id FROM request_journal WHERE subject_id = $1 AND project_id = $2 AND operation = $3 AND request_id = $4",
+    )
+    .bind(SUBJECT_ID)
+    .bind(project_id)
+    .bind(operation)
+    .bind(request_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    Ok(row.map(|row| {
+        (
+            row.get::<String, _>("request_hash"),
+            row.get::<Option<i64>, _>("resource_id"),
+        )
+    }))
+}
+
+async fn record_request(
+    transaction: &mut Transaction<'_, Postgres>,
+    project_id: &str,
+    operation: &str,
+    request_id: &str,
+    request_hash: &str,
+    resource_id: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO request_journal (subject_id, project_id, operation, request_id, request_hash, resource_id) VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(SUBJECT_ID)
+    .bind(project_id)
+    .bind(operation)
+    .bind(request_id)
+    .bind(request_hash)
+    .bind(resource_id)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+fn context_from_row(row: PgRow) -> ContextRecord {
+    ContextRecord {
+        run_id: row.get("run_id"),
+        project_id: row.get("project_id"),
+        engine_release_id: row.get("engine_release_id"),
+        profile_version_id: row.get("profile_version_id"),
+        knowledge_connection_id: row.get("knowledge_connection_id"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn candidate_from_row(row: PgRow) -> CandidateRecord {
+    CandidateRecord {
+        id: row.get("id"),
+        run_id: row.get("run_id"),
+        kind: row.get("kind"),
+        target: row.get("target_json"),
+        impact_state: row.get("impact_state"),
+        rationale: row.get("rationale"),
+        revision: row.get("revision"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+fn assessment_from_row(row: PgRow) -> AssessmentRecord {
+    AssessmentRecord {
+        id: row.get("id"),
+        run_id: row.get("run_id"),
+        candidate_id: row.get("candidate_id"),
+        process_key: row.get("process_key"),
+        state: row.get("state"),
+        note: row.get("note"),
+        revision: row.get("revision"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+fn external_from_row(row: PgRow) -> ExternalEvidenceRecord {
+    ExternalEvidenceRecord {
+        id: row.get("id"),
+        run_id: row.get("run_id"),
+        snapshot_id: row.get("snapshot_id"),
+        locator: row.get("locator"),
+        excerpt: row.get("excerpt"),
+        content_hash: row.get("content_hash"),
+        created_at: row.get("created_at"),
+    }
+}

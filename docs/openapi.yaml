@@ -1,0 +1,4246 @@
+openapi: 3.1.0
+info:
+  title: Miwatashi Investigation API
+  version: 0.2.0
+  description: 調査 Run、ローカル資料、実行と所見、プロジェクト登録、エンジンと資産、会話、市場、申請と審査、Evals、知識連携の HTTP 契約。
+servers:
+  - url: http://127.0.0.1:4320
+    description: ローカル API
+tags:
+  - name: health
+  - name: runs
+  - name: sources
+  - name: executions
+  - name: findings
+  - name: projects
+  - name: registry
+  - name: conversations
+  - name: knowledge
+  - name: reviews
+  - name: market
+  - name: evals
+  - name: preferences
+paths:
+  /api/health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: 稼働確認
+      responses:
+        '200':
+          description: 稼働中
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/runs:
+    get:
+      tags: [runs]
+      operationId: listRuns
+      summary: Run の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: ID 降順の Run
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Run'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [runs]
+      operationId: createRun
+      summary: Run の作成
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRunRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}:
+    get:
+      tags: [runs]
+      operationId: getRun
+      summary: Run の取得
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: Run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/notes:
+    post:
+      tags: [runs]
+      operationId: addRunNote
+      summary: メモの追加
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NoteRequest'
+      responses:
+        '201':
+          description: 追加
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEvent'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEvent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/evidence:
+    post:
+      tags: [runs]
+      operationId: addRunEvidence
+      summary: 出典付き引用の追加
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvidenceRequest'
+      responses:
+        '201':
+          description: 追加
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEvent'
+        '200':
+          description: 同一 Run・資料版・行の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEvent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/events:
+    get:
+      tags: [runs]
+      operationId: streamRunEvents
+      summary: 経過の配信
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: 再接続時の再開位置。指定時は after より優先する。
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: text/event-stream。1 フレームは id・event: run.event・data。
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/executions:
+    get:
+      tags: [executions]
+      operationId: listExecutions
+      summary: 実行の一覧
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: ID 降順の実行
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Execution'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [executions]
+      operationId: createExecution
+      summary: 実行の受付
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExecutionRequest'
+      responses:
+        '202':
+          description: 受付
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/runs/{runId}/executions/{executionId}:
+    get:
+      tags: [executions]
+      operationId: getExecution
+      summary: 実行と所見の取得
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ExecutionIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: 実行と所見
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/executions/{executionId}/cancel:
+    post:
+      tags: [executions]
+      operationId: cancelExecution
+      summary: 実行の停止
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ExecutionIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '202':
+          description: 停止要求の受付
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '200':
+          description: 待ち行列の停止、または終端後の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Execution'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/findings/{findingId}:
+    patch:
+      tags: [findings]
+      operationId: patchFinding
+      summary: 所見の編集
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/FindingIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchFindingRequest'
+      responses:
+        '200':
+          description: 更新後の所見
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/runs/{runId}/findings/{findingId}/confirm:
+    post:
+      tags: [findings]
+      operationId: confirmFinding
+      summary: 所見の確認
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/FindingIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmFindingRequest'
+      responses:
+        '200':
+          description: 確認済みの所見
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Finding'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/local-sources:
+    get:
+      tags: [sources]
+      operationId: listLocalSources
+      summary: 資料版の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: 資料版
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LocalSource'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [sources]
+      operationId: importLocalSource
+      summary: 資料の取り込み
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportSourceRequest'
+      responses:
+        '201':
+          description: 取り込み
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalSource'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalSource'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/local-sources/search:
+    get:
+      tags: [sources]
+      operationId: searchLocalSources
+      summary: 資料の検索
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdQuery'
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+      responses:
+        '200':
+          description: 検索結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      summary: プロジェクトの一覧
+      responses:
+        '200':
+          description: 参加プロジェクト
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [projects]
+      operationId: createProject
+      summary: プロジェクトの作成
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProjectRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}:
+    get:
+      tags: [projects]
+      operationId: getProject
+      summary: プロジェクトの取得
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: プロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [projects]
+      operationId: updateProject
+      summary: プロジェクトの更新
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProjectRequest'
+      responses:
+        '200':
+          description: 更新後のプロジェクト
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/settings:
+    get:
+      tags: [projects]
+      operationId: getProjectSettings
+      summary: プロジェクト設定の取得
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: 設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [projects]
+      operationId: updateProjectSettings
+      summary: プロジェクト設定の更新
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProjectSettingsRequest'
+      responses:
+        '200':
+          description: 更新後の設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectSettings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/members:
+    get:
+      tags: [projects]
+      operationId: listProjectMembers
+      summary: メンバーの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: メンバー
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProjectMember'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [projects]
+      operationId: addProjectMember
+      summary: メンバーの追加
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddProjectMemberRequest'
+      responses:
+        '201':
+          description: 追加
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMember'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectMember'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/profiles:
+    get:
+      tags: [registry]
+      operationId: listProfiles
+      summary: プロファイルの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: プロファイル
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [registry]
+      operationId: createProfile
+      summary: プロファイルの作成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProfileRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/profiles/{profileId}/versions:
+    get:
+      tags: [registry]
+      operationId: listProfileVersions
+      summary: プロファイル版の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ProfileIdPath'
+      responses:
+        '200':
+          description: 版
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProfileVersion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [registry]
+      operationId: createProfileVersion
+      summary: プロファイル版の公開
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ProfileIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProfileVersionRequest'
+      responses:
+        '201':
+          description: 公開
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/engines:
+    get:
+      tags: [registry]
+      operationId: listEngines
+      summary: エンジンの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: エンジン
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Engine'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [registry]
+      operationId: createEngine
+      summary: エンジンの作成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEngineRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Engine'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Engine'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/engines/{engineId}:
+    get:
+      tags: [registry]
+      operationId: getEngine
+      summary: エンジンの取得
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EngineIdPath'
+      responses:
+        '200':
+          description: エンジン
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Engine'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [registry]
+      operationId: updateEngine
+      summary: エンジン草案の更新
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EngineIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEngineRequest'
+      responses:
+        '200':
+          description: 更新後のエンジン
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Engine'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/engines/{engineId}/validations:
+    post:
+      tags: [registry]
+      operationId: validateEngine
+      summary: エンジン構成の検証
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EngineIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ValidateRevisionRequest'
+      responses:
+        '200':
+          description: 検証結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineValidation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/engines/{engineId}/releases:
+    get:
+      tags: [registry]
+      operationId: listEngineReleases
+      summary: エンジン版の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EngineIdPath'
+      responses:
+        '200':
+          description: 版
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EngineRelease'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [registry]
+      operationId: createEngineRelease
+      summary: エンジン版の公開
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EngineIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEngineReleaseRequest'
+      responses:
+        '201':
+          description: 公開
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EngineRelease'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/projects/{projectId}/assets:
+    get:
+      tags: [registry]
+      operationId: listAssets
+      summary: 資産の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - name: kind
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/AssetKind'
+      responses:
+        '200':
+          description: 資産
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Asset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [registry]
+      operationId: createAsset
+      summary: 資産の作成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAssetRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/assets/{assetId}:
+    get:
+      tags: [registry]
+      operationId: getAsset
+      summary: 資産の取得
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      responses:
+        '200':
+          description: 資産
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [registry]
+      operationId: updateAsset
+      summary: 資産草案の更新
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAssetRequest'
+      responses:
+        '200':
+          description: 更新後の資産
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/assets/{assetId}/validations:
+    post:
+      tags: [registry]
+      operationId: validateAsset
+      summary: 資産の形式検証
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ValidateRevisionRequest'
+      responses:
+        '200':
+          description: 検証結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetValidation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/assets/{assetId}/trials:
+    post:
+      tags: [registry]
+      operationId: trialAsset
+      summary: 資産の隔離試行
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrialAssetRequest'
+      responses:
+        '200':
+          description: 試行結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetTrial'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/assets/{assetId}/releases:
+    get:
+      tags: [registry]
+      operationId: listAssetReleases
+      summary: 資産版の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      responses:
+        '200':
+          description: 版
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AssetRelease'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [registry]
+      operationId: createAssetRelease
+      summary: 資産版の公開
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAssetReleaseRequest'
+      responses:
+        '201':
+          description: 公開
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetRelease'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/projects/{projectId}/assets/{assetId}/suggestions:
+    post:
+      tags: [registry]
+      operationId: suggestAssetDraft
+      summary: 自然言語からの草案生成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestAssetRequest'
+      responses:
+        '202':
+          description: 受付
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSuggestion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/assets/{assetId}/suggestions/{suggestionId}:
+    get:
+      tags: [registry]
+      operationId: getAssetSuggestion
+      summary: 草案生成の結果
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/AssetIdPath'
+        - $ref: '#/components/parameters/SuggestionIdPath'
+      responses:
+        '200':
+          description: 草案生成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSuggestion'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/context:
+    post:
+      tags: [runs]
+      operationId: registerRunContext
+      summary: 製品実行の文脈登録
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRunContextRequest'
+      responses:
+        '201':
+          description: 登録
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunContext'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunContext'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/candidates:
+    get:
+      tags: [runs]
+      operationId: listRunCandidates
+      summary: 業務影響候補の一覧
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: 候補
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunCandidate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [runs]
+      operationId: createRunCandidate
+      summary: 業務影響候補の追加
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRunCandidateRequest'
+      responses:
+        '201':
+          description: 追加
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCandidate'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCandidate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/candidates/{candidateId}:
+    patch:
+      tags: [runs]
+      operationId: updateRunCandidate
+      summary: 業務影響候補の修訂
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/CandidateIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRunCandidateRequest'
+      responses:
+        '200':
+          description: 修訂後の候補
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCandidate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/assessments/{processKey}:
+    put:
+      tags: [runs]
+      operationId: putRunAssessment
+      summary: 工程評価の記録
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - name: processKey
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutRunAssessmentRequest'
+      responses:
+        '200':
+          description: 評価
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAssessment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/report:
+    get:
+      tags: [runs]
+      operationId: getRunReport
+      summary: 報告の取得
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: 報告
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/runs/{runId}/archives:
+    get:
+      tags: [reviews]
+      operationId: listRunArchives
+      summary: アーカイブの一覧
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: アーカイブ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunArchive'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [reviews]
+      operationId: createRunArchive
+      summary: 報告のアーカイブ
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRunArchiveRequest'
+      responses:
+        '201':
+          description: アーカイブ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunArchive'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/runs/{runId}/review-submissions:
+    post:
+      tags: [reviews]
+      operationId: createRunReviewSubmission
+      summary: 審査の申請
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRunReviewSubmissionRequest'
+      responses:
+        '201':
+          description: 申請
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunReviewSubmission'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunReviewSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/review-submissions/{submissionId}/decision:
+    post:
+      tags: [reviews]
+      operationId: decideRunReviewSubmission
+      summary: 審査の決定
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/SubmissionIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideSubmissionRequest'
+      responses:
+        '200':
+          description: 決定後の申請
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunReviewSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/projects/{projectId}/review-submissions:
+    get:
+      tags: [reviews]
+      operationId: listProjectReviewSubmissions
+      summary: 審査待ちの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - name: state
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/SubmissionState'
+      responses:
+        '200':
+          description: 申請
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunReviewSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/projects/{projectId}/threads:
+    get:
+      tags: [conversations]
+      operationId: listThreads
+      summary: 会話の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: 会話
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Thread'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [conversations]
+      operationId: createThread
+      summary: 会話の作成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateThreadRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Thread'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Thread'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/threads/{threadId}/messages:
+    get:
+      tags: [conversations]
+      operationId: listMessages
+      summary: メッセージの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ThreadIdPath'
+      responses:
+        '200':
+          description: メッセージ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [conversations]
+      operationId: createMessage
+      summary: メッセージの送信
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ThreadIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMessageRequest'
+      responses:
+        '201':
+          description: 送信
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/knowledge/connections:
+    get:
+      tags: [knowledge]
+      operationId: listKnowledgeConnections
+      summary: 知識接続の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: 接続
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/KnowledgeConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [knowledge]
+      operationId: createKnowledgeConnection
+      summary: 知識接続の登録
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKnowledgeConnectionRequest'
+      responses:
+        '201':
+          description: 登録
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeConnection'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots:
+    get:
+      tags: [knowledge]
+      operationId: listKnowledgeSnapshots
+      summary: Snapshot の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ConnectionIdPath'
+      responses:
+        '200':
+          description: Snapshot
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/KnowledgeSnapshot'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [knowledge]
+      operationId: createKnowledgeSnapshot
+      summary: Snapshot の取得
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ConnectionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKnowledgeSnapshotRequest'
+      responses:
+        '201':
+          description: 取得
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSnapshot'
+        '200':
+          description: 同一 Snapshot の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSnapshot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/ExternalCallFailed'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/runs/{runId}/external-evidence:
+    post:
+      tags: [knowledge]
+      operationId: addRunExternalEvidence
+      summary: 外部根拠の追加
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddExternalEvidenceRequest'
+      responses:
+        '201':
+          description: 追加
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunExternalEvidence'
+        '200':
+          description: 同一 Snapshot・位置の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunExternalEvidence'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/knowledge/submissions:
+    get:
+      tags: [knowledge]
+      operationId: listKnowledgeSubmissions
+      summary: 知識反映申請の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - name: state
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/SubmissionState'
+      responses:
+        '200':
+          description: 申請
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/KnowledgeSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [knowledge]
+      operationId: createKnowledgeSubmission
+      summary: 知識反映の申請
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKnowledgeSubmissionRequest'
+      responses:
+        '201':
+          description: 申請
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSubmission'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/knowledge/submissions/{submissionId}/decision:
+    post:
+      tags: [knowledge]
+      operationId: decideKnowledgeSubmission
+      summary: 知識反映の決定
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/SubmissionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideSubmissionRequest'
+      responses:
+        '200':
+          description: 決定後の申請
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/projects/{projectId}/market/packages:
+    get:
+      tags: [market]
+      operationId: listMarketPackages
+      summary: 市場パッケージの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: パッケージ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MarketPackage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [market]
+      operationId: createMarketPackage
+      summary: 市場パッケージの作成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMarketPackageRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketPackage'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketPackage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/market/packages/{packageId}/submissions:
+    post:
+      tags: [market]
+      operationId: createMarketSubmission
+      summary: 市場公開の申請
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/PackageIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMarketSubmissionRequest'
+      responses:
+        '201':
+          description: 申請
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketSubmission'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/market/submissions/{submissionId}/decision:
+    post:
+      tags: [market]
+      operationId: decideMarketSubmission
+      summary: 市場公開の決定
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/SubmissionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideSubmissionRequest'
+      responses:
+        '200':
+          description: 決定後の申請
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketSubmission'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/market/releases:
+    get:
+      tags: [market]
+      operationId: listMarketReleases
+      summary: 承認済み配布版の検索
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 120
+      responses:
+        '200':
+          description: 配布版
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MarketRelease'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/projects/{projectId}/grants:
+    get:
+      tags: [market]
+      operationId: listPluginGrants
+      summary: 利用許可の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: 許可
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PluginGrant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [market]
+      operationId: createPluginGrant
+      summary: 利用許可の付与
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePluginGrantRequest'
+      responses:
+        '201':
+          description: 付与
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginGrant'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/grants/{grantId}:
+    patch:
+      tags: [market]
+      operationId: updatePluginGrant
+      summary: 利用許可の状態変更
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/GrantIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePluginGrantRequest'
+      responses:
+        '200':
+          description: 変更後の許可
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/projects/{projectId}/evals/cases:
+    get:
+      tags: [evals]
+      operationId: listEvalCases
+      summary: 評価ケースの一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: ケース
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalCase'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [evals]
+      operationId: createEvalCase
+      summary: 評価ケースの作成
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEvalCaseRequest'
+      responses:
+        '201':
+          description: 作成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalCase'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalCase'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/evals/cases/{caseId}/versions:
+    post:
+      tags: [evals]
+      operationId: createEvalCaseVersion
+      summary: 評価ケース版の公開
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/CaseIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEvalCaseVersionRequest'
+      responses:
+        '201':
+          description: 公開
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalCaseVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/evals/runs:
+    get:
+      tags: [evals]
+      operationId: listEvalRuns
+      summary: 評価実行の一覧
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: 評価実行
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [evals]
+      operationId: createEvalRun
+      summary: 評価実行の受付
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEvalRunRequest'
+      responses:
+        '202':
+          description: 受付
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRun'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/evals/runs/{evalRunId}:
+    get:
+      tags: [evals]
+      operationId: getEvalRun
+      summary: 評価実行と結果
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EvalRunIdPath'
+      responses:
+        '200':
+          description: 評価実行と結果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRunDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/preferences:
+    get:
+      tags: [preferences]
+      operationId: getPreferences
+      summary: 表示設定の取得
+      responses:
+        '200':
+          description: 設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPreferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [preferences]
+      operationId: updatePreferences
+      summary: 表示設定の更新
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePreferencesRequest'
+      responses:
+        '200':
+          description: 更新後の設定
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPreferences'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  parameters:
+    ProjectIdQuery:
+      name: projectId
+      in: query
+      required: true
+      schema:
+        $ref: '#/components/schemas/ProjectId'
+    ProjectIdPath:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ProjectId'
+    RunIdPath:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ExecutionIdPath:
+      name: executionId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    FindingIdPath:
+      name: findingId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    CandidateIdPath:
+      name: candidateId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ProfileIdPath:
+      name: profileId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    EngineIdPath:
+      name: engineId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    AssetIdPath:
+      name: assetId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    SuggestionIdPath:
+      name: suggestionId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    SubmissionIdPath:
+      name: submissionId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ThreadIdPath:
+      name: threadId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    ConnectionIdPath:
+      name: connectionId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    PackageIdPath:
+      name: packageId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    GrantIdPath:
+      name: grantId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    CaseIdPath:
+      name: caseId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    EvalRunIdPath:
+      name: evalRunId
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: 入力不正
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: セッションなし
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: 権限不足
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: 対象なし。他プロジェクトの ID も含む
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: 競合。requestId の内容差分、revision 差分、未終端の実行、終端済み実行
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: 遷移または根拠の条件不足
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ExternalCallFailed:
+      description: 外部呼び出しの失敗
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: 実行先または知識接続が未設定
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: 保存処理の失敗
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    ProjectId:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: '^[A-Za-z0-9_-]+$'
+    RequestId:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: '^[A-Za-z0-9_-]+$'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: 日本語の表示文言
+        code:
+          type: string
+          description: 復旧操作を選ぶための識別子
+          enum:
+            - invalid_input
+            - payload_limit
+            - session_required
+            - permission_denied
+            - not_found
+            - revision_conflict
+            - request_conflict
+            - execution_active
+            - execution_terminal
+            - finding_confirmed
+            - invalid_transition
+            - evidence_required
+            - stale_validation
+            - external_call_failed
+            - runtime_unconfigured
+            - knowledge_unconfigured
+            - storage_failed
+    Health:
+      type: object
+      required: [status, service, version]
+      properties:
+        status:
+          type: string
+        service:
+          type: string
+        version:
+          type: string
+    Run:
+      type: object
+      required: [id, projectId, title, objective, createdAt]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        title:
+          type: string
+          maxLength: 160
+        objective:
+          type: string
+          maxLength: 4000
+        createdAt:
+          type: string
+          format: date-time
+    CreateRunRequest:
+      type: object
+      required: [projectId, requestId, title, objective]
+      properties:
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        objective:
+          type: string
+          minLength: 1
+          maxLength: 4000
+    NoteRequest:
+      type: object
+      required: [requestId, text]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+    EvidenceRequest:
+      type: object
+      required: [sourceId, line]
+      properties:
+        sourceId:
+          type: integer
+          minimum: 1
+        line:
+          type: integer
+          minimum: 1
+    EventSource:
+      type: object
+      required: [id, name, line]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        line:
+          type: integer
+          minimum: 1
+    RunEvent:
+      type: object
+      required: [sequence, kind, occurredAt]
+      properties:
+        sequence:
+          type: integer
+          minimum: 1
+        kind:
+          type: string
+          enum:
+            - run.created
+            - run.note_added
+            - run.evidence_added
+            - execution.queued
+            - execution.started
+            - execution.progress
+            - execution.cancel_requested
+            - execution.finished
+            - finding.proposed
+            - finding.updated
+            - finding.confirmed
+            - run.context_registered
+            - run.candidate_updated
+            - run.assessment_updated
+            - run.report_generated
+            - run.archived
+            - run.review_submitted
+            - run.review_decided
+        text:
+          type: [string, 'null']
+        occurredAt:
+          type: string
+          format: date-time
+        source:
+          $ref: '#/components/schemas/EventSource'
+        payload:
+          type: object
+          additionalProperties: true
+    LocalSource:
+      type: object
+      required: [id, name, importedAt]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        importedAt:
+          type: string
+          format: date-time
+    ImportSourceRequest:
+      type: object
+      required: [projectId, name, content]
+      properties:
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 拡張子は txt、md、diff、patch、csv、java、sql
+        content:
+          type: string
+          maxLength: 262144
+    SearchHit:
+      type: object
+      required: [source, text]
+      properties:
+        source:
+          $ref: '#/components/schemas/EventSource'
+        text:
+          type: string
+    SearchResult:
+      type: object
+      required: [hits, truncated]
+      properties:
+        hits:
+          type: array
+          maxItems: 40
+          items:
+            $ref: '#/components/schemas/SearchHit'
+        truncated:
+          type: boolean
+    Target:
+      type: object
+      required: [kind, label]
+      properties:
+        kind:
+          type: string
+        label:
+          type: string
+        domainId:
+          type: string
+        processId:
+          type: string
+        roleIds:
+          type: array
+          items:
+            type: string
+        assetRef:
+          type: string
+    Execution:
+      type: object
+      required: [id, runId, status, mode, adapter, adapterVersion, sourceIds, queuedAt]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [queued, running, cancel_requested, succeeded, failed, cancelled]
+        mode:
+          type: string
+          enum: [fixture, connected]
+        adapter:
+          type: string
+        adapterVersion:
+          type: string
+        sourceIds:
+          type: array
+          maxItems: 32
+          items:
+            type: integer
+            minimum: 1
+        resultKind:
+          type: [string, 'null']
+          enum: [findings_proposed, source_unavailable, no_match, insufficient_evidence, null]
+        failureCode:
+          type: [string, 'null']
+          enum:
+            - engine_unavailable
+            - engine_timeout
+            - engine_interrupted
+            - engine_invalid_output
+            - storage_failed
+            - null
+        queuedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        engineReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+    CreateExecutionRequest:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        sourceIds:
+          type: array
+          maxItems: 32
+          description: 省略は受付時点の最新版、空配列は資料なし。
+          items:
+            type: integer
+            minimum: 1
+    Finding:
+      type: object
+      required:
+        [id, runId, executionId, target, impactState, rationale, openQuestions, evidenceSequences, reviewState, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        executionId:
+          type: integer
+          minimum: 1
+        target:
+          $ref: '#/components/schemas/Target'
+        impactState:
+          type: string
+          enum: [impact, no_impact, unknown, not_examined]
+        rationale:
+          type: string
+          maxLength: 2000
+        openQuestions:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 400
+        evidenceSequences:
+          type: array
+          maxItems: 20
+          items:
+            type: integer
+            minimum: 1
+        reviewState:
+          type: string
+          enum: [draft, confirmed]
+        revision:
+          type: integer
+          minimum: 1
+        confirmedAt:
+          type: [string, 'null']
+          format: date-time
+    ExecutionDetail:
+      type: object
+      required: [execution, findings]
+      properties:
+        execution:
+          $ref: '#/components/schemas/Execution'
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+    PatchFindingRequest:
+      type: object
+      required: [revision, rationale, impactState, target, openQuestions, evidenceSequences]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        rationale:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        impactState:
+          type: string
+          enum: [impact, no_impact, unknown, not_examined]
+        target:
+          $ref: '#/components/schemas/Target'
+        openQuestions:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 400
+        evidenceSequences:
+          type: array
+          maxItems: 20
+          items:
+            type: integer
+            minimum: 1
+    ConfirmFindingRequest:
+      type: object
+      required: [revision, requestId]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+    Role:
+      type: string
+      enum: [reader, investigator, author, reviewer, admin]
+    AssetKind:
+      type: string
+      enum: [skill, mcp, agent]
+    SubmissionState:
+      type: string
+      enum: [submitted, approved, returned]
+    Project:
+      type: object
+      required: [id, displayName, revision]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProjectId'
+        displayName:
+          type: string
+          maxLength: 160
+        revision:
+          type: integer
+          minimum: 1
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/Role'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateProjectRequest:
+      type: object
+      required: [projectId, requestId, displayName]
+      properties:
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 160
+    UpdateProjectRequest:
+      type: object
+      required: [revision, displayName]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 160
+    ProjectSettings:
+      type: object
+      required: [projectId, revision]
+      properties:
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        engineReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+        profileVersionId:
+          type: [integer, 'null']
+          minimum: 1
+        knowledgeConnectionId:
+          type: [integer, 'null']
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        updatedAt:
+          type: string
+          format: date-time
+    UpdateProjectSettingsRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        engineReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+        profileVersionId:
+          type: [integer, 'null']
+          minimum: 1
+        knowledgeConnectionId:
+          type: [integer, 'null']
+          minimum: 1
+    ProjectMember:
+      type: object
+      required: [projectId, subjectId, role]
+      properties:
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        subjectId:
+          type: string
+          maxLength: 100
+        role:
+          $ref: '#/components/schemas/Role'
+        displayName:
+          type: string
+    AddProjectMemberRequest:
+      type: object
+      required: [requestId, subjectId, role]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        subjectId:
+          type: string
+          minLength: 1
+          maxLength: 100
+        role:
+          $ref: '#/components/schemas/Role'
+    Profile:
+      type: object
+      required: [id, projectId, key, name]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        key:
+          type: string
+          maxLength: 100
+        name:
+          type: string
+          maxLength: 160
+        latestVersionId:
+          type: [integer, 'null']
+          minimum: 1
+    CreateProfileRequest:
+      type: object
+      required: [requestId, key, name]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        key:
+          type: string
+          minLength: 1
+          maxLength: 100
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+    ProfileVersion:
+      type: object
+      required: [id, profileId, versionNo, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        profileId:
+          type: integer
+          minimum: 1
+        versionNo:
+          type: integer
+          minimum: 1
+        content:
+          type: object
+          additionalProperties: true
+        contentHash:
+          type: string
+        publishedAt:
+          type: string
+          format: date-time
+    CreateProfileVersionRequest:
+      type: object
+      required: [requestId, content]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        content:
+          type: object
+          additionalProperties: true
+    Engine:
+      type: object
+      required: [id, projectId, name, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        name:
+          type: string
+          maxLength: 160
+        draft:
+          type: object
+          additionalProperties: true
+        revision:
+          type: integer
+          minimum: 1
+        latestValidation:
+          $ref: '#/components/schemas/EngineValidation'
+        latestReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateEngineRequest:
+      type: object
+      required: [requestId, name, draft]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        draft:
+          type: object
+          additionalProperties: true
+    UpdateEngineRequest:
+      type: object
+      required: [revision, draft]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        draft:
+          type: object
+          additionalProperties: true
+    ValidateRevisionRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+    EngineValidation:
+      type: object
+      required: [engineId, revision, contentHash, result]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        engineId:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        result:
+          type: string
+          enum: [passed, failed]
+        detail:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    EngineRelease:
+      type: object
+      required: [id, engineId, releaseNo, revision, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        engineId:
+          type: integer
+          minimum: 1
+        releaseNo:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        content:
+          type: object
+          additionalProperties: true
+        budget:
+          type: object
+          additionalProperties: true
+        assetVersionIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        publishedAt:
+          type: string
+          format: date-time
+    CreateEngineReleaseRequest:
+      type: object
+      required: [requestId, revision]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        revision:
+          type: integer
+          minimum: 1
+        assetVersionIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+    Asset:
+      type: object
+      required: [id, projectId, kind, name, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        kind:
+          $ref: '#/components/schemas/AssetKind'
+        name:
+          type: string
+          maxLength: 160
+        draft:
+          type: object
+          additionalProperties: true
+        revision:
+          type: integer
+          minimum: 1
+        latestReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateAssetRequest:
+      type: object
+      required: [requestId, kind, name, draft]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        kind:
+          $ref: '#/components/schemas/AssetKind'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        draft:
+          type: object
+          additionalProperties: true
+    UpdateAssetRequest:
+      type: object
+      required: [revision, draft]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        draft:
+          type: object
+          additionalProperties: true
+    AssetValidation:
+      type: object
+      required: [assetId, revision, contentHash, result]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        assetId:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        result:
+          type: string
+          enum: [passed, failed]
+        detail:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    TrialAssetRequest:
+      type: object
+      required: [revision, runtimeProfile, input]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        runtimeProfile:
+          type: string
+          maxLength: 100
+        input:
+          type: string
+          maxLength: 4000
+    AssetTrial:
+      type: object
+      required: [assetId, revision, contentHash, runtimeProfile, result]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        assetId:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        runtimeProfile:
+          type: string
+        result:
+          type: string
+          enum: [passed, failed, blocked]
+        detail:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    AssetRelease:
+      type: object
+      required: [id, assetId, releaseNo, revision, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        assetId:
+          type: integer
+          minimum: 1
+        releaseNo:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        content:
+          type: object
+          additionalProperties: true
+        dependencyIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        publishedAt:
+          type: string
+          format: date-time
+    CreateAssetReleaseRequest:
+      type: object
+      required: [requestId, revision]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        revision:
+          type: integer
+          minimum: 1
+        dependencyIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+    SuggestAssetRequest:
+      type: object
+      required: [requestId, baseRevision, instruction]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        baseRevision:
+          type: integer
+          minimum: 1
+        instruction:
+          type: string
+          minLength: 1
+          maxLength: 4000
+    AssetSuggestion:
+      type: object
+      required: [id, assetId, baseRevision, state]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        assetId:
+          type: integer
+          minimum: 1
+        baseRevision:
+          type: integer
+          minimum: 1
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        proposal:
+          type: object
+          additionalProperties: true
+        failureCode:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+    RunContext:
+      type: object
+      required: [runId, projectId]
+      properties:
+        runId:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        engineReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+        profileVersionId:
+          type: [integer, 'null']
+          minimum: 1
+        knowledgeConnectionId:
+          type: [integer, 'null']
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+    RegisterRunContextRequest:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        engineReleaseId:
+          type: [integer, 'null']
+          minimum: 1
+        profileVersionId:
+          type: [integer, 'null']
+          minimum: 1
+        knowledgeConnectionId:
+          type: [integer, 'null']
+          minimum: 1
+    RunCandidate:
+      type: object
+      required: [id, runId, kind, target, impactState, rationale, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        kind:
+          type: string
+          enum: [business_process, business_rule, technical_asset]
+        target:
+          type: object
+          additionalProperties: true
+        impactState:
+          type: string
+          enum: [impact, no_impact, unknown, not_examined]
+        rationale:
+          type: string
+          maxLength: 2000
+        revision:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateRunCandidateRequest:
+      type: object
+      required: [requestId, kind, target, impactState, rationale]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        kind:
+          type: string
+          enum: [business_process, business_rule, technical_asset]
+        target:
+          type: object
+          additionalProperties: true
+        impactState:
+          type: string
+          enum: [impact, no_impact, unknown, not_examined]
+        rationale:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    UpdateRunCandidateRequest:
+      type: object
+      required: [revision, target, impactState, rationale]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        target:
+          type: object
+          additionalProperties: true
+        impactState:
+          type: string
+          enum: [impact, no_impact, unknown, not_examined]
+        rationale:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    RunAssessment:
+      type: object
+      required: [runId, processKey, state, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        candidateId:
+          type: [integer, 'null']
+          minimum: 1
+        processKey:
+          type: string
+        state:
+          type: string
+          enum: [unknown, not_examined, impact, no_impact]
+        note:
+          type: string
+          maxLength: 2000
+        revision:
+          type: integer
+          minimum: 1
+        updatedAt:
+          type: string
+          format: date-time
+    PutRunAssessmentRequest:
+      type: object
+      required: [requestId, state]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        revision:
+          type: [integer, 'null']
+          minimum: 1
+        candidateId:
+          type: [integer, 'null']
+          minimum: 1
+        state:
+          type: string
+          enum: [unknown, not_examined, impact, no_impact]
+        note:
+          type: string
+          maxLength: 2000
+    RunReport:
+      type: object
+      required: [runId, generatedAt, findings, candidates, assessments]
+      properties:
+        runId:
+          type: integer
+          minimum: 1
+        generatedAt:
+          type: string
+          format: date-time
+        objective:
+          type: string
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunCandidate'
+        assessments:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunAssessment'
+        externalEvidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunExternalEvidence'
+        unlinkedSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocalSource'
+    RunArchive:
+      type: object
+      required: [id, runId, revision, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        report:
+          type: object
+          additionalProperties: true
+        archivedBy:
+          type: string
+        archivedAt:
+          type: string
+          format: date-time
+    CreateRunArchiveRequest:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        revision:
+          type: [integer, 'null']
+          minimum: 1
+    RunReviewSubmission:
+      type: object
+      required: [id, runId, archiveId, state]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        archiveId:
+          type: integer
+          minimum: 1
+        state:
+          $ref: '#/components/schemas/SubmissionState'
+        reason:
+          type: string
+          maxLength: 2000
+        submittedBy:
+          type: string
+        reviewerId:
+          type: [string, 'null']
+        decisionComment:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+    CreateRunReviewSubmissionRequest:
+      type: object
+      required: [requestId, archiveId, reason]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        archiveId:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    DecideSubmissionRequest:
+      type: object
+      required: [requestId, decision]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        decision:
+          type: string
+          enum: [approved, returned]
+        comment:
+          type: string
+          maxLength: 2000
+    Thread:
+      type: object
+      required: [id, projectId, title]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        title:
+          type: string
+          maxLength: 160
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateThreadRequest:
+      type: object
+      required: [requestId, title]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+    Message:
+      type: object
+      required: [id, threadId, role, mode, text, status]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        threadId:
+          type: integer
+          minimum: 1
+        role:
+          type: string
+          enum: [user, assistant, system]
+        mode:
+          type: string
+          enum: [question, investigation]
+        text:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, completed, failed]
+        runIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+    CreateMessageRequest:
+      type: object
+      required: [requestId, text, mode]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        mode:
+          type: string
+          enum: [question, investigation]
+    KnowledgeConnection:
+      type: object
+      required: [id, projectId, kind, refKey, state]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        kind:
+          type: string
+          enum: [external_kb, snapshot_import]
+        refKey:
+          type: string
+          maxLength: 200
+        displayName:
+          type: string
+          maxLength: 160
+        state:
+          type: string
+          enum: [unverified, ready, failed]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateKnowledgeConnectionRequest:
+      type: object
+      required: [requestId, kind, refKey, displayName]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        kind:
+          type: string
+          enum: [external_kb, snapshot_import]
+        refKey:
+          type: string
+          minLength: 1
+          maxLength: 200
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 160
+    KnowledgeSnapshot:
+      type: object
+      required: [id, connectionId, snapshotKey]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        connectionId:
+          type: integer
+          minimum: 1
+        snapshotKey:
+          type: string
+        capturedAt:
+          type: string
+          format: date-time
+    CreateKnowledgeSnapshotRequest:
+      type: object
+      required: [requestId, snapshotKey]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        snapshotKey:
+          type: string
+          minLength: 1
+          maxLength: 200
+    RunExternalEvidence:
+      type: object
+      required: [id, runId, snapshotId, locator, excerpt, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        runId:
+          type: integer
+          minimum: 1
+        snapshotId:
+          type: integer
+          minimum: 1
+        locator:
+          type: string
+          maxLength: 400
+        excerpt:
+          type: string
+          maxLength: 4000
+        contentHash:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    AddExternalEvidenceRequest:
+      type: object
+      required: [snapshotId, locator, excerpt]
+      properties:
+        snapshotId:
+          type: integer
+          minimum: 1
+        locator:
+          type: string
+          minLength: 1
+          maxLength: 400
+        excerpt:
+          type: string
+          minLength: 1
+          maxLength: 4000
+    KnowledgeSubmission:
+      type: object
+      required: [id, projectId, state, reason]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        runId:
+          type: [integer, 'null']
+          minimum: 1
+        state:
+          $ref: '#/components/schemas/SubmissionState'
+        reason:
+          type: string
+          maxLength: 2000
+        decisionComment:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+    CreateKnowledgeSubmissionRequest:
+      type: object
+      required: [requestId, reason]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        runId:
+          type: [integer, 'null']
+          minimum: 1
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    MarketPackage:
+      type: object
+      required: [id, projectId, name, category, semver, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        name:
+          type: string
+          maxLength: 160
+        category:
+          type: string
+          maxLength: 100
+        semver:
+          type: string
+          maxLength: 40
+        draft:
+          type: object
+          additionalProperties: true
+        revision:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateMarketPackageRequest:
+      type: object
+      required: [requestId, name, category, semver, draft]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        category:
+          type: string
+          minLength: 1
+          maxLength: 100
+        semver:
+          type: string
+          minLength: 1
+          maxLength: 40
+        draft:
+          type: object
+          additionalProperties: true
+    MarketSubmission:
+      type: object
+      required: [id, packageId, revision, contentHash, state]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        packageId:
+          type: integer
+          minimum: 1
+        revision:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        state:
+          $ref: '#/components/schemas/SubmissionState'
+        submittedBy:
+          type: string
+        reviewerId:
+          type: [string, 'null']
+        comment:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: [string, 'null']
+          format: date-time
+    CreateMarketSubmissionRequest:
+      type: object
+      required: [requestId, revision]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        revision:
+          type: integer
+          minimum: 1
+    MarketRelease:
+      type: object
+      required: [id, packageId, releaseNo, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        packageId:
+          type: integer
+          minimum: 1
+        releaseNo:
+          type: integer
+          minimum: 1
+        contentHash:
+          type: string
+        content:
+          type: object
+          additionalProperties: true
+        assetVersionIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+        publishedAt:
+          type: string
+          format: date-time
+    PluginGrant:
+      type: object
+      required: [id, projectId, marketReleaseId, state, revision]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        marketReleaseId:
+          type: integer
+          minimum: 1
+        state:
+          type: string
+          enum: [enabled, disabled, revoked]
+        consent:
+          type: object
+          additionalProperties: true
+        revision:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreatePluginGrantRequest:
+      type: object
+      required: [requestId, marketReleaseId, consent]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        marketReleaseId:
+          type: integer
+          minimum: 1
+        consent:
+          type: object
+          additionalProperties: true
+    UpdatePluginGrantRequest:
+      type: object
+      required: [revision, state]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        state:
+          type: string
+          enum: [enabled, disabled, revoked]
+    EvalCase:
+      type: object
+      required: [id, projectId, key]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        key:
+          type: string
+          maxLength: 100
+        latestVersionId:
+          type: [integer, 'null']
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+    CreateEvalCaseRequest:
+      type: object
+      required: [requestId, key]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        key:
+          type: string
+          minLength: 1
+          maxLength: 100
+    EvalCaseVersion:
+      type: object
+      required: [id, caseId, versionNo, objective, contentHash]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        caseId:
+          type: integer
+          minimum: 1
+        versionNo:
+          type: integer
+          minimum: 1
+        objective:
+          type: string
+          maxLength: 4000
+        expected:
+          type: object
+          additionalProperties: true
+        contentHash:
+          type: string
+        publishedAt:
+          type: string
+          format: date-time
+    CreateEvalCaseVersionRequest:
+      type: object
+      required: [requestId, objective, expected]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        objective:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        expected:
+          type: object
+          additionalProperties: true
+    EvalRun:
+      type: object
+      required: [id, projectId, baselineReleaseId, comparisonReleaseId, runtimeProfile, state]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        projectId:
+          $ref: '#/components/schemas/ProjectId'
+        baselineReleaseId:
+          type: integer
+          minimum: 1
+        comparisonReleaseId:
+          type: integer
+          minimum: 1
+        runtimeProfile:
+          type: string
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        failureCode:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+    CreateEvalRunRequest:
+      type: object
+      required: [requestId, baselineReleaseId, comparisonReleaseId, runtimeProfile]
+      properties:
+        requestId:
+          $ref: '#/components/schemas/RequestId'
+        baselineReleaseId:
+          type: integer
+          minimum: 1
+        comparisonReleaseId:
+          type: integer
+          minimum: 1
+        runtimeProfile:
+          type: string
+          minLength: 1
+          maxLength: 100
+        caseVersionIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+    EvalResult:
+      type: object
+      required: [evalRunId, caseVersionId, side, status]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        evalRunId:
+          type: integer
+          minimum: 1
+        caseVersionId:
+          type: integer
+          minimum: 1
+        side:
+          type: string
+          enum: [baseline, comparison]
+        status:
+          type: string
+          enum: [passed, failed, error, not_evaluated]
+        detail:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    EvalRunDetail:
+      type: object
+      required: [evalRun, results]
+      properties:
+        evalRun:
+          $ref: '#/components/schemas/EvalRun'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvalResult'
+    UserPreferences:
+      type: object
+      required: [subjectId, density, language, revision]
+      properties:
+        subjectId:
+          type: string
+        density:
+          type: string
+          enum: [comfortable, compact]
+        language:
+          type: string
+          pattern: '^[a-z]{2}(-[A-Za-z0-9]{2,8})*$'
+        displayName:
+          type: [string, 'null']
+        revision:
+          type: integer
+          minimum: 1
+        updatedAt:
+          type: string
+          format: date-time
+    UpdatePreferencesRequest:
+      type: object
+      required: [revision, density, language]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        density:
+          type: string
+          enum: [comfortable, compact]
+        language:
+          type: string
+          pattern: '^[a-z]{2}(-[A-Za-z0-9]{2,8})*$'
+        displayName:
+          type: [string, 'null']

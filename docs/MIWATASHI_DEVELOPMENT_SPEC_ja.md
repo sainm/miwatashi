@@ -13,7 +13,7 @@
 
 - [1. 開発着手と実装範囲](#1-開発着手と実装範囲)
 - [2. 現行工程と起動方法](#2-現行工程と起動方法)
-- [3. 現行 API・SQLite・SSE](#3-現行-apisqlitesse)
+- [3. 現行 API・PostgreSQL・SSE](#3-現行-apipostgresqlsse)
 - [4. 最初に実装する調査実行](#4-最初に実装する調査実行)
 - [5. 実行 API・データベース詳細](#5-実行-apiデータベース詳細)
 - [6. 実行アダプターと Codex 接続](#6-実行アダプターと-codex-接続)
@@ -26,7 +26,7 @@
 
 ## 1. 開発着手と実装範囲
 
-最初の作業は `backend/migrations/003_run_execution.sql`、`backend/src/runs/`、`frontend/src/features/investigation/`。既存の Run 作成・資料取り込み・行の引用を起点に、実行の開始／停止、経過表示、根拠付きの所見、担当者の確認を同じ Run に追加する。SQLite と合成テキストで実装・試験を完結できる。実際の推論は、実行先が利用可能になった時点で同じ契約に接続する。
+最初の作業は `backend/migrations/003_run_execution.sql`、`backend/src/runs/`、`frontend/src/features/investigation/`。既存の Run 作成・資料取り込み・行の引用を起点に、実行の開始／停止、経過表示、根拠付きの所見、担当者の確認を同じ Run に追加する。PostgreSQL と合成テキストで実装・試験を完結できる。実際の推論は、実行先が利用可能になった時点で同じ契約に接続する。
 
 | 区分 | 現時点の到達点 | 開発中の扱い |
 |---|---|---|
@@ -51,15 +51,15 @@
 
 ### 2.1 実行前に用意するもの
 
-Node.js 22.12 以上、npm、rustup、Rust 1.90.0、C コンパイラとリンカー。SQLite は rusqlite の bundled 構成で組み込む。Windows を使う場合は MSVC の C++ ビルド環境を用意し、下記の Windows 手順も検証する。基準版の動作検証環境は Linux。
+Node.js 22.12 以上、npm、rustup、Rust 1.90.0、C コンパイラとリンカー。保存先は PostgreSQL 18 以上とし、sqlx の postgres 機能から接続する。Windows を使う場合は MSVC の C++ ビルド環境を用意し、下記の Windows 手順も検証する。基準版の動作検証環境は Linux。
 
 | 構成 | 基準版の固定値・参照先 |
 |---|---|
 | Web | React 19.2.0、TypeScript 5.9.3、Vite 7.3.1、Zod 4.3.6、Playwright 1.58.2 |
 | OpenUI | `@openuidev/react-lang` 1.2.1、`@openuidev/react-ui` 0.20.3。Chat の表示部で `Renderer`、`TextContent` 等を再利用 |
-| Rust API | Rust 1.90.0、Axum 0.8.9、rusqlite 0.37.0、Tokio 1.51.1 |
+| Rust API | Rust 1.90.0、Axum 0.8.9、sqlx 0.8.6、Tokio 1.51.1 |
 | PoC | 依存は `poc/Cargo.lock`。Codex CLI の正常系実測は 0.125.0。0.174.0 は初期化とツール検出まで |
-| 保存先 | 開発起動では `backend/data/miwatashi.sqlite3`。`MIWATASHI_DB_PATH` に絶対パスで指定すると検証データを分離できる |
+| 保存先 | 開発起動では PostgreSQL の `miwatashi` データベース。`MIWATASHI_DATABASE_URL` で接続先を指定し、検証用は `MIWATASHI_TEST_DATABASE_URL` で分離する |
 
 ### 2.2 起動・確認
 
@@ -70,7 +70,7 @@ npm ci
 npm run dev
 ```
 
-ブラウザーで [ローカル調査](http://127.0.0.1:4319/#/local-runs) を開く。API 確認先は `http://127.0.0.1:4319/api/health`。UI は `4319`、Rust API は `4320` をループバックで使用し、Vite が同一オリジンの `/api` を転送する。終了は Ctrl+C。同じ DB ファイルを使用して再起動すると、同じ URL から Run を再表示できる。
+ブラウザーで [ローカル調査](http://127.0.0.1:4319/#/local-runs) を開く。API 確認先は `http://127.0.0.1:4319/api/health`。UI は `4319`、Rust API は `4320` をループバックで使用し、Vite が同一オリジンの `/api` を転送する。終了は Ctrl+C。同じデータベースを使用して再起動すると、同じ URL から Run を再表示できる。
 
 | コマンド | 目的 |
 |---|---|
@@ -83,7 +83,7 @@ npm run dev
 Windows PowerShell で、検証用 DB を明示する場合。
 
 ```powershell
-$env:MIWATASHI_DB_PATH = Join-Path $env:TEMP "miwatashi-dev.sqlite3"
+$env:MIWATASHI_DATABASE_URL = "postgres://postgres@127.0.0.1:5432/miwatashi-dev"
 npm run dev
 ```
 
@@ -100,7 +100,7 @@ npm run dev
 | `frontend/src/app/main.tsx`、`chat.tsx` | AppShell、ルート、原型 Chat | 実 Run への導線追加。切替は明示する |
 | `poc/src/codex.rs`、`knowledge.rs`、`model_fixture.rs` | 独立したプロセス変換、読取 MCP、固定応答 | プロトコル試験に使う。アプリ層を `poc/` に依存させず、必要な処理を `backend/` の境界に移す |
 
-## 3. 現行 API・SQLite・SSE
+## 3. 現行 API・PostgreSQL・SSE
 
 ### 3.1 HTTP 契約
 
@@ -133,7 +133,7 @@ npm run dev
 | `run_events` | PK `(run_id,sequence)`。 `kind`、`text`、`request_id`、`occurred_at`、`source_id`、`source_line`。 `UNIQUE(run_id,request_id)` と資料付きイベントの部分一意制約 |
 | `local_sources` | `id` PK、`project_id`、`name`、`content`、`imported_at`。 `(project_id,name,id DESC)` のインデックス |
 
-SQLite `user_version=2`。旧版の DB は起動時に `001_runs.sql` と `002_local_sources.sql` の必要な処理を実行し、Run とイベント ID を保持する。WAL、外部キー有効、busy timeout 3 秒。更新は即時書き込みトランザクション内で行い、通常のイベント ID は Run ごとの連番。DB への書き込み確定後に通知する。SSE は DB から連番順に最大 128 件ずつ取得し、15 秒間隔で keepalive。通知チャネルは取得のきっかけに使い、再接続の基準を DB に置く。
+適用済みマイグレーションは `_sqlx_migrations` で管理し、起動時に `001_runs.sql` と `002_local_sources.sql` を順に適用する。外部キーと一意制約は PostgreSQL 側で強制し、接続ごとに `lock_timeout` を 3 秒へ設定する。更新はトランザクション内で行い、Run 行を `SELECT ... FOR UPDATE` でロックしてイベント ID を Run ごとの連番で採番する。コミット確定後に通知する。SSE は DB から連番順に最大 128 件ずつ取得し、15 秒間隔で keepalive。通知チャネルは取得のきっかけに使い、再接続の基準を DB に置く。
 
 ```text
 id: 3
@@ -246,17 +246,17 @@ stateDiagram-v2
 
 ### 5.2 マイグレーション 003 の定義
 
-新規のマイグレーションを `backend/migrations/003_run_execution.sql` に置く。`Store::initialize` は 0→1→2→3 を順に補完し、適用済みの手順はスキップする。現行の WAL、外部キー、即時トランザクションを維持する。基準版 DB のバックアップはアプリ停止後に行い、移行の試験では基準版で作成したコピーを使う。
+新規のマイグレーションを `backend/migrations/003_run_execution.sql` に置く。`Store::initialize` は `sqlx::migrate!` で 001〜003 を順に適用し、適用済みの手順はスキップする。現行の外部キー、行ロック、コミット後の通知を維持する。基準版 DB のバックアップは `pg_dump` で取り、移行の試験では基準版から作成した別データベースを使う。
 
 | テーブル | カラム・主な制約 |
 |---|---|
-| `run_executions` | `id INTEGER PK`、`run_id INTEGER FK`、`request_id TEXT`、`request_spec_json TEXT`、`status TEXT CHECK`、`mode TEXT CHECK`、`adapter TEXT`、`adapter_version TEXT`、`result_kind TEXT NULL`、`failure_code TEXT NULL`、`queued_at TEXT`、`started_at TEXT NULL`、`cancel_requested_at TEXT NULL`、`finished_at TEXT NULL`。 `UNIQUE(run_id,request_id)` と `UNIQUE(run_id,id)`。未終端状態に部分一意 `(run_id)` |
-| `execution_sources` | `execution_id INTEGER FK`、`source_id INTEGER FK local_sources`、複合 PK `(execution_id,source_id)`。Run と同じ project の資料を受付時に照合 |
-| `run_findings` | `id INTEGER PK`、`run_id INTEGER`、`execution_id INTEGER`、`target_json TEXT`、`impact_state TEXT CHECK`、`rationale TEXT`、`open_questions_json TEXT`、`review_state TEXT CHECK`、`revision INTEGER CHECK(revision>0)`、`confirmed_at TEXT NULL`、`confirm_request_id TEXT NULL`。 `FK(run_id,execution_id)` と `UNIQUE(run_id,id)` |
-| `finding_evidence` | `run_id`、`finding_id`、`evidence_sequence`。PK `(finding_id,evidence_sequence)`、複合 FK `(run_id,finding_id)` と `(run_id,evidence_sequence)`。参照先が `run.evidence_added` であることを同一トランザクションで検査 |
-| `run_events` | 003 で `payload_json TEXT NULL` を追加し、`kind` に節 5.3 の種別を追加。既存の PK、FK、全行、`source_id` と `source_line`、一意制約を引き継ぐ |
+| `run_executions` | `id BIGINT GENERATED ALWAYS AS IDENTITY PK`、`run_id BIGINT FK`、`request_id TEXT`、`request_spec_json JSONB`、`status TEXT CHECK`、`mode TEXT CHECK`、`adapter TEXT`、`adapter_version TEXT`、`result_kind TEXT NULL`、`failure_code TEXT NULL`、`queued_at TIMESTAMPTZ`、`started_at TIMESTAMPTZ NULL`、`cancel_requested_at TIMESTAMPTZ NULL`、`finished_at TIMESTAMPTZ NULL`。 `UNIQUE(run_id,request_id)` と `UNIQUE(run_id,id)`。未終端状態に部分一意 `(run_id)` |
+| `execution_sources` | `execution_id BIGINT FK`、`source_id BIGINT FK local_sources`、複合 PK `(execution_id,source_id)`。Run と同じ project の資料を受付時に照合 |
+| `run_findings` | `id BIGINT GENERATED ALWAYS AS IDENTITY PK`、`run_id BIGINT`、`execution_id BIGINT`、`target_json JSONB`、`impact_state TEXT CHECK`、`rationale TEXT`、`open_questions_json JSONB`、`review_state TEXT CHECK`、`revision INTEGER CHECK(revision>0)`、`confirmed_at TIMESTAMPTZ NULL`、`confirm_request_id TEXT NULL`。 `FK(run_id,execution_id)` と `UNIQUE(run_id,id)` |
+| `finding_evidence` | `run_id BIGINT`、`finding_id BIGINT`、`evidence_sequence INTEGER`。PK `(finding_id,evidence_sequence)`、複合 FK `(run_id,finding_id)` と `(run_id,evidence_sequence)`。参照先が `run.evidence_added` であることを同一トランザクションで検査 |
+| `run_events` | 003 で `payload_json JSONB NULL` を追加し、`kind` に節 5.3 の種別を追加。既存の PK、FK、全行、`source_id` と `source_line`、一意制約を引き継ぐ |
 
-索引は `run_executions(status,queued_at,id)` と `run_findings(run_id,execution_id,id)`。SQLite のテーブル再作成は `run_events` を参照する新規テーブルの作成より先に行う。移行時は `PRAGMA foreign_key_check` を試験で確認し、移行エラーはサーバーを起動せずに報告する。Unicode の意味照合や検索規模が必要になった時点で索引や DB を検討する。
+索引は `run_executions(status,queued_at,id)` と `run_findings(run_id,execution_id,id)`。`run_events` の制約変更はテーブル再作成ではなく `ALTER TABLE` で行い、`run_events` を参照する新規テーブルの作成より先に行う。移行時は外部キーと一意制約の整合を試験で確認し、移行エラーはサーバーを起動せずに報告する。Unicode の意味照合や検索規模が必要になった時点で ICU 照合や `pg_trgm` などの索引を検討する。
 
 ### 5.3 イベント設計
 
@@ -313,7 +313,7 @@ LocalEvidenceRef = { sourceId, line }
 sequenceDiagram
     participant W as React
     participant A as Rust API
-    participant D as SQLite
+    participant D as PostgreSQL
     participant E as 実行アダプター
     W->>A: Run に実行を作成
     A->>D: Run と資料を照合し実行を確定
@@ -544,8 +544,8 @@ DB-01、RUN-01～06、EVD-01～02、WEB-01、REV-01 を最初のローカル実�
 |---|---|---|
 | 静的な日本語 UI、ビルド | 基準版の Playwright 11 ケースとビルドが合格 | 実接続へ移した画面の受入を追加 |
 | ローカル Run と資料 | Rust 4 テストが合格。ブラウザーで 3 状態・出典・SSE・再起動を確認 | 実行と確認は章 4～5 を実装後に受入 |
-| 資料の API サンプル | 本仕様の作成時、合成テキストと一時 SQLite で、Vite 経由の Run 作成・取込・検索・引用・SSE 再送を再確認 | Windows での受入は未実施 |
-| 付録の SQL 案 | 基準版のマイグレーションで作った SQLite v2 に適用。旧イベントの保存、外部キー、同一 Run の未終端実行の一意制約を確認 | Rust サーバーへの組込みと実行 API の受入は未実施 |
+| 資料の API サンプル | 本仕様の作成時、合成テキストと一時 PostgreSQL データベースで、Vite 経由の Run 作成・取込・検索・引用・SSE 再送を再確認 | Windows での受入は未実施 |
+| 付録の SQL 案 | 基準版のマイグレーションで作った PostgreSQL スキーマ（001/002 適用済み）に適用。旧イベントの保存、外部キー、同一 Run の未終端実行の一意制約を確認 | Rust サーバーへの組込みと実行 API の受入は未実施 |
 | Codex 0.125.0 の技術 PoC | ローカル固定モデルと合成 MCP で正常系を実測 | 実モデルの権限、実行の中断・失敗・回復は未実測 |
 | Codex 0.174.0 | 初期化と MCP 検出まで。対象 Linux 環境では thread 作成に失敗 | 採用環境で改めて最小検証。PoC 失敗の原因は既存 PoC 文書に記録済み |
 | 外部ナレッジ、Copilot SDK、共有運用 | 未接続。認証、企業データ、正式な公開処理は未実装 | 利用できる実行先・事業データが決まってから実施 |
@@ -555,56 +555,34 @@ DB-01、RUN-01～06、EVD-01～02、WEB-01、REV-01 を最初のローカル実�
 
 ## 付録 A. マイグレーション 003 の SQL 案
 
-下記は基準版 v2 の直後に適用する初期案。呼出側の `Store::initialize` で一つの即時トランザクションを開始し、成功後に `user_version=3` を記録する。現行の既存マイグレーションを編集せず、003 として追加する。 `request_spec_json` の生成、出典種別の照合、状態遷移の判定は Rust 側で行う。
+下記は 001/002 の直後に適用する初期案。`Store::initialize` の `sqlx::migrate!` が 003 を一つのトランザクションで適用し、`_sqlx_migrations` に記録する。現行の既存マイグレーションを編集せず、003 として追加する。 `request_spec_json` の生成、出典種別の照合、状態遷移の判定は Rust 側で行う。
 
 ```sql
-ALTER TABLE run_events RENAME TO run_events_v2;
-
-CREATE TABLE run_events (
-    run_id INTEGER NOT NULL REFERENCES runs(id),
-    sequence INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN (
-        'run.created', 'run.note_added', 'run.evidence_added',
-        'execution.queued', 'execution.started', 'execution.progress',
-        'execution.cancel_requested', 'execution.finished',
-        'finding.proposed', 'finding.updated', 'finding.confirmed'
-    )),
-    text TEXT,
-    request_id TEXT,
-    occurred_at TEXT NOT NULL
-        DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    source_id INTEGER REFERENCES local_sources(id),
-    source_line INTEGER,
-    payload_json TEXT,
-    PRIMARY KEY(run_id, sequence),
-    UNIQUE(run_id, request_id),
-    CHECK (
-        (kind = 'run.evidence_added' AND text IS NOT NULL
-          AND source_id IS NOT NULL AND source_line IS NOT NULL AND source_line > 0)
-        OR (kind != 'run.evidence_added' AND source_id IS NULL AND source_line IS NULL)
-    ),
-    CHECK (
-        (kind IN ('run.created', 'run.note_added', 'run.evidence_added') AND payload_json IS NULL)
-        OR (kind NOT IN ('run.created', 'run.note_added', 'run.evidence_added')
-            AND payload_json IS NOT NULL AND json_valid(payload_json) AND text IS NULL)
-    )
+ALTER TABLE run_events DROP CONSTRAINT run_events_kind_check;
+ALTER TABLE run_events DROP CONSTRAINT run_events_check;
+ALTER TABLE run_events ADD COLUMN payload_json JSONB;
+ALTER TABLE run_events ADD CONSTRAINT run_events_kind_check CHECK (kind IN (
+    'run.created', 'run.note_added', 'run.evidence_added',
+    'execution.queued', 'execution.started', 'execution.progress',
+    'execution.cancel_requested', 'execution.finished',
+    'finding.proposed', 'finding.updated', 'finding.confirmed'
+));
+ALTER TABLE run_events ADD CONSTRAINT run_events_source_check CHECK (
+    (kind = 'run.evidence_added' AND text IS NOT NULL
+      AND source_id IS NOT NULL AND source_line IS NOT NULL AND source_line > 0)
+    OR (kind <> 'run.evidence_added' AND source_id IS NULL AND source_line IS NULL)
+);
+ALTER TABLE run_events ADD CONSTRAINT run_events_payload_check CHECK (
+    (kind IN ('run.created', 'run.note_added', 'run.evidence_added') AND payload_json IS NULL)
+    OR (kind NOT IN ('run.created', 'run.note_added', 'run.evidence_added')
+        AND payload_json IS NOT NULL AND jsonb_typeof(payload_json) = 'object' AND text IS NULL)
 );
 
-INSERT INTO run_events(
-    run_id, sequence, kind, text, request_id, occurred_at, source_id, source_line
-)
-SELECT run_id, sequence, kind, text, request_id, occurred_at, source_id, source_line
-FROM run_events_v2;
-
-DROP TABLE run_events_v2;
-CREATE UNIQUE INDEX run_evidence_location ON run_events(run_id, source_id, source_line)
-    WHERE source_id IS NOT NULL;
-
 CREATE TABLE run_executions (
-    id INTEGER PRIMARY KEY,
-    run_id INTEGER NOT NULL REFERENCES runs(id),
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id BIGINT NOT NULL REFERENCES runs(id),
     request_id TEXT NOT NULL,
-    request_spec_json TEXT NOT NULL CHECK (json_valid(request_spec_json)),
+    request_spec_json JSONB NOT NULL CHECK (jsonb_typeof(request_spec_json) = 'object'),
     status TEXT NOT NULL CHECK (status IN (
         'queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled'
     )),
@@ -615,53 +593,53 @@ CREATE TABLE run_executions (
         'findings_proposed', 'source_unavailable', 'no_match', 'insufficient_evidence'
     )),
     failure_code TEXT,
-    queued_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    started_at TEXT,
-    cancel_requested_at TEXT,
-    finished_at TEXT,
-    UNIQUE(run_id, request_id),
-    UNIQUE(run_id, id),
+    queued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ,
+    cancel_requested_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    UNIQUE (run_id, request_id),
+    UNIQUE (run_id, id),
     CHECK ((status = 'succeeded') = (result_kind IS NOT NULL)),
     CHECK ((status = 'failed') = (failure_code IS NOT NULL)),
     CHECK ((status IN ('succeeded', 'failed', 'cancelled')) = (finished_at IS NOT NULL))
 );
 
-CREATE UNIQUE INDEX one_active_execution ON run_executions(run_id)
+CREATE UNIQUE INDEX one_active_execution ON run_executions (run_id)
     WHERE status IN ('queued', 'running', 'cancel_requested');
-CREATE INDEX executions_by_queue ON run_executions(status, queued_at, id);
+CREATE INDEX executions_by_queue ON run_executions (status, queued_at, id);
 
 CREATE TABLE execution_sources (
-    execution_id INTEGER NOT NULL REFERENCES run_executions(id),
-    source_id INTEGER NOT NULL REFERENCES local_sources(id),
-    PRIMARY KEY(execution_id, source_id)
+    execution_id BIGINT NOT NULL REFERENCES run_executions(id),
+    source_id BIGINT NOT NULL REFERENCES local_sources(id),
+    PRIMARY KEY (execution_id, source_id)
 );
 
 CREATE TABLE run_findings (
-    id INTEGER PRIMARY KEY,
-    run_id INTEGER NOT NULL,
-    execution_id INTEGER NOT NULL,
-    target_json TEXT NOT NULL CHECK (json_valid(target_json)),
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id BIGINT NOT NULL,
+    execution_id BIGINT NOT NULL,
+    target_json JSONB NOT NULL CHECK (jsonb_typeof(target_json) = 'object'),
     impact_state TEXT NOT NULL CHECK (impact_state IN ('impact', 'no_impact', 'unknown', 'not_examined')),
     rationale TEXT NOT NULL,
-    open_questions_json TEXT NOT NULL CHECK (json_valid(open_questions_json)),
+    open_questions_json JSONB NOT NULL CHECK (jsonb_typeof(open_questions_json) = 'array'),
     review_state TEXT NOT NULL DEFAULT 'draft' CHECK (review_state IN ('draft', 'confirmed')),
     revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
-    confirmed_at TEXT,
+    confirmed_at TIMESTAMPTZ,
     confirm_request_id TEXT,
-    FOREIGN KEY(run_id, execution_id) REFERENCES run_executions(run_id, id),
-    UNIQUE(run_id, id),
+    FOREIGN KEY (run_id, execution_id) REFERENCES run_executions (run_id, id),
+    UNIQUE (run_id, id),
     CHECK ((review_state = 'confirmed') = (confirmed_at IS NOT NULL)),
     CHECK ((review_state = 'confirmed') = (confirm_request_id IS NOT NULL))
 );
-CREATE INDEX findings_by_execution ON run_findings(run_id, execution_id, id);
+CREATE INDEX findings_by_execution ON run_findings (run_id, execution_id, id);
 
 CREATE TABLE finding_evidence (
-    run_id INTEGER NOT NULL,
-    finding_id INTEGER NOT NULL,
+    run_id BIGINT NOT NULL,
+    finding_id BIGINT NOT NULL,
     evidence_sequence INTEGER NOT NULL,
-    PRIMARY KEY(finding_id, evidence_sequence),
-    FOREIGN KEY(run_id, finding_id) REFERENCES run_findings(run_id, id),
-    FOREIGN KEY(run_id, evidence_sequence) REFERENCES run_events(run_id, sequence)
+    PRIMARY KEY (finding_id, evidence_sequence),
+    FOREIGN KEY (run_id, finding_id) REFERENCES run_findings (run_id, id),
+    FOREIGN KEY (run_id, evidence_sequence) REFERENCES run_events (run_id, sequence)
 );
 ```
 

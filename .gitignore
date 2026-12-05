@@ -4,4 +4,5 @@ playwright-report/
 test-results/
 .env*
 target/
+.workbuddy/
 .DS_Store

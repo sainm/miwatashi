@@ -1,0 +1,333 @@
+use std::time::Duration;
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use serde::{Deserialize, Serialize};
+
+use super::execution_store::{AdapterInfo, CancelOutcome, ClaimedExecution, EnqueueOutcome, ExecutionRecord, FinalizeOutcome};
+use super::{ApiError, AppState, ProjectQuery, timestamp, validate_identifier, validate_positive};
+use crate::runtime::{
+    CancellationSignal, ExecutionFailure, ExecutionInput, MAX_SOURCES_PER_EXECUTION, ProgressSink,
+};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(400);
+const CANCEL_POLL: Duration = Duration::from_millis(300);
+
+#[derive(Serialize)]
+pub struct ExecutionBody {
+    id: i64,
+    #[serde(rename = "runId")]
+    run_id: i64,
+    status: String,
+    mode: String,
+    adapter: String,
+    #[serde(rename = "adapterVersion")]
+    adapter_version: String,
+    #[serde(rename = "sourceIds")]
+    source_ids: Vec<i64>,
+    #[serde(rename = "resultKind")]
+    result_kind: Option<String>,
+    #[serde(rename = "failureCode")]
+    failure_code: Option<String>,
+    #[serde(rename = "queuedAt")]
+    queued_at: String,
+    #[serde(rename = "startedAt")]
+    started_at: Option<String>,
+    #[serde(rename = "finishedAt")]
+    finished_at: Option<String>,
+}
+
+impl From<ExecutionRecord> for ExecutionBody {
+    fn from(record: ExecutionRecord) -> Self {
+        Self {
+            id: record.id,
+            run_id: record.run_id,
+            status: record.status,
+            mode: record.mode,
+            adapter: record.adapter,
+            adapter_version: record.adapter_version,
+            source_ids: record.source_ids,
+            result_kind: record.result_kind,
+            failure_code: record.failure_code,
+            queued_at: timestamp(record.queued_at),
+            started_at: record.started_at.map(timestamp),
+            finished_at: record.finished_at.map(timestamp),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct FindingBody {
+    id: i64,
+    #[serde(rename = "runId")]
+    run_id: i64,
+    #[serde(rename = "executionId")]
+    execution_id: i64,
+    target: serde_json::Value,
+    #[serde(rename = "impactState")]
+    impact_state: String,
+    rationale: String,
+    #[serde(rename = "openQuestions")]
+    open_questions: Vec<String>,
+    #[serde(rename = "evidenceSequences")]
+    evidence_sequences: Vec<i32>,
+    #[serde(rename = "reviewState")]
+    review_state: String,
+    revision: i32,
+    #[serde(rename = "confirmedAt")]
+    confirmed_at: Option<String>,
+}
+
+impl From<super::execution_store::FindingRecord> for FindingBody {
+    fn from(record: super::execution_store::FindingRecord) -> Self {
+        Self {
+            id: record.id,
+            run_id: record.run_id,
+            execution_id: record.execution_id,
+            target: record.target,
+            impact_state: record.impact_state,
+            rationale: record.rationale,
+            open_questions: record.open_questions,
+            evidence_sequences: record.evidence_sequences,
+            review_state: record.review_state,
+            revision: record.revision,
+            confirmed_at: record.confirmed_at.map(timestamp),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ExecutionDetailBody {
+    execution: ExecutionBody,
+    findings: Vec<FindingBody>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateExecutionRequest {
+    #[serde(rename = "requestId")]
+    request_id: String,
+    #[serde(rename = "sourceIds")]
+    source_ids: Option<Vec<i64>>,
+}
+
+fn normalize_source_ids(ids: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, ApiError> {
+    let Some(mut list) = ids else {
+        return Ok(None);
+    };
+    if list.len() > MAX_SOURCES_PER_EXECUTION {
+        return Err(ApiError::bad_request(format!(
+            "実行対象の資料は {MAX_SOURCES_PER_EXECUTION} 件までです。"
+        )));
+    }
+    for id in &list {
+        validate_positive(*id, "資料 ID")?;
+    }
+    list.sort_unstable();
+    list.dedup();
+    Ok(Some(list))
+}
+
+pub async fn create_execution(
+    State(state): State<AppState>,
+    Path(run_id): Path<i64>,
+    Query(query): Query<ProjectQuery>,
+    Json(request): Json<CreateExecutionRequest>,
+) -> Result<(StatusCode, Json<ExecutionBody>), ApiError> {
+    validate_identifier(&query.project_id, "projectId")?;
+    validate_identifier(&request.request_id, "requestId")?;
+    validate_positive(run_id, "Run ID")?;
+    let Some(adapter) = state.adapter.as_ref() else {
+        return Err(ApiError::unavailable("実行先が設定されていません。").with_code("runtime_unconfigured"));
+    };
+    let source_ids = normalize_source_ids(request.source_ids)?;
+    let info = AdapterInfo {
+        name: adapter.name().to_owned(),
+        version: adapter.version().to_owned(),
+        mode: adapter.mode().to_owned(),
+    };
+    let engine_release_id = if adapter.mode() == "connected" {
+        match state.store.active_engine_release(&query.project_id).await? {
+            Some(release_id) => Some(release_id),
+            None => {
+                return Err(
+                    ApiError::unavailable("公開済みの Engine 版がありません。").with_code("runtime_unconfigured")
+                );
+            }
+        }
+    } else {
+        None
+    };
+    match state
+        .store
+        .enqueue_with_engine(
+            &query.project_id,
+            run_id,
+            &request.request_id,
+            source_ids.as_deref(),
+            &info,
+            engine_release_id,
+        )
+        .await?
+    {
+        EnqueueOutcome::Created(record) => Ok((StatusCode::ACCEPTED, Json(ExecutionBody::from(record)))),
+        EnqueueOutcome::Existing(record) => Ok((StatusCode::OK, Json(ExecutionBody::from(record)))),
+        EnqueueOutcome::Conflict => {
+            Err(ApiError::conflict("同じ requestId で異なる内容が送信されました。").with_code("request_conflict"))
+        }
+        EnqueueOutcome::Missing => Err(ApiError::not_found("Run または資料が見つかりません。")),
+        EnqueueOutcome::Active => {
+            Err(ApiError::conflict("この Run には未終端の実行があります。").with_code("execution_active"))
+        }
+    }
+}
+
+pub async fn list_executions(
+    State(state): State<AppState>,
+    Path(run_id): Path<i64>,
+    Query(query): Query<ProjectQuery>,
+) -> Result<Json<Vec<ExecutionBody>>, ApiError> {
+    validate_identifier(&query.project_id, "projectId")?;
+    validate_positive(run_id, "Run ID")?;
+    let Some(executions) = state.store.list_executions(&query.project_id, run_id).await? else {
+        return Err(ApiError::not_found("Run が見つかりません。"));
+    };
+    Ok(Json(executions.into_iter().map(ExecutionBody::from).collect()))
+}
+
+pub async fn get_execution(
+    State(state): State<AppState>,
+    Path((run_id, execution_id)): Path<(i64, i64)>,
+    Query(query): Query<ProjectQuery>,
+) -> Result<Json<ExecutionDetailBody>, ApiError> {
+    validate_identifier(&query.project_id, "projectId")?;
+    validate_positive(run_id, "Run ID")?;
+    validate_positive(execution_id, "実行 ID")?;
+    let Some((execution, findings)) = state
+        .store
+        .get_execution(&query.project_id, run_id, execution_id)
+        .await?
+    else {
+        return Err(ApiError::not_found("実行が見つかりません。"));
+    };
+    Ok(Json(ExecutionDetailBody {
+        execution: ExecutionBody::from(execution),
+        findings: findings.into_iter().map(FindingBody::from).collect(),
+    }))
+}
+
+pub async fn cancel_execution(
+    State(state): State<AppState>,
+    Path((run_id, execution_id)): Path<(i64, i64)>,
+    Query(query): Query<ProjectQuery>,
+) -> Result<(StatusCode, Json<ExecutionBody>), ApiError> {
+    validate_identifier(&query.project_id, "projectId")?;
+    validate_positive(run_id, "Run ID")?;
+    validate_positive(execution_id, "実行 ID")?;
+    match state
+        .store
+        .request_cancel(&query.project_id, run_id, execution_id)
+        .await?
+    {
+        CancelOutcome::Requested(record) => Ok((StatusCode::ACCEPTED, Json(ExecutionBody::from(record)))),
+        CancelOutcome::Cancelled(record) => Ok((StatusCode::OK, Json(ExecutionBody::from(record)))),
+        CancelOutcome::Terminal => {
+            Err(ApiError::conflict("この実行は既に終端しています。").with_code("execution_terminal"))
+        }
+        CancelOutcome::Missing => Err(ApiError::not_found("実行が見つかりません。")),
+    }
+}
+
+pub fn spawn_worker(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(error) = state.store.recover_interrupted().await {
+            eprintln!("execution recovery failure: {error}");
+        }
+        let notify = state.store.subscribe();
+        loop {
+            match state.store.claim_execution().await {
+                Ok(Some(claimed)) => run_execution(&state, claimed).await,
+                Ok(None) => {}
+                Err(error) => eprintln!("execution claim failure: {error}"),
+            }
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+            }
+        }
+    })
+}
+
+async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
+    let Some(adapter) = state.adapter.clone() else {
+        let _ = state
+            .store
+            .settle_execution(claimed.run_id, claimed.id, Some("engine_unavailable"))
+            .await;
+        return;
+    };
+    let cancellation = CancellationSignal::new();
+    let watcher = {
+        let store = state.store.clone();
+        let cancellation = cancellation.clone();
+        let execution_id = claimed.id;
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(CANCEL_POLL).await;
+                match store.execution_status(execution_id).await {
+                    Ok(Some(status)) if status != "running" => {
+                        cancellation.cancel();
+                        return;
+                    }
+                    Ok(Some(_)) => {}
+                    _ => return,
+                }
+            }
+        })
+    };
+    let input = ExecutionInput {
+        run_id: claimed.run_id,
+        execution_id: claimed.id,
+        project_id: claimed.project_id,
+        title: claimed.title,
+        objective: claimed.objective,
+        pinned_source_ids: claimed.source_ids,
+        engine: claimed.engine,
+    };
+    let progress = ProgressSink::new(state.store.clone(), &input, cancellation.clone());
+    let outcome = tokio::select! {
+        result = adapter.execute(&input, &progress, &cancellation) => result,
+        _ = cancellation.wait() => Err(ExecutionFailure::Interrupted),
+    };
+    watcher.abort();
+    match outcome {
+        Ok(output) => match state.store.finalize_execution(claimed.run_id, claimed.id, &output).await {
+            Ok(FinalizeOutcome::Saved) | Ok(FinalizeOutcome::Discarded) => {}
+            Ok(FinalizeOutcome::InvalidEvidence) | Ok(FinalizeOutcome::InvalidFinding) => {
+                let _ = state
+                    .store
+                    .settle_execution(claimed.run_id, claimed.id, Some("engine_invalid_output"))
+                    .await;
+            }
+            Err(error) => {
+                eprintln!("execution finalize failure: {error}");
+                let _ = state
+                    .store
+                    .settle_execution(claimed.run_id, claimed.id, Some("storage_failed"))
+                    .await;
+            }
+        },
+        Err(failure) => {
+            let code = match failure {
+                ExecutionFailure::Interrupted => None,
+                other => Some(other.code()),
+            };
+            let _ = state.store.settle_execution(claimed.run_id, claimed.id, code).await;
+        }
+    }
+}

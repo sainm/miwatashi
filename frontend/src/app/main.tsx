@@ -1,15 +1,20 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Activity, Bot, Box, ChevronDown, ChevronRight, ChevronsUpDown, CircleHelp, ClipboardCheck, Compass, Database, FlaskConical, Folder, Home,
+  Activity, BookOpen, Bot, Box, ChevronDown, ChevronRight, ChevronsUpDown, CircleHelp, ClipboardCheck, ClipboardList, Compass, Database, FlaskConical, Folder, Home,
   Layers3, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plug, Puzzle, ScanSearch, Settings2, Store, UserRound, X, Zap,
 } from 'lucide-react'
 import '@fontsource-variable/noto-sans-jp'
 import './style.css'
 import { Provider, go, href, useRoute, useStore } from './store'
-import { Badge, Empty, IconButton, LinkButton, Modal, PageHeader } from '../ui/components'
+import { appMode, isProductMode } from './mode'
+import { loadProductProjects, selectProductProject, useProductProjects } from './product-projects'
+import { demoScreenNotice, modeLabels } from './strings'
+import { Badge, Empty, IconButton, LinkButton, Modal, Notice, PageHeader } from '../ui/components'
 const Chat = lazy(async () => ({ default: (await import('../features/chat')).Chat }))
 import { Investigations, Investigation, Reviews } from '../features/investigation/workbench'
+import { LocalRunDetail, LocalRuns } from '../features/investigation/local-runs'
+import { LocalKnowledge } from '../features/investigation/local-knowledge'
 import { Explorer, SourceDetail } from '../features/knowledge-explorer'
 import { EngineStudio } from '../features/studio/engine'
 import { AssetList, AssetEditor } from '../features/studio/assets'
@@ -23,6 +28,9 @@ import { ApiStatus } from './api-status'
 const groups = [
   { label: 'ワークスペース', links: [
     { path: '/dashboard', label: 'ダッシュボード', icon: Home }, { path: '/chat', label: 'チャット', icon: MessageSquare }, { path: '/investigations', label: '影響調査', icon: ScanSearch }, { path: '/explore', label: 'ナレッジ探索', icon: Compass },
+  ] },
+  { label: 'ローカル', links: [
+    { path: '/local-runs', label: 'ローカル調査', icon: ClipboardList }, { path: '/local-knowledge', label: 'ローカル資料', icon: BookOpen },
   ] },
   { label: 'スタジオ', links: [
     { path: '/engines', label: 'エンジン設計', icon: Layers3 }, { path: '/skills', label: 'Skill Studio', icon: Zap }, { path: '/mcp', label: 'MCP Studio', icon: Plug }, { path: '/agents', label: 'Agent Studio', icon: Bot }, { path: '/evals', label: 'Evals', icon: FlaskConical },
@@ -38,6 +46,8 @@ function screen(path: string) {
     case 'dashboard': return <Dashboard/>
     case 'chat': return <Chat/>
     case 'investigations': return id ? <Investigation id={id}/> : <Investigations/>
+    case 'local-runs': return id ? <LocalRunDetail id={id}/> : <LocalRuns/>
+    case 'local-knowledge': return <LocalKnowledge/>
     case 'explore': return id === 'source' && mode ? <SourceDetail id={mode}/> : <Explorer/>
     case 'engines': return <EngineStudio key={id ?? 'engine'} id={id} compare={mode === 'versions'}/>
     case 'skills': return id ? <AssetEditor id={id} key={id} kind="skill"/> : <AssetList kind="skill"/>
@@ -55,9 +65,12 @@ function screen(path: string) {
 function AppShell() {
   const { path } = useRoute()
   const { project, state, selectProject, updateProject } = useStore()
+  const product = useProductProjects()
   const [collapsed, setCollapsed] = useState(false)
   const [mobile, setMobile] = useState(false)
   const [help, setHelp] = useState(false)
+  useEffect(() => { if (isProductMode) void loadProductProjects() }, [])
+  const projectOptions = isProductMode ? product.projects.map(item => ({ id: item.id, name: item.displayName })) : state.projects
   const active = routes.find(link => path === link.path || path.startsWith(link.path + '/'))
   return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'nav-open' : ''} ${state.settings.compact ? 'compact' : ''}`}>
     <a className="skip-link" href="#page-content" onClick={event => { event.preventDefault(); document.getElementById('page-content')?.focus() }}>本文へ移動</a>
@@ -71,7 +84,7 @@ function AppShell() {
         </div>)}
       </nav>
       <div className="sidebar-footer">
-        <div className="demo-info"><Activity size={16} aria-hidden/><span><b>デモ環境</b><small>ローカルデータ</small></span></div>
+        <div className="demo-info"><Activity size={16} aria-hidden/><span><b>{modeLabels[appMode].environment}</b><small>{modeLabels[appMode].source}</small></span></div>
         <button className="collapse-button" type="button" aria-label={collapsed ? 'サイドバーを展開' : 'サイドバーを折りたたむ'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? <PanelLeftOpen size={17}/> : <PanelLeftClose size={17}/>}</button>
       </div>
     </aside>
@@ -80,12 +93,15 @@ function AppShell() {
         <div className="mobile-menu"><IconButton icon={Menu} label="メニュー" onClick={() => setMobile(true)}/></div>
         <nav className="breadcrumb" aria-label="パンくず"><a href={href('/dashboard')} aria-label="ホーム"><Home size={15}/></a><ChevronRight size={13}/><span>{active?.label ?? 'ワークスペース'}</span></nav>
         <div className="top-selects">
-          <label className="header-select"><span>プロジェクト</span><div><Folder size={15} aria-hidden/><select aria-label="現在のプロジェクト" value={project.id} onChange={event => { selectProject(event.target.value); go(active?.path ?? '/chat') }}>{state.projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronsUpDown size={13} aria-hidden/></div></label>
-          <label className="header-select"><span>ナレッジ</span><div><Database size={15} aria-hidden/><select aria-label="現在のナレッジスナップショット" value={project.snapshotId} onChange={event => updateProject({ ...project, snapshotId: event.target.value })}>{project.snapshots.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select><ChevronDown size={13} aria-hidden/></div></label>
+          <label className="header-select"><span>プロジェクト</span><div><Folder size={15} aria-hidden/><select aria-label="現在のプロジェクト" value={isProductMode ? product.projectId ?? '' : project.id} onChange={event => { if (isProductMode) selectProductProject(event.target.value); else selectProject(event.target.value); go(active?.path ?? '/chat') }}>{projectOptions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronsUpDown size={13} aria-hidden/></div></label>
+          {!isProductMode && <label className="header-select"><span>ナレッジ</span><div><Database size={15} aria-hidden/><select aria-label="現在のナレッジスナップショット" value={project.snapshotId} onChange={event => updateProject({ ...project, snapshotId: event.target.value })}>{project.snapshots.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select><ChevronDown size={13} aria-hidden/></div></label>}
         </div>
-        <div className="top-actions">{import.meta.env.MODE === 'app' && <ApiStatus/>}<Badge tone="gold">デモモード</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
+        <div className="top-actions">{isProductMode && <ApiStatus/>}<Badge tone={isProductMode ? 'blue' : 'gold'}>{modeLabels[appMode].badge}</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
       </header>
-      <main className="content" id="page-content" tabIndex={-1}><Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense></main>
+      <main className="content" id="page-content" tabIndex={-1}>
+        {isProductMode && !path.startsWith('/local-') && <Notice tone="gold">{demoScreenNotice}</Notice>}
+        <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense>
+      </main>
     </div>
     {help && <Modal title="このワークスペースについて" close={() => setHelp(false)}>
       <p>サンプルデータを使って調査・探索・設計の操作を試せます。編集内容はこのブラウザーに保存されます。</p>

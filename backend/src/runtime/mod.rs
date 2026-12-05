@@ -1,0 +1,221 @@
+pub mod codex;
+pub mod fixture;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+
+use crate::runs::Store;
+
+pub const MAX_SOURCES_PER_EXECUTION: usize = 32;
+pub const MAX_FINDINGS: usize = 10;
+pub const MAX_EVIDENCE_PER_FINDING: usize = 20;
+pub const MAX_OPEN_QUESTIONS: usize = 10;
+pub const MAX_RATIONALE_CHARS: usize = 2000;
+pub const MAX_OPEN_QUESTION_CHARS: usize = 400;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Target {
+    pub kind: String,
+    pub label: String,
+    #[serde(rename = "domainId", skip_serializing_if = "Option::is_none")]
+    pub domain_id: Option<String>,
+    #[serde(rename = "processId", skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    #[serde(rename = "roleIds", skip_serializing_if = "Option::is_none")]
+    pub role_ids: Option<Vec<String>>,
+    #[serde(rename = "assetRef", skip_serializing_if = "Option::is_none")]
+    pub asset_ref: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EngineSpec {
+    pub release_id: i64,
+    pub content: serde_json::Value,
+    pub budget: serde_json::Value,
+}
+
+pub struct ExecutionInput {
+    pub run_id: i64,
+    pub execution_id: i64,
+    pub project_id: String,
+    pub title: String,
+    pub objective: String,
+    pub pinned_source_ids: Vec<i64>,
+    pub engine: Option<EngineSpec>,
+}
+
+#[derive(Clone, Copy)]
+pub struct LocalEvidenceRef {
+    pub source_id: i64,
+    pub line: i64,
+}
+
+pub struct FindingDraft {
+    pub target: Target,
+    pub impact_state: String,
+    pub rationale: String,
+    pub open_questions: Vec<String>,
+    pub evidence_refs: Vec<LocalEvidenceRef>,
+}
+
+pub struct ExecutionOutput {
+    pub result_kind: String,
+    pub findings: Vec<FindingDraft>,
+    pub evidence_refs: Vec<LocalEvidenceRef>,
+    pub examined_scopes: Vec<String>,
+    pub open_questions: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum ExecutionFailure {
+    Unavailable,
+    Timeout,
+    Interrupted,
+    InvalidOutput,
+    StorageFailed,
+}
+
+impl ExecutionFailure {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "engine_unavailable",
+            Self::Timeout => "engine_timeout",
+            Self::Interrupted => "engine_interrupted",
+            Self::InvalidOutput => "engine_invalid_output",
+            Self::StorageFailed => "storage_failed",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CancellationSignal {
+    flag: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl CancellationSignal {
+    pub fn new() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    pub async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+pub struct ProgressSink {
+    store: Store,
+    run_id: i64,
+    execution_id: i64,
+    cancellation: CancellationSignal,
+}
+
+impl ProgressSink {
+    pub fn new(store: Store, input: &ExecutionInput, cancellation: CancellationSignal) -> Self {
+        Self {
+            store,
+            run_id: input.run_id,
+            execution_id: input.execution_id,
+            cancellation,
+        }
+    }
+
+    pub async fn report(&self, stage: &str, message: &str) -> Result<(), ExecutionFailure> {
+        if self.cancellation.is_cancelled() {
+            return Err(ExecutionFailure::Interrupted);
+        }
+        let status = self
+            .store
+            .execution_status(self.execution_id)
+            .await
+            .map_err(|_| ExecutionFailure::StorageFailed)?;
+        if status.as_deref() != Some("running") {
+            return Err(ExecutionFailure::Interrupted);
+        }
+        self.store
+            .append_execution_progress(self.run_id, self.execution_id, stage, message)
+            .await
+            .map_err(|_| ExecutionFailure::StorageFailed)
+    }
+}
+
+#[derive(Clone)]
+pub enum Adapter {
+    Fixture(fixture::FixtureAdapter),
+    Failures(fixture::FailureAdapter),
+    Codex(codex::CodexAdapter),
+}
+
+impl Adapter {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Fixture(_) => "fixture",
+            Self::Failures(_) => "fixture-failures",
+            Self::Codex(_) => "codex-app-server",
+        }
+    }
+
+    pub fn version(&self) -> String {
+        match self {
+            Self::Fixture(_) | Self::Failures(_) => "1".to_owned(),
+            Self::Codex(adapter) => adapter.version().to_owned(),
+        }
+    }
+
+    pub fn mode(&self) -> &'static str {
+        match self {
+            Self::Fixture(_) | Self::Failures(_) => "fixture",
+            Self::Codex(_) => "connected",
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        input: &ExecutionInput,
+        progress: &ProgressSink,
+        cancellation: &CancellationSignal,
+    ) -> Result<ExecutionOutput, ExecutionFailure> {
+        match self {
+            Self::Fixture(adapter) => adapter.execute(input, progress, cancellation).await,
+            Self::Failures(adapter) => adapter.execute(input, progress, cancellation).await,
+            Self::Codex(adapter) => adapter.execute(input, progress, cancellation).await,
+        }
+    }
+}
+
+pub fn adapter_from_env(store: Store) -> Option<Adapter> {
+    match std::env::var("MIWATASHI_EXECUTION_ADAPTER").ok().as_deref() {
+        Some("fixture") => Some(Adapter::Fixture(fixture::FixtureAdapter::new(store))),
+        Some("fixture-failures") => {
+            let scenario = std::env::var("MIWATASHI_FIXTURE_FAILURE").unwrap_or_else(|_| "timeout".to_owned());
+            Some(Adapter::Failures(fixture::FailureAdapter::new(store, scenario)))
+        }
+        Some("codex") => Some(Adapter::Codex(codex::CodexAdapter::from_env(store))),
+        _ => None,
+    }
+}
