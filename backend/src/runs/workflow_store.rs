@@ -106,48 +106,6 @@ pub enum ReportOutcome {
     Unconfirmed,
 }
 
-pub(super) fn canonical(value: &Value) -> String {
-    let mut output = String::new();
-    write_canonical(value, &mut output);
-    output
-}
-
-fn write_canonical(value: &Value, output: &mut String) {
-    match value {
-        Value::Null => output.push_str("null"),
-        Value::Bool(true) => output.push_str("true"),
-        Value::Bool(false) => output.push_str("false"),
-        Value::Number(number) => output.push_str(&number.to_string()),
-        Value::String(text) => output.push_str(&serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())),
-        Value::Array(items) => {
-            output.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    output.push(',');
-                }
-                write_canonical(item, output);
-            }
-            output.push(']');
-        }
-        Value::Object(entries) => {
-            let mut keys: Vec<&String> = entries.keys().collect();
-            keys.sort();
-            output.push('{');
-            for (index, key) in keys.iter().enumerate() {
-                if index > 0 {
-                    output.push(',');
-                }
-                output.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_owned()));
-                output.push(':');
-                if let Some(item) = entries.get(*key) {
-                    write_canonical(item, output);
-                }
-            }
-            output.push('}');
-        }
-    }
-}
-
 impl Store {
     pub async fn member_roles(&self, project_id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
         let roles: Vec<String> = sqlx::query_scalar(

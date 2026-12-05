@@ -168,31 +168,6 @@ pub async fn list_messages(
     ))
 }
 
-pub async fn find_message(
-    pool: &PgPool,
-    project_id: &str,
-    thread_id: i64,
-    request_id: &str,
-) -> Result<Option<MessageRecord>, sqlx::Error> {
-    if !thread_exists(pool, project_id, thread_id).await? {
-        return Ok(None);
-    }
-    let Some(row) = sqlx::query(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.thread_id = $1 AND m.request_id = $2"
-    ))
-    .bind(thread_id)
-    .bind(request_id)
-    .fetch_optional(pool)
-    .await?
-    else {
-        return Ok(None);
-    };
-    let mut record = message_from_row(row);
-    let links = message_run_ids(pool, &[record.id]).await?;
-    record.run_ids = links.get(&record.id).cloned().unwrap_or_default();
-    Ok(Some(record))
-}
-
 pub async fn create_message(
     pool: &PgPool,
     project_id: &str,

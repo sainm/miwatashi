@@ -139,10 +139,23 @@ pub async fn create_execution(
     validate_identifier(&query.project_id, "projectId")?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_positive(run_id, "Run ID")?;
+    let source_ids = normalize_source_ids(request.source_ids)?;
+    // 冪等再送は実行先や Engine 版の設定より先に判定する。公開版を切り替えたあとの
+    // 同じ requestId・同じ本文の再送は、既存の実行を返す。
+    if let Some(existing) = state
+        .store
+        .find_execution_request(&query.project_id, run_id, &request.request_id)
+        .await?
+    {
+        return if existing.source_ids == source_ids {
+            Ok((StatusCode::OK, Json(ExecutionBody::from(existing.record))))
+        } else {
+            Err(ApiError::conflict("同じ requestId で異なる内容が送信されました。").with_code("request_conflict"))
+        };
+    }
     let Some(adapter) = state.adapter.as_ref() else {
         return Err(ApiError::unavailable("実行先が設定されていません。").with_code("runtime_unconfigured"));
     };
-    let source_ids = normalize_source_ids(request.source_ids)?;
     let info = AdapterInfo {
         name: adapter.name().to_owned(),
         version: adapter.version().to_owned(),
@@ -247,6 +260,10 @@ pub fn spawn_worker(state: AppState) -> tokio::task::JoinHandle<()> {
         }
         let notify = state.store.subscribe();
         loop {
+            // 停止要求だけ残して Worker が手放した実行を先に終端させる。
+            if let Err(error) = state.store.settle_orphan_cancels().await {
+                eprintln!("orphan cancel settlement failure: {error}");
+            }
             match state.store.claim_execution().await {
                 Ok(Some(claimed)) => run_execution(&state, claimed).await,
                 Ok(None) => {}
@@ -307,7 +324,11 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
     watcher.abort();
     match outcome {
         Ok(output) => match state.store.finalize_execution(claimed.run_id, claimed.id, &output).await {
-            Ok(FinalizeOutcome::Saved) | Ok(FinalizeOutcome::Discarded) => {}
+            Ok(FinalizeOutcome::Saved) => {}
+            Ok(FinalizeOutcome::Discarded) => {
+                // 停止要求と完成が競合した。結果は捨てるが、実行は終端させる。
+                let _ = state.store.settle_execution(claimed.run_id, claimed.id, None).await;
+            }
             Ok(FinalizeOutcome::InvalidEvidence) | Ok(FinalizeOutcome::InvalidFinding) => {
                 let _ = state
                     .store

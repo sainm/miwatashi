@@ -1,0 +1,200 @@
+mod error;
+mod hash;
+mod models;
+mod store;
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use serde_json::json;
+
+use crate::runs::AppState;
+use crate::support;
+use error::EvalsError;
+use models::{
+    CreateEvalCaseRequest, CreateEvalCaseVersionRequest, CreateEvalRunRequest, EvalCaseBody, EvalCaseVersionBody,
+    EvalRunBody, EvalRunDetailBody, EvalResultBody,
+};
+use store::{CaseOutcome, CaseVersionOutcome, RunOutcome};
+
+async fn authorize(state: &AppState, project_id: &str, accepted: &[&str]) -> Result<(), EvalsError> {
+    let Some(roles) = store::member_roles(state.store.pool(), support::SUBJECT_ID, project_id).await? else {
+        return Err(support::not_found("プロジェクトが見つかりません。").into());
+    };
+    if support::permitted(&roles, accepted) {
+        Ok(())
+    } else {
+        Err(EvalsError::forbidden("この操作を行う権限がありません。"))
+    }
+}
+
+async fn list_cases(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<EvalCaseBody>>, EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    authorize(&state, &project_id, &support::READ_ROLES).await?;
+    let cases = store::list_cases(state.store.pool(), &project_id).await?;
+    Ok(Json(cases.into_iter().map(EvalCaseBody::from).collect()))
+}
+
+async fn create_case(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    support::JsonBody(request): support::JsonBody<CreateEvalCaseRequest>,
+) -> Result<(StatusCode, Json<EvalCaseBody>), EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    support::validate_identifier(&request.request_id, "requestId")?;
+    support::validate_required_text(&request.key, 100, "key")?;
+    authorize(&state, &project_id, &support::AUTHOR_ROLES).await?;
+    let request_hash = support::content_hash(&json!({ "key": request.key }));
+    match store::create_case(
+        state.store.pool(),
+        support::SUBJECT_ID,
+        &project_id,
+        &request.request_id,
+        &request_hash,
+        &request.key,
+    )
+    .await?
+    {
+        CaseOutcome::Created(record) => Ok((StatusCode::CREATED, Json(EvalCaseBody::from(record)))),
+        CaseOutcome::Existing(record) => Ok((StatusCode::OK, Json(EvalCaseBody::from(record)))),
+        CaseOutcome::Conflict => Err(support::request_conflict(
+            "同じ key のケースが既に存在するか、同じ requestId で異なる内容が送信されました。",
+        )
+        .into()),
+        CaseOutcome::Missing => Err(support::not_found("プロジェクトが見つかりません。").into()),
+    }
+}
+
+async fn create_case_version(
+    State(state): State<AppState>,
+    Path((project_id, case_id)): Path<(String, String)>,
+    support::JsonBody(request): support::JsonBody<CreateEvalCaseVersionRequest>,
+) -> Result<(StatusCode, Json<EvalCaseVersionBody>), EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    support::validate_identifier(&request.request_id, "requestId")?;
+    let case_id = support::parse_id(&case_id, "caseId")?;
+    support::validate_required_text(&request.objective, 4000, "objective")?;
+    support::validate_object(&request.expected, "expected")?;
+    authorize(&state, &project_id, &support::AUTHOR_ROLES).await?;
+    let request_hash = support::content_hash(&json!({
+        "objective": request.objective,
+        "expected": request.expected,
+    }));
+    match store::create_case_version(
+        state.store.pool(),
+        support::SUBJECT_ID,
+        &project_id,
+        case_id,
+        &request.request_id,
+        &request_hash,
+        &request.objective,
+        &request.expected,
+    )
+    .await?
+    {
+        CaseVersionOutcome::Created(record) | CaseVersionOutcome::Existing(record) => {
+            Ok((StatusCode::CREATED, Json(EvalCaseVersionBody::from(record))))
+        }
+        CaseVersionOutcome::Conflict => {
+            Err(support::request_conflict("同じ requestId で異なる内容が送信されました。").into())
+        }
+        CaseVersionOutcome::Missing => Err(support::not_found("ケースが見つかりません。").into()),
+    }
+}
+
+async fn list_runs(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<EvalRunBody>>, EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    authorize(&state, &project_id, &support::READ_ROLES).await?;
+    let runs = store::list_runs(state.store.pool(), &project_id).await?;
+    Ok(Json(runs.into_iter().map(EvalRunBody::from).collect()))
+}
+
+async fn create_run(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    support::JsonBody(request): support::JsonBody<CreateEvalRunRequest>,
+) -> Result<(StatusCode, Json<EvalRunBody>), EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    support::validate_identifier(&request.request_id, "requestId")?;
+    support::validate_positive(request.baseline_release_id, "baselineReleaseId")?;
+    support::validate_positive(request.comparison_release_id, "comparisonReleaseId")?;
+    if request.baseline_release_id == request.comparison_release_id {
+        return Err(support::invalid_input("baselineReleaseId と comparisonReleaseId は異なる版を指定してください。").into());
+    }
+    support::validate_required_text(&request.runtime_profile, 100, "runtimeProfile")?;
+    for case_version_id in &request.case_version_ids {
+        support::validate_positive(*case_version_id, "caseVersionIds")?;
+    }
+    authorize(&state, &project_id, &support::AUTHOR_ROLES).await?;
+    let request_hash = support::content_hash(&json!({
+        "baselineReleaseId": request.baseline_release_id,
+        "comparisonReleaseId": request.comparison_release_id,
+        "runtimeProfile": request.runtime_profile,
+        "caseVersionIds": request.case_version_ids,
+    }));
+    match store::create_run(
+        state.store.pool(),
+        support::SUBJECT_ID,
+        &project_id,
+        &request.request_id,
+        &request_hash,
+        request.baseline_release_id,
+        request.comparison_release_id,
+        &request.runtime_profile,
+        &request.case_version_ids,
+    )
+    .await?
+    {
+        RunOutcome::Created(record) => Ok((StatusCode::ACCEPTED, Json(EvalRunBody::from(record)))),
+        RunOutcome::Existing(record) => Ok((StatusCode::OK, Json(EvalRunBody::from(record)))),
+        RunOutcome::Conflict => {
+            Err(support::request_conflict("同じ requestId で異なる内容が送信されました。").into())
+        }
+        RunOutcome::Missing => Err(support::not_found("プロジェクトが見つかりません。").into()),
+        RunOutcome::UnknownRelease => Err(support::not_found("指定された Engine 版が見つかりません。").into()),
+        RunOutcome::UnknownCaseVersion => Err(support::not_found("指定されたケース版が見つかりません。").into()),
+    }
+}
+
+async fn get_run(
+    State(state): State<AppState>,
+    Path((project_id, eval_run_id)): Path<(String, String)>,
+) -> Result<Json<EvalRunDetailBody>, EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    let eval_run_id = support::parse_id(&eval_run_id, "evalRunId")?;
+    authorize(&state, &project_id, &support::READ_ROLES).await?;
+    let Some((record, results)) = store::get_run_detail(state.store.pool(), &project_id, eval_run_id).await? else {
+        return Err(support::not_found("評価実行が見つかりません。").into());
+    };
+    Ok(Json(EvalRunDetailBody {
+        eval_run: EvalRunBody::from(record),
+        results: results.into_iter().map(EvalResultBody::from).collect(),
+    }))
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/api/projects/{projectId}/evals/cases",
+            get(list_cases).post(create_case),
+        )
+        .route(
+            "/api/projects/{projectId}/evals/cases/{caseId}/versions",
+            post(create_case_version),
+        )
+        .route(
+            "/api/projects/{projectId}/evals/runs",
+            get(list_runs).post(create_run),
+        )
+        .route("/api/projects/{projectId}/evals/runs/{evalRunId}", get(get_run))
+        .with_state(state)
+}

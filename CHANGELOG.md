@@ -1,5 +1,24 @@
 # Changelog
 
+## 未リリース
+
+### 追加
+
+- 会話 API: thread の作成・一覧、message の作成・一覧、利用者設定の取得・更新
+- ナレッジ API: 接続とスナップショットの作成・一覧、Run への外部根拠追加、申請と審査
+- Evals API: ケースと版の登録、実行の作成・一覧・詳細
+- Run 工程 API: 文脈登録、業務影響候補の作成・一覧・修訂、工程評価の記録、報告の取得
+- アーカイブと審査 API: 報告のアーカイブ作成・一覧、申請の作成、プロジェクト別の申請一覧、審査の決定
+- 共通 HTTP 補助（`backend/src/support.rs`）と API 統合テスト（`backend/src/api_tests.rs`）
+- 製品モードのエンジン設計スタジオ（`frontend/src/features/studio/engine-product.tsx`）: 下書き保存、検証、公開、有効版の切替、エンジン作成、公開版との差分を実 API に接続
+
+### 修正
+
+- 停止要求と完成が競合した実行が `cancel_requested` のまま残らないよう、破棄した結果を終端させ、Worker のポーリング冒頭で放置された停止要求を `cancelled` に確定する
+- 出典の検証を「実際にモデルへ渡した資料版と行範囲」に限定（`ExaminedScope`）。Prompt の予算で切れた行は保存しない
+- 実行作成の冪等判定を `sourceIds` のみに変更し、公開 Engine 版を切り替えた後の同一 requestId 再送で `request_conflict` を返さない
+- `docs/openapi.yaml` の未クォート `event: run.event` を修正し、README の起動前提を PostgreSQL 必須に更新
+
 ## 0.1.0 - 2026-12-05
 
 ### 追加

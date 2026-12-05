@@ -1,5 +1,5 @@
 mod error;
-mod hash;
+pub(crate) mod hash;
 mod models;
 mod store;
 mod validate;

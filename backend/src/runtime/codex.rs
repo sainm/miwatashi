@@ -7,9 +7,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use super::{
-    CancellationSignal, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft, LocalEvidenceRef,
-    ProgressSink, Target, MAX_EVIDENCE_PER_FINDING, MAX_FINDINGS, MAX_OPEN_QUESTIONS, MAX_OPEN_QUESTION_CHARS,
-    MAX_RATIONALE_CHARS,
+    CancellationSignal, ExaminedScope, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft,
+    LocalEvidenceRef, ProgressSink, Target, MAX_EVIDENCE_PER_FINDING, MAX_FINDINGS, MAX_OPEN_QUESTIONS,
+    MAX_OPEN_QUESTION_CHARS, MAX_RATIONALE_CHARS, scope_covers,
 };
 use crate::runs::{SourceText, Store};
 
@@ -70,14 +70,14 @@ impl CodexAdapter {
             .read_source_versions(&input.project_id, &input.pinned_source_ids)
             .await
             .map_err(|_| ExecutionFailure::StorageFailed)?;
-        let (prompt, scopes) = build_prompt(input, &sources);
+        let (prompt, names, scopes) = build_prompt(input, &sources);
         let schema = output_schema();
         let message = match tokio::time::timeout(self.timeout, self.run_turn(&prompt, &schema, progress)).await {
             Ok(result) => result?,
             Err(_) => return Err(ExecutionFailure::Timeout),
         };
         progress.report("verify", "出典の行を照合する").await?;
-        let output = parse_output(&message, &sources, scopes)?;
+        let output = parse_output(&message, names, scopes)?;
         progress.report("findings", "所見案を確定する").await?;
         Ok(output)
     }
@@ -329,7 +329,7 @@ fn working_directory() -> String {
     std::env::temp_dir().to_string_lossy().into_owned()
 }
 
-fn build_prompt(input: &ExecutionInput, sources: &[SourceText]) -> (String, Vec<String>) {
+fn build_prompt(input: &ExecutionInput, sources: &[SourceText]) -> (String, Vec<String>, Vec<ExaminedScope>) {
     let mut prompt = String::new();
     prompt.push_str("あなたは業務影響調査のアシスタントです。次の問いについて、与えた資料だけを根拠に調査結果を JSON で返してください。\n\n");
     prompt.push_str(&format!("件名: {}\n問い: {}\n", input.title, input.objective));
@@ -346,6 +346,7 @@ fn build_prompt(input: &ExecutionInput, sources: &[SourceText]) -> (String, Vec<
     prompt.push_str("- 資料にない内容を断定しない。\n");
     prompt.push_str("- findings の各項目には evidence を 1 件以上付ける。\n");
     prompt.push_str("- 資料が足りない場合は resultKind を source_unavailable または insufficient_evidence にする。\n");
+    let mut names = Vec::new();
     let mut scopes = Vec::new();
     let mut budget = PROMPT_SOURCE_CHARS;
     for source in sources {
@@ -353,6 +354,7 @@ fn build_prompt(input: &ExecutionInput, sources: &[SourceText]) -> (String, Vec<
             break;
         }
         let mut block = format!("\n### 資料 ID={} 名前={}\n", source.id, source.name);
+        let mut included = 0i64;
         for (index, line) in source.content.lines().enumerate() {
             if budget == 0 {
                 break;
@@ -365,11 +367,20 @@ fn build_prompt(input: &ExecutionInput, sources: &[SourceText]) -> (String, Vec<
             }
             budget -= cost;
             block.push_str(&entry);
+            included += 1;
         }
-        scopes.push(source.name.clone());
+        // 予算で切れた資料は「読ませた行」だけを引用可能にする。
+        if included == 0 {
+            continue;
+        }
+        names.push(source.name.clone());
+        scopes.push(ExaminedScope {
+            source_id: source.id,
+            lines: included,
+        });
         prompt.push_str(&block);
     }
-    (prompt, scopes)
+    (prompt, names, scopes)
 }
 
 fn output_schema() -> Value {
@@ -437,15 +448,15 @@ fn valid_questions(questions: &[String]) -> bool {
             .all(|question| !question.trim().is_empty() && question.chars().count() <= MAX_OPEN_QUESTION_CHARS)
 }
 
-fn resolve(items: &[EvidencePayload], sources: &[SourceText]) -> Result<Vec<LocalEvidenceRef>, ExecutionFailure> {
+fn resolve(items: &[EvidencePayload], scopes: &[ExaminedScope]) -> Result<Vec<LocalEvidenceRef>, ExecutionFailure> {
     let mut refs: Vec<LocalEvidenceRef> = Vec::new();
     for item in items {
-        let source = sources
-            .iter()
-            .find(|source| source.id == item.source_id)
-            .ok_or(ExecutionFailure::InvalidOutput)?;
-        let total = source.content.lines().count() as i64;
-        if item.line < 1 || item.line > total {
+        let reference = LocalEvidenceRef {
+            source_id: item.source_id,
+            line: item.line,
+        };
+        // モデルに実際に渡した資料版・行範囲だけを有効な出典として認める。
+        if !scope_covers(scopes, &reference) {
             return Err(ExecutionFailure::InvalidOutput);
         }
         if refs
@@ -454,18 +465,15 @@ fn resolve(items: &[EvidencePayload], sources: &[SourceText]) -> Result<Vec<Loca
         {
             continue;
         }
-        refs.push(LocalEvidenceRef {
-            source_id: item.source_id,
-            line: item.line,
-        });
+        refs.push(reference);
     }
     Ok(refs)
 }
 
 pub fn parse_output(
     text: &str,
-    sources: &[SourceText],
-    scopes: Vec<String>,
+    names: Vec<String>,
+    scopes: Vec<ExaminedScope>,
 ) -> Result<ExecutionOutput, ExecutionFailure> {
     let payload: Payload = serde_json::from_str(strip_fence(text)).map_err(|_| ExecutionFailure::InvalidOutput)?;
     if !RESULT_KINDS.contains(&payload.result_kind.as_str()) || !valid_questions(&payload.open_questions) {
@@ -474,7 +482,7 @@ pub fn parse_output(
     if payload.findings.len() > MAX_FINDINGS {
         return Err(ExecutionFailure::InvalidOutput);
     }
-    let mut evidence_refs = resolve(&payload.evidence, sources)?;
+    let mut evidence_refs = resolve(&payload.evidence, &scopes)?;
     let mut findings = Vec::new();
     for item in &payload.findings {
         if !TARGET_KINDS.contains(&item.target.kind.as_str())
@@ -486,7 +494,7 @@ pub fn parse_output(
         {
             return Err(ExecutionFailure::InvalidOutput);
         }
-        let refs = resolve(&item.evidence, sources)?;
+        let refs = resolve(&item.evidence, &scopes)?;
         if refs.is_empty() || refs.len() > MAX_EVIDENCE_PER_FINDING {
             return Err(ExecutionFailure::InvalidOutput);
         }
@@ -510,7 +518,8 @@ pub fn parse_output(
         result_kind: payload.result_kind,
         findings,
         evidence_refs,
-        examined_scopes: scopes,
+        examined_scopes: names,
+        evidence_scopes: scopes,
         open_questions: payload.open_questions,
     })
 }
@@ -527,7 +536,14 @@ mod tests {
         }]
     }
 
-    fn scopes() -> Vec<String> {
+    fn scopes() -> Vec<ExaminedScope> {
+        vec![ExaminedScope {
+            source_id: 7,
+            lines: 3,
+        }]
+    }
+
+    fn names() -> Vec<String> {
         vec!["受付.txt".to_owned()]
     }
 
@@ -549,18 +565,19 @@ mod tests {
 
     #[test]
     fn accepts_verified_payload() {
-        let output = parse_output(&payload(), &sources(), scopes()).expect("valid payload");
+        let output = parse_output(&payload(), names(), scopes()).expect("valid payload");
         assert_eq!(output.result_kind, "findings_proposed");
         assert_eq!(output.findings.len(), 1);
         assert_eq!(output.findings[0].evidence_refs.len(), 1);
         assert_eq!(output.evidence_refs.len(), 1);
-        assert_eq!(output.examined_scopes, scopes());
+        assert_eq!(output.examined_scopes, names());
+        assert_eq!(output.evidence_scopes, scopes());
     }
 
     #[test]
     fn strips_code_fence() {
         let text = format!("```json\n{}\n```", payload());
-        let output = parse_output(&text, &sources(), scopes()).expect("fenced payload");
+        let output = parse_output(&text, names(), scopes()).expect("fenced payload");
         assert_eq!(output.findings.len(), 1);
     }
 
@@ -568,7 +585,7 @@ mod tests {
     fn rejects_unknown_source() {
         let text = payload().replace("\"sourceId\":7", "\"sourceId\":99");
         assert!(matches!(
-            parse_output(&text, &sources(), scopes()),
+            parse_output(&text, names(), scopes()),
             Err(ExecutionFailure::InvalidOutput)
         ));
     }
@@ -577,7 +594,7 @@ mod tests {
     fn rejects_line_out_of_range() {
         let text = payload().replace("\"line\":2", "\"line\":9");
         assert!(matches!(
-            parse_output(&text, &sources(), scopes()),
+            parse_output(&text, names(), scopes()),
             Err(ExecutionFailure::InvalidOutput)
         ));
     }
@@ -598,7 +615,7 @@ mod tests {
         })
         .to_string();
         assert!(matches!(
-            parse_output(&text, &sources(), scopes()),
+            parse_output(&text, names(), scopes()),
             Err(ExecutionFailure::InvalidOutput)
         ));
     }
@@ -621,7 +638,7 @@ mod tests {
         })
         .to_string();
         assert!(matches!(
-            parse_output(&text, &sources(), scopes()),
+            parse_output(&text, names(), scopes()),
             Err(ExecutionFailure::InvalidOutput)
         ));
     }
@@ -630,7 +647,7 @@ mod tests {
     fn rejects_unknown_result_kind() {
         let text = payload().replace("findings_proposed", "impact_confirmed");
         assert!(matches!(
-            parse_output(&text, &sources(), scopes()),
+            parse_output(&text, names(), scopes()),
             Err(ExecutionFailure::InvalidOutput)
         ));
     }
@@ -650,10 +667,69 @@ mod tests {
                 budget: json!({ "maxFindings": 10 }),
             }),
         };
-        let (prompt, scopes) = build_prompt(&input, &sources());
+        let (prompt, names, built) = build_prompt(&input, &sources());
         assert!(prompt.contains("1: 受付番号の入力"));
         assert!(prompt.contains("3: 締切の記録"));
         assert!(prompt.contains("調査方針"));
-        assert_eq!(scopes, vec!["受付.txt".to_owned()]);
+        assert_eq!(names, vec!["受付.txt".to_owned()]);
+        assert_eq!(built, scopes());
+    }
+
+    #[test]
+    fn rejects_line_the_model_never_received() {
+        // 資料には 3 行あるが、Prompt には 1 行目しか渡していない。
+        let truncated = vec![ExaminedScope {
+            source_id: 7,
+            lines: 1,
+        }];
+        assert!(matches!(
+            parse_output(&payload(), names(), truncated),
+            Err(ExecutionFailure::InvalidOutput)
+        ));
+    }
+
+    #[test]
+    fn prompt_budget_limits_citable_lines() {
+        let long_line = "あ".repeat(PROMPT_LINE_CHARS);
+        let content = (0..40)
+            .map(|index| format!("{index}{long_line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sources = vec![SourceText {
+            id: 11,
+            name: "長文.txt".to_owned(),
+            content,
+        }];
+        let input = ExecutionInput {
+            run_id: 1,
+            execution_id: 2,
+            project_id: "p".to_owned(),
+            title: "件名".to_owned(),
+            objective: "問い".to_owned(),
+            pinned_source_ids: vec![11],
+            engine: None,
+        };
+        let (prompt, names, scopes) = build_prompt(&input, &sources);
+        let cited = scopes.first().expect("scope").lines;
+        assert!(cited > 0 && cited < 40, "cited {cited} lines");
+        assert_eq!(names, vec!["長文.txt".to_owned()]);
+        assert!(!prompt.contains(&format!("{}: ", cited + 1)));
+        let beyond = json!({
+            "resultKind": "findings_proposed",
+            "openQuestions": [],
+            "evidence": [{ "sourceId": 11, "line": cited + 1 }],
+            "findings": [{
+                "target": { "kind": "business_process", "label": "長文の確認" },
+                "impactState": "unknown",
+                "rationale": "Prompt に含まれない行。",
+                "openQuestions": [],
+                "evidence": [{ "sourceId": 11, "line": cited + 1 }]
+            }]
+        })
+        .to_string();
+        assert!(matches!(
+            parse_output(&beyond, names, scopes),
+            Err(ExecutionFailure::InvalidOutput)
+        ));
     }
 }

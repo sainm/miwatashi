@@ -186,7 +186,7 @@ paths:
             minimum: 0
       responses:
         '200':
-          description: text/event-stream。1 フレームは id・event: run.event・data。
+          description: 'text/event-stream。1 フレームは id・event: run.event・data。'
           content:
             text/event-stream:
               schema:

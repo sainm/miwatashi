@@ -2,21 +2,25 @@ import { z } from 'zod'
 import { apiPath, newRequestId, requestTimeoutMs } from './config'
 import { ApiClientError, httpError } from './errors'
 import {
+  engineReleaseSchema,
+  engineSchema,
+  engineValidationSchema,
   executionDetailSchema,
   executionSchema,
   findingSchema,
   healthSchema,
   localSourceSchema,
+  projectSettingsSchema,
   runEventSchema,
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, Run, RunEvent, SearchResult, Target } from './schemas'
+import type { Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, ProjectSettings, Run, RunEvent, SearchResult, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
 type SendOptions<S extends z.ZodType> = {
-  method?: 'GET' | 'POST' | 'PATCH'
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT'
   query?: Record<string, string | number>
   body?: unknown
   schema: S
@@ -199,5 +203,98 @@ export async function importLocalSource(
 
 export async function searchLocalSources(projectId: string, query: string, signal?: AbortSignal): Promise<SearchResult> {
   const { data } = await send('/api/local-sources/search', { schema: searchResultSchema, query: { projectId, q: query }, signal })
+  return data
+}
+
+export async function listEngines(projectId: string, signal?: AbortSignal): Promise<Engine[]> {
+  const { data } = await send(`/api/projects/${projectId}/engines`, { schema: z.array(engineSchema), signal })
+  return data
+}
+
+export async function getEngine(projectId: string, engineId: number, signal?: AbortSignal): Promise<Engine> {
+  const { data } = await send(`/api/projects/${projectId}/engines/${engineId}`, { schema: engineSchema, signal })
+  return data
+}
+
+export async function createEngine(
+  projectId: string,
+  input: { name: string; draft: Record<string, unknown>; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<Engine>> {
+  const { status, data } = await send(`/api/projects/${projectId}/engines`, {
+    method: 'POST',
+    schema: engineSchema,
+    body: { requestId: input.requestId ?? newRequestId(), name: input.name, draft: input.draft },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function patchEngine(
+  projectId: string,
+  engineId: number,
+  input: { revision: number; draft: Record<string, unknown> },
+  signal?: AbortSignal,
+): Promise<Engine> {
+  const { data } = await send(`/api/projects/${projectId}/engines/${engineId}`, {
+    method: 'PATCH',
+    schema: engineSchema,
+    body: { revision: input.revision, draft: input.draft },
+    signal,
+  })
+  return data
+}
+
+export async function validateEngine(
+  projectId: string,
+  engineId: number,
+  revision: number,
+  signal?: AbortSignal,
+): Promise<EngineValidation> {
+  const { data } = await send(`/api/projects/${projectId}/engines/${engineId}/validations`, {
+    method: 'POST',
+    schema: engineValidationSchema,
+    body: { revision },
+    signal,
+  })
+  return data
+}
+
+export async function listEngineReleases(projectId: string, engineId: number, signal?: AbortSignal): Promise<EngineRelease[]> {
+  const { data } = await send(`/api/projects/${projectId}/engines/${engineId}/releases`, { schema: z.array(engineReleaseSchema), signal })
+  return data
+}
+
+export async function publishEngineRelease(
+  projectId: string,
+  engineId: number,
+  input: { revision: number; assetVersionIds?: number[]; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<EngineRelease>> {
+  const { status, data } = await send(`/api/projects/${projectId}/engines/${engineId}/releases`, {
+    method: 'POST',
+    schema: engineReleaseSchema,
+    body: { requestId: input.requestId ?? newRequestId(), revision: input.revision, assetVersionIds: input.assetVersionIds ?? [] },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function getProjectSettings(projectId: string, signal?: AbortSignal): Promise<ProjectSettings> {
+  const { data } = await send(`/api/projects/${projectId}/settings`, { schema: projectSettingsSchema, signal })
+  return data
+}
+
+export async function updateProjectSettings(
+  projectId: string,
+  input: { revision: number; engineReleaseId?: number | null },
+  signal?: AbortSignal,
+): Promise<ProjectSettings> {
+  const { data } = await send(`/api/projects/${projectId}/settings`, {
+    method: 'PUT',
+    schema: projectSettingsSchema,
+    body: { revision: input.revision, engineReleaseId: input.engineReleaseId ?? null },
+    signal,
+  })
   return data
 }

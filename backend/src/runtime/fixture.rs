@@ -1,6 +1,6 @@
 use super::{
-    CancellationSignal, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft, LocalEvidenceRef,
-    MAX_EVIDENCE_PER_FINDING, MAX_RATIONALE_CHARS, ProgressSink, Target,
+    CancellationSignal, ExaminedScope, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft,
+    LocalEvidenceRef, MAX_EVIDENCE_PER_FINDING, MAX_RATIONALE_CHARS, ProgressSink, Target,
 };
 use crate::runs::{SourceText, Store};
 
@@ -39,10 +39,16 @@ impl FixtureAdapter {
             .await
             .map_err(|_| ExecutionFailure::StorageFailed)?;
         let scopes = sources.iter().map(|source| source.name.clone()).collect::<Vec<_>>();
+        // fixture は全行を読むので、引用できる範囲は資料版そのまま。
+        let evidence_scopes = sources
+            .iter()
+            .map(|source| ExaminedScope::full(source.id, &source.content))
+            .collect::<Vec<_>>();
         if sources.is_empty() {
             return Ok(plain(
                 "source_unavailable",
                 scopes,
+                evidence_scopes,
                 vec!["利用できる資料版がありません。資料を取り込むか、実行対象を選択してください。".to_owned()],
             ));
         }
@@ -52,6 +58,7 @@ impl FixtureAdapter {
             return Ok(plain(
                 "no_match",
                 scopes,
+                evidence_scopes,
                 vec!["指定した範囲に目的の記述が見つかりませんでした。".to_owned()],
             ));
         }
@@ -69,6 +76,7 @@ impl FixtureAdapter {
                 findings: Vec::new(),
                 evidence_refs: refs,
                 examined_scopes: scopes,
+                evidence_scopes,
                 open_questions: vec![
                     "入力条件の根拠は取得できたが、対象工程との関係を確認できない。".to_owned(),
                 ],
@@ -114,6 +122,7 @@ impl FixtureAdapter {
             }],
             evidence_refs: refs,
             examined_scopes: scopes,
+            evidence_scopes,
             open_questions: Vec::new(),
         })
     }
@@ -177,6 +186,7 @@ impl FailureAdapter {
                     findings,
                     evidence_refs: Vec::new(),
                     examined_scopes: Vec::new(),
+                    evidence_scopes: Vec::new(),
                     open_questions: Vec::new(),
                 })
             }
@@ -204,16 +214,23 @@ fn draft_output(input: &ExecutionInput, source_id: i64, line: i64) -> ExecutionO
         }],
         evidence_refs: Vec::new(),
         examined_scopes: Vec::new(),
+        evidence_scopes: Vec::new(),
         open_questions: Vec::new(),
     }
 }
 
-fn plain(result_kind: &str, scopes: Vec<String>, questions: Vec<String>) -> ExecutionOutput {
+fn plain(
+    result_kind: &str,
+    scopes: Vec<String>,
+    evidence_scopes: Vec<ExaminedScope>,
+    questions: Vec<String>,
+) -> ExecutionOutput {
     ExecutionOutput {
         result_kind: result_kind.to_owned(),
         findings: Vec::new(),
         evidence_refs: Vec::new(),
         examined_scopes: scopes,
+        evidence_scopes,
         open_questions: questions,
     }
 }

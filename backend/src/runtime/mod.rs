@@ -55,6 +55,30 @@ pub struct LocalEvidenceRef {
     pub line: i64,
 }
 
+/// 実際にモデルへ渡した資料版と行範囲。1 始まりで 1..=lines 行を提示した。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExaminedScope {
+    pub source_id: i64,
+    pub lines: i64,
+}
+
+impl ExaminedScope {
+    pub fn full(source_id: i64, content: &str) -> Self {
+        Self {
+            source_id,
+            lines: content.lines().count() as i64,
+        }
+    }
+
+    pub fn covers(&self, reference: &LocalEvidenceRef) -> bool {
+        reference.source_id == self.source_id && reference.line >= 1 && reference.line <= self.lines
+    }
+}
+
+pub fn scope_covers(scopes: &[ExaminedScope], reference: &LocalEvidenceRef) -> bool {
+    scopes.iter().any(|scope| scope.covers(reference))
+}
+
 pub struct FindingDraft {
     pub target: Target,
     pub impact_state: String,
@@ -68,6 +92,8 @@ pub struct ExecutionOutput {
     pub findings: Vec<FindingDraft>,
     pub evidence_refs: Vec<LocalEvidenceRef>,
     pub examined_scopes: Vec<String>,
+    /// 出典として引用してよい範囲。保存時の再検証に使う。
+    pub evidence_scopes: Vec<ExaminedScope>,
     pub open_questions: Vec<String>,
 }
 

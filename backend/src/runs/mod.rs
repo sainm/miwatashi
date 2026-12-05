@@ -2,9 +2,13 @@ mod error;
 mod execution;
 mod execution_store;
 mod findings;
+mod review;
+mod review_store;
 mod sources;
 mod sse;
 mod store;
+mod workflow;
+pub mod workflow_store;
 
 pub use error::ApiError;
 pub use execution::spawn_worker;
@@ -60,7 +64,7 @@ impl From<RunRecord> for RunBody {
 }
 
 #[derive(Serialize)]
-struct SourceBody {
+pub struct SourceBody {
     id: i64,
     name: String,
     #[serde(rename = "importedAt")]
@@ -149,7 +153,7 @@ impl From<SearchHit> for SearchHitBody {
 #[derive(Deserialize)]
 pub(super) struct ProjectQuery {
     #[serde(rename = "projectId")]
-    project_id: String,
+    pub project_id: String,
 }
 
 #[derive(Deserialize)]
@@ -382,5 +386,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/local-sources", get(list_sources).post(import_source))
         .route("/api/local-sources/search", get(search_sources))
+        .merge(workflow::routes())
+        .merge(review::routes())
         .with_state(state)
 }

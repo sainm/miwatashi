@@ -133,6 +133,51 @@ export const findingSchema = z.object({
 
 export const executionDetailSchema = z.object({ execution: executionSchema, findings: z.array(findingSchema) })
 
+const jsonObject = z.record(z.string(), z.unknown())
+
+export const engineValidationSchema = z.object({
+  id: positiveInteger,
+  engineId: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  result: z.enum(['passed', 'failed']),
+  detail: jsonObject,
+  createdAt: timestamp,
+})
+
+export const engineSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  name: z.string(),
+  draft: jsonObject,
+  revision: positiveInteger,
+  latestValidation: engineValidationSchema.optional(),
+  latestReleaseId: positiveInteger.nullable().optional(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+})
+
+export const engineReleaseSchema = z.object({
+  id: positiveInteger,
+  engineId: positiveInteger,
+  releaseNo: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  content: jsonObject,
+  budget: jsonObject,
+  assetVersionIds: z.array(positiveInteger),
+  publishedAt: timestamp,
+})
+
+export const projectSettingsSchema = z.object({
+  projectId: identifier,
+  engineReleaseId: positiveInteger.nullable().optional(),
+  profileVersionId: positiveInteger.nullable().optional(),
+  knowledgeConnectionId: positiveInteger.nullable().optional(),
+  revision: positiveInteger,
+  updatedAt: timestamp,
+})
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -166,5 +211,9 @@ export type Finding = z.infer<typeof findingSchema>
 export type ImpactState = z.infer<typeof impactStateSchema>
 export type ReviewState = z.infer<typeof reviewStateSchema>
 export type ExecutionDetail = z.infer<typeof executionDetailSchema>
+export type EngineValidation = z.infer<typeof engineValidationSchema>
+export type Engine = z.infer<typeof engineSchema>
+export type EngineRelease = z.infer<typeof engineReleaseSchema>
+export type ProjectSettings = z.infer<typeof projectSettingsSchema>
 export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
 export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>

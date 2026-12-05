@@ -1,6 +1,13 @@
+mod conversations;
+mod evals;
+mod knowledge;
 mod registry;
 mod runs;
 mod runtime;
+mod support;
+
+#[cfg(test)]
+mod api_tests;
 
 use std::{env, io};
 
@@ -35,7 +42,10 @@ async fn main() -> io::Result<()> {
     let api = Router::new()
         .route("/api/health", get(health))
         .merge(runs::router(state.clone()))
-        .merge(registry::router(state));
+        .merge(registry::router(state.clone()))
+        .merge(conversations::router(state.clone()))
+        .merge(knowledge::router(state.clone()))
+        .merge(evals::router(state));
 
     println!("Investigation API: http://{}", listener.local_addr()?);
     axum::serve(listener, api)

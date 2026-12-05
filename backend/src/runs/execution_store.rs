@@ -7,8 +7,9 @@ use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use super::store::append_event;
 use super::{Store, sources};
 use crate::runtime::{
-    EngineSpec, ExecutionOutput, FindingDraft, LocalEvidenceRef, Target, MAX_EVIDENCE_PER_FINDING, MAX_FINDINGS,
-    MAX_OPEN_QUESTIONS, MAX_OPEN_QUESTION_CHARS, MAX_RATIONALE_CHARS, MAX_SOURCES_PER_EXECUTION,
+    EngineSpec, ExaminedScope, ExecutionOutput, FindingDraft, LocalEvidenceRef, Target, MAX_EVIDENCE_PER_FINDING,
+    MAX_FINDINGS, MAX_OPEN_QUESTIONS, MAX_OPEN_QUESTION_CHARS, MAX_RATIONALE_CHARS, MAX_SOURCES_PER_EXECUTION,
+    scope_covers,
 };
 
 pub struct ExecutionRecord {
@@ -62,6 +63,12 @@ pub struct AdapterInfo {
     pub mode: String,
 }
 
+/// 既存の実行と、その実行が要求されたときの資料指定。
+pub struct ExecutionRequest {
+    pub record: ExecutionRecord,
+    pub source_ids: Option<Vec<i64>>,
+}
+
 pub struct FindingPatch {
     pub revision: i32,
     pub rationale: String,
@@ -105,8 +112,8 @@ pub enum FindingOutcome {
 const EXECUTION_COLUMNS: &str = "e.id, e.run_id, e.status, e.mode, e.adapter, e.adapter_version, e.result_kind, e.failure_code, e.queued_at, e.started_at, e.finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = e.id), ARRAY[]::bigint[]) AS source_ids";
 const EXECUTION_FROM: &str = "FROM run_executions e";
 const EXECUTION_RETURN: &str = "id, run_id, status, mode, adapter, adapter_version, result_kind, failure_code, queued_at, started_at, finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = run_executions.id), ARRAY[]::bigint[]) AS source_ids";
-const FINDING_COLUMNS: &str = "f.id, f.run_id, f.execution_id, f.target_json, f.impact_state, f.rationale, f.open_questions_json, f.review_state, f.revision, f.confirmed_at, COALESCE((SELECT array_agg(fe.evidence_sequence ORDER BY fe.evidence_sequence) FROM finding_evidence fe WHERE fe.run_id = f.run_id AND fe.finding_id = f.id), ARRAY[]::integer[]) AS evidence_sequences";
-const FINDING_FROM: &str = "FROM run_findings f";
+pub(crate) const FINDING_COLUMNS: &str = "f.id, f.run_id, f.execution_id, f.target_json, f.impact_state, f.rationale, f.open_questions_json, f.review_state, f.revision, f.confirmed_at, COALESCE((SELECT array_agg(fe.evidence_sequence ORDER BY fe.evidence_sequence) FROM finding_evidence fe WHERE fe.run_id = f.run_id AND fe.finding_id = f.id), ARRAY[]::integer[]) AS evidence_sequences";
+pub(crate) const FINDING_FROM: &str = "FROM run_findings f";
 
 fn execution_from_row(row: PgRow) -> ExecutionRecord {
     ExecutionRecord {
@@ -125,7 +132,7 @@ fn execution_from_row(row: PgRow) -> ExecutionRecord {
     }
 }
 
-fn finding_from_row(row: PgRow) -> FindingRecord {
+pub(crate) fn finding_from_row(row: PgRow) -> FindingRecord {
     let questions: Value = row.get("open_questions_json");
     FindingRecord {
         id: row.get("id"),
@@ -185,6 +192,35 @@ impl Store {
             .await
     }
 
+    /// requestId から既存の実行を引く。Engine 設定を解決する前に呼び出す。
+    pub async fn find_execution_request(
+        &self,
+        project_id: &str,
+        run_id: i64,
+        request_id: &str,
+    ) -> Result<Option<ExecutionRequest>, sqlx::Error> {
+        let row = sqlx::query(&format!(
+            "SELECT {EXECUTION_COLUMNS}, e.request_spec_json {EXECUTION_FROM} JOIN runs r ON r.id = e.run_id WHERE e.run_id = $1 AND e.request_id = $2 AND r.project_id = $3"
+        ))
+        .bind(run_id)
+        .bind(request_id)
+        .bind(project_id)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let stored: Value = row.get("request_spec_json");
+        let source_ids = match stored.get("sourceIds") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(serde_json::from_value::<Vec<i64>>(value.clone()).unwrap_or_default()),
+        };
+        Ok(Some(ExecutionRequest {
+            record: execution_from_row(row),
+            source_ids,
+        }))
+    }
+
     pub async fn enqueue_with_engine(
         &self,
         project_id: &str,
@@ -216,7 +252,9 @@ impl Store {
             let stored: Value = row.get("request_spec_json");
             let record = execution_from_row(row);
             transaction.rollback().await?;
-            return Ok(if stored == spec {
+            // 冪等判定は依頼内容（資料指定）だけで行う。Engine 版は実行時に解決する設定なので、
+            // 公開版を切り替えたあとの再送を衝突扱いにしない。
+            return Ok(if stored.get("sourceIds") == spec.get("sourceIds") {
                 EnqueueOutcome::Existing(record)
             } else {
                 EnqueueOutcome::Conflict
@@ -593,7 +631,9 @@ impl Store {
         references.dedup_by_key(|reference| (reference.source_id, reference.line));
         let mut sequences = HashMap::new();
         for reference in &references {
-            let Some(sequence) = save_evidence(&mut transaction, run_id, execution_id, reference).await? else {
+            let Some(sequence) =
+                save_evidence(&mut transaction, run_id, execution_id, reference, &output.evidence_scopes).await?
+            else {
                 transaction.rollback().await?;
                 return Ok(FinalizeOutcome::InvalidEvidence);
             };
@@ -715,6 +755,44 @@ impl Store {
         transaction.commit().await?;
         self.signal();
         Ok(())
+    }
+
+    /// 停止要求を受けたまま Worker に見捨てられた実行を終端させる。
+    /// 単一 Worker 前提なので、Worker が次の実行を取りに行く前に呼ぶ。
+    pub async fn settle_orphan_cancels(&self) -> Result<u64, sqlx::Error> {
+        let mut transaction = self.pool().begin().await?;
+        let rows = sqlx::query(
+            "SELECT id, run_id FROM run_executions WHERE status = 'cancel_requested' ORDER BY id FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        let mut settled = 0u64;
+        for row in rows {
+            let execution_id: i64 = row.get("id");
+            let run_id: i64 = row.get("run_id");
+            sqlx::query(
+                "UPDATE run_executions SET status = 'cancelled', failure_code = NULL, finished_at = now() WHERE id = $1 AND status = 'cancel_requested'",
+            )
+            .bind(execution_id)
+            .execute(&mut *transaction)
+            .await?;
+            append_event(
+                &mut transaction,
+                run_id,
+                "execution.finished",
+                None,
+                None,
+                None,
+                Some(&json!({ "executionId": execution_id, "status": "cancelled" })),
+            )
+            .await?;
+            settled += 1;
+        }
+        transaction.commit().await?;
+        if settled > 0 {
+            self.signal();
+        }
+        Ok(settled)
     }
 
     pub async fn recover_interrupted(&self) -> Result<u64, sqlx::Error> {
@@ -948,7 +1026,12 @@ async fn save_evidence(
     run_id: i64,
     execution_id: i64,
     reference: &LocalEvidenceRef,
+    scopes: &[ExaminedScope],
 ) -> Result<Option<i32>, sqlx::Error> {
+    // モデルへ実際に渡した資料版・行範囲だけを出典として保存する。
+    if !scope_covers(scopes, reference) {
+        return Ok(None);
+    }
     let pinned: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM execution_sources WHERE execution_id = $1 AND source_id = $2)",
     )
@@ -1247,6 +1330,10 @@ mod tests {
             }],
             evidence_refs: Vec::new(),
             examined_scopes: Vec::new(),
+            evidence_scopes: vec![ExaminedScope {
+                source_id: other_source.id,
+                lines: 1,
+            }],
             open_questions: Vec::new(),
         };
         assert!(matches!(
@@ -1270,11 +1357,37 @@ mod tests {
             }],
             evidence_refs: Vec::new(),
             examined_scopes: Vec::new(),
+            evidence_scopes: vec![ExaminedScope {
+                source_id,
+                lines: 999_999,
+            }],
             open_questions: Vec::new(),
         };
         assert!(matches!(
             store
                 .finalize_execution(run_id, claimed.id, &out_of_range)
+                .await
+                .expect("finalize"),
+            FinalizeOutcome::InvalidEvidence
+        ));
+        // 資料には存在するが、モデルへ渡していない行は出典にできない。
+        let unread = ExecutionOutput {
+            result_kind: "findings_proposed".to_owned(),
+            findings: vec![FindingDraft {
+                target: target("受付内容の入力"),
+                impact_state: "impact".to_owned(),
+                rationale: "Prompt に含めていない行".to_owned(),
+                open_questions: Vec::new(),
+                evidence_refs: vec![LocalEvidenceRef { source_id, line: 3 }],
+            }],
+            evidence_refs: Vec::new(),
+            examined_scopes: Vec::new(),
+            evidence_scopes: vec![ExaminedScope { source_id, lines: 2 }],
+            open_questions: Vec::new(),
+        };
+        assert!(matches!(
+            store
+                .finalize_execution(run_id, claimed.id, &unread)
                 .await
                 .expect("finalize"),
             FinalizeOutcome::InvalidEvidence
@@ -1522,6 +1635,149 @@ mod tests {
         );
         assert_eq!(
             events.iter().filter(|event| event.kind == "finding.confirmed").count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn engine_switch_keeps_idempotent_retry() {
+        let (store, _guard) = store().await;
+        let (run_id, source_id) = prepare(&store, "cis", "req-1").await;
+        let EnqueueOutcome::Created(first) = store
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None)
+            .await
+            .expect("enqueue")
+        else {
+            panic!("expected created");
+        };
+        // 公開 Engine 版を切り替えたあとの再送。本文は同じなので既存の実行を返す。
+        let resend = store
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999))
+            .await
+            .expect("resend");
+        assert!(matches!(resend, EnqueueOutcome::Existing(record) if record.id == first.id));
+        let found = store
+            .find_execution_request("cis", run_id, "exec-1")
+            .await
+            .expect("find")
+            .expect("request");
+        assert_eq!(found.record.id, first.id);
+        assert_eq!(found.source_ids, None);
+        let changed = store
+            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None)
+            .await
+            .expect("conflict");
+        assert!(matches!(changed, EnqueueOutcome::Conflict));
+        assert!(
+            store
+                .find_execution_request("other", run_id, "exec-1")
+                .await
+                .expect("find")
+                .is_none()
+        );
+        assert!(
+            store
+                .find_execution_request("cis", run_id, "exec-9")
+                .await
+                .expect("find")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn discarded_result_still_terminates_cancelled_execution() {
+        let (store, _guard) = store().await;
+        let (run_id, _) = prepare(&store, "cis", "req-1").await;
+        let EnqueueOutcome::Created(_) = store
+            .enqueue_execution("cis", run_id, "exec-1", None, &adapter())
+            .await
+            .expect("enqueue")
+        else {
+            panic!("expected created");
+        };
+        let claimed = store.claim_execution().await.expect("claim").expect("claimed");
+        let requested = store
+            .request_cancel("cis", run_id, claimed.id)
+            .await
+            .expect("cancel");
+        assert!(matches!(requested, CancelOutcome::Requested(_)));
+        // 停止要求と完成が競合し、Worker が遅れて届いた結果を捨てる。
+        let output = ExecutionOutput {
+            result_kind: "no_match".to_owned(),
+            findings: Vec::new(),
+            evidence_refs: Vec::new(),
+            examined_scopes: Vec::new(),
+            evidence_scopes: Vec::new(),
+            open_questions: Vec::new(),
+        };
+        assert!(matches!(
+            store
+                .finalize_execution(run_id, claimed.id, &output)
+                .await
+                .expect("finalize"),
+            FinalizeOutcome::Discarded
+        ));
+        store
+            .settle_execution(run_id, claimed.id, None)
+            .await
+            .expect("settle");
+        let (record, findings) = store
+            .get_execution("cis", run_id, claimed.id)
+            .await
+            .expect("detail")
+            .expect("execution");
+        assert_eq!(record.status, "cancelled");
+        assert_eq!(record.failure_code, None);
+        assert!(record.finished_at.is_some());
+        assert!(findings.is_empty());
+        assert!(matches!(
+            store
+                .enqueue_execution("cis", run_id, "exec-2", None, &adapter())
+                .await
+                .expect("enqueue"),
+            EnqueueOutcome::Created(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn worker_safety_net_settles_abandoned_cancels() {
+        let (store, _guard) = store().await;
+        let (run_id, _) = prepare(&store, "cis", "req-1").await;
+        let EnqueueOutcome::Created(_) = store
+            .enqueue_execution("cis", run_id, "exec-1", None, &adapter())
+            .await
+            .expect("enqueue")
+        else {
+            panic!("expected created");
+        };
+        let claimed = store.claim_execution().await.expect("claim").expect("claimed");
+        let requested = store
+            .request_cancel("cis", run_id, claimed.id)
+            .await
+            .expect("cancel");
+        assert!(matches!(requested, CancelOutcome::Requested(_)));
+        assert_eq!(store.settle_orphan_cancels().await.expect("settle"), 1);
+        let (record, _) = store
+            .get_execution("cis", run_id, claimed.id)
+            .await
+            .expect("detail")
+            .expect("execution");
+        assert_eq!(record.status, "cancelled");
+        assert!(record.finished_at.is_some());
+        assert_eq!(store.settle_orphan_cancels().await.expect("again"), 0);
+        // 停止要求の重複は終端を返すだけ。
+        let resend = store
+            .request_cancel("cis", run_id, claimed.id)
+            .await
+            .expect("resend");
+        assert!(matches!(resend, CancelOutcome::Cancelled(_)));
+        let events = store
+            .events_after("cis", run_id, 0, 128)
+            .await
+            .expect("events")
+            .expect("run");
+        assert_eq!(
+            events.iter().filter(|event| event.kind == "execution.finished").count(),
             1
         );
     }

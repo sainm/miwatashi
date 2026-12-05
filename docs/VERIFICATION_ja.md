@@ -122,6 +122,55 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 実行中の停止 | 合格。202 `cancel_requested` から `cancelled` になり、所見 0 件、子の app-server なし |
 | 再起動復元 | 合格。実行中と待ち行列の 2 件を同時に持ち、サーバーを SIGKILL して再起動すると、実行中は `failed`／`engine_interrupted` に確定し、待ち行列は再開して `execution.started` まで進んだ。子の app-server は残らない |
 | 二画面同期 | 合格。SSE で実行・所見イベントを配信し、保存済みの `run_events` と一致 |
-| 画面 | 合格。`npm run typecheck`、`npm run build`、Playwright 11 件が緑。製品モードは local-runs と local-knowledge を実 API に接続し、503 `runtime_unconfigured` などのサーバー文言をそのまま表示 |
+| 画面 | 合格。`npm run typecheck`、`npm run build`、Playwright 11 件が緑。製品モードは local-runs・local-knowledge・エンジン設計を実 API に接続し、503 `runtime_unconfigured` などのサーバー文言をそのまま表示 |
 
+
+
+## 会話・ナレッジ・評価・Run 工程 API（2026-12-05）
+
+`backend/src/conversations`、`backend/src/knowledge`、`backend/src/evals`、`backend/src/runs/workflow_store` を `main.rs` と `runs/mod.rs` に接続し、HTTP 層を実装した。実 API は 54 操作（契約 84 操作）。`cargo check --all-targets` は警告 0、`cargo test` は 47 件合格（既存 33 件＋新規 14 件）。`MIWATASHI_TEST_DATABASE_URL` 未指定では全件失敗し、暗黙にスキップしない。
+
+| 検証項目 | 結果 |
+|---|---|
+| 会話 | 合格。thread 作成 201／同一内容再送 200／内容差分 409 `request_conflict`、一覧 1 件。message 作成 201／再送 200／内容差分 409、mode 不正 400 `invalid_input`、他 project の thread 404 |
+| 利用者設定 | 合格。GET は既定値、PUT 200 で revision 増加、古い revision 409 `revision_conflict`、language 不正 400、`displayName: null` で解除 |
+| ナレッジ接続とスナップショット | 合格。接続 201／同一 refKey 409、スナップショット 201／再送 200／内容差分 409。外部サービスには接続せず `state=unverified` のまま |
+| 外部根拠 | 合格。201／同一位置・同一抜粋 200／同一位置で異なる抜粋 409、他 project のスナップショット 404、`contentHash` は 64 桁 |
+| ナレッジ申請と審査 | 合格。申請 201、`state` フィルタ、不正な `state` 400、承認 200／同一 requestId 再送 200／別 requestId 422 `invalid_transition` |
+| Evals | 合格。ケース 201／同一 key 409、版 201 で versionNo 1→2、`latestVersionId` が最新版、`expected` が配列は 400、実行 202 `queued`／再送 200／内容差分 409、同一版指定 400、未知の版 404、詳細 200 で results 空 |
+| Run 文脈 | 合格。201／再送 200／別 requestId 409、他 project の Engine 版 404 |
+| 業務影響候補 | 合格。作成 201／再送 200／内容差分 409、不正な impactState 400、修訂 200 で revision 2、古い revision 409 `revision_conflict` |
+| 工程評価 | 合格。初回 200 で revision 1、revision 指定で更新 200、古い revision 409 `revision_conflict` |
+| 報告 | 合格。確認済み所見なしは 422 `invalid_transition`、確認済み所見と候補・評価を含む報告 200、他 project 404。200 の実測は確認済み所見を SQL で直接投入した条件（実行 API は adapter 未設定のため） |
+| イベント | 合格。`run.context_registered`／`run.candidate_updated`／`run.assessment_updated` を計 5 件保存 |
+| 画面 | 未接続。会話・ナレッジ・Evals・工程評価の UI は次段階 |
+| 未実装 | 会話のアシスタント応答と Run 連携（実ランタイム呼出なし）、ナレッジの外部読取りとスナップショット取得、Evals 実行ワーカー（`queued` のまま）、報告の Markdown 出力とアーカイブ・申請 |
+
+## アーカイブ・申請・審査（2026-12-05）
+
+`backend/src/runs/review_store.rs` と `backend/src/runs/review.rs` を追加し、報告のアーカイブ、申請、審査の HTTP 層を実装した。実 API は 59 操作（契約 84 操作）。`cargo check --all-targets` は警告 0、`cargo test` は 48 件合格。
+
+| 検証項目 | 結果 |
+|---|---|
+| アーカイブ | 合格。確認済み所見なしは 422 `invalid_transition`。201 で revision 1、`contentHash` は 64 桁、報告に所見を含む。同一 requestId 再送は同一 ID。古い revision 指定は 409 `revision_conflict`、revision 省略は次の連番 |
+| アーカイブと申請の分離 | 合格。アーカイブ直後の申請一覧は 0 件。申請は別操作で作成 |
+| 申請 | 合格。201 `submitted`／同一内容再送 200／内容差分 409 `request_conflict`、同一アーカイブの二重申請 409、存在しないアーカイブ 404 |
+| 申請一覧 | 合格。`state=submitted` で 1 件、不正な `state` は 400、他 project は 0 件 |
+| 審査 | 合格。承認 200 で `reviewerId` と `decidedAt` を保存、同一 requestId 再送 200、別 requestId は 422 `invalid_transition`、承認後の同一アーカイブ再申請は 409 |
+| イベント | 合格。`run.archived` 2 件、`run.review_submitted` 1 件、`run.review_decided` 1 件 |
+| 既存 KB への反映 | 未実装。承認は Miwatashi 内の承認状態を表すのみで、外部への正式反映は行わない |
+| 画面 | 未接続。アーカイブ・申請・審査の UI と報告の Markdown 出力は次段階 |
+
+## コードレビュー指摘の修正（2026-12-05）
+
+レビューで指摘された P1 4 件と P2 2 件を修正した。`cargo check --all-targets` は警告 0、`cargo test` は 53 件合格（48 件＋新規 5 件）。フロントエンドは `npm run typecheck` と `npm run build` が緑。
+
+| 指摘 | 対応 | 検証 |
+|---|---|---|
+| P1 停止と完成の競合で Run が止まる | `run_execution` が `FinalizeOutcome::Discarded` を受けた場合に `settle_execution(..., None)` で終端させる。Worker のポーリング冒頭に `settle_orphan_cancels()` を追加し、停止要求だけ残して Worker が手放した実行を `cancelled` に確定する | 合格。`discarded_result_still_terminates_cancelled_execution`（破棄後も `cancelled`、次の実行を受付）、`worker_safety_net_settles_abandoned_cancels`（安全網で 1 件確定、再実行は 0 件、重複停止は `cancelled` を返す） |
+| P1 モデルが受け取っていない行が検証済み根拠になる | `runtime::ExaminedScope { source_id, lines }` と `scope_covers()` を追加。`ExecutionOutput.evidence_scopes` に「実際に Prompt へ渡した資料版と行範囲」を持たせ、Codex の `resolve` と `save_evidence` の両方で範囲外を `engine_invalid_output`／`InvalidEvidence` にする。`build_prompt` は予算で切れた資料の読ませた行数だけを範囲に記録 | 合格。`rejects_line_the_model_never_received`、`prompt_budget_limits_citable_lines`（40 行の資料で引用可能行が予算内に収まる）、`finalize_rejects_unpinned_and_out_of_range_evidence` に「資料にあるが Prompt に含めていない行」のケースを追加 |
+| P1 Engine 切替後に同一リクエストを冪等再送できない | `Store::find_execution_request` を追加し、handler は adapter／公開 Engine 版の解決より先に既存実行を引く。冪等判定は `sourceIds` のみで行い、`enqueue_with_engine` の比較も `engineReleaseId` を除外 | 合格。`engine_switch_keeps_idempotent_retry`（Engine 版を変えても 200 相当の `Existing`、資料指定を変えると `Conflict`、他 project・未登録 requestId は `None`） |
+| P1 エンジン設計スタジオが実 API に未接続 | `frontend/src/features/studio/engine-product.tsx` を追加し、製品モードの `#/engines` を実 API に接続。下書き保存（PATCH）、検証（POST validations）、公開（POST releases）、有効版の切替（PUT settings）、エンジン作成、公開版との差分表示を実装。`api/client.ts` に registry 操作 9 種、`api/schemas.ts` に Engine／Validation／Release／Settings のスキーマを追加 | 合格。`npm run typecheck` と `npm run build` が緑。画面の実機確認は未実施（Playwright の Chromium 未インストール） |
+| P2 `docs/openapi.yaml` が YAML として解析できない | 189 行目の `description` の `event: run.event` をクォート | 合格。YAML パーサーで読み込み可能 |
+| P2 README の起動前提が古い | PostgreSQL 18、`MIWATASHI_DATABASE_URL`、起動時マイグレーション、`MIWATASHI_TEST_DATABASE_URL` を明記。「UI 原型だけを起動」は PostgreSQL 不要と明記 | 合格 |
 
