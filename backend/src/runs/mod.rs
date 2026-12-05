@@ -5,6 +5,7 @@ mod execution;
 mod execution_store;
 mod findings;
 pub(crate) mod plan;
+pub(crate) mod readonly_mcp;
 mod review;
 mod review_store;
 mod sources;

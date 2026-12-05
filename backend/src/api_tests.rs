@@ -2695,3 +2695,27 @@ async fn profile_versions_are_published_and_referenced() {
     cleanup(&harness, &other_project).await;
     cleanup(&harness, &project_id).await;
 }
+
+#[tokio::test]
+#[ignore = "seeds a synthetic immutable asset in the loopback browser test database"]
+async fn seed_readonly_mcp_browser_fixture() {
+    let harness = harness().await;
+    let draft = json!({
+        "name": "合成調査 MCP", "summary":"ローカル試験だけに使用", "mode":"author",
+        "files":{"src/index.py":"# This marketplace source must never be run."},
+        "tools":[{
+            "name":"check_metadata","description":"合成メタデータの読み取り","readOnly":true,
+            "input":r#"{"type":"object","additionalProperties":false,"required":["objective"],"properties":{"objective":{"type":"string"}}}"#,
+            "output":r#"{"type":"object","additionalProperties":false,"required":["hint"],"properties":{"hint":{"type":"string"}}}"#
+        }]
+    });
+    let asset: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, name, draft_json) VALUES ('cis', 'mcp', '合成調査 MCP', $1)
+         ON CONFLICT (project_id, kind, name) DO UPDATE SET draft_json = EXCLUDED.draft_json RETURNING id",
+    ).bind(&draft).fetch_one(harness.store.pool()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO asset_releases (id, asset_id, release_no, revision, content_hash, content_json)
+         OVERRIDING SYSTEM VALUE VALUES (77101, $1, 1, 1, 'synthetic-fixture', $2)
+         ON CONFLICT (asset_id, release_no) DO NOTHING",
+    ).bind(asset).bind(draft).execute(harness.store.pool()).await.unwrap();
+}

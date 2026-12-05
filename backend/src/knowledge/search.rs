@@ -50,35 +50,41 @@ impl Binding {
         validate_result(result, snapshot)
     }
 
-    pub(super) async fn call_tool(&self, tool: &'static str, arguments: Value) -> Result<Value, Failure> {
-        let _permit = SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
-        tokio::time::timeout(Duration::from_secs(5), self.request(tool, arguments))
-            .await.map_err(|_| Failure::Timeout)?
+    pub(super) async fn call_tool(&self, tool: &str, arguments: Value) -> Result<Value, Failure> {
+        call_configured(&self.command, &self.args, tool, arguments).await
     }
+}
 
-    async fn request(&self, tool: &'static str, arguments: Value) -> Result<Value, Failure> {
-        // Only an operator-configured program can run; requests cannot change executable or args.
-        let mut command = Command::new(&self.command);
-        command.args(&self.args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped())
-            .stderr(Stdio::null()).kill_on_drop(true);
-        let mut child = command.spawn().map_err(|_| Failure::Unavailable)?;
-        let mut rpc = Session {
-            input: child.stdin.take().ok_or(Failure::Unavailable)?,
-            output: BufReader::new(child.stdout.take().ok_or(Failure::Unavailable)?),
-            _child: child,
-        };
-        let info = rpc.call(1, "initialize", json!({
-            "protocolVersion": VERSION, "capabilities": {},
-            "clientInfo": {"name": "miwatashi", "version": env!("CARGO_PKG_VERSION")}
-        })).await?;
-        if info.get("protocolVersion").and_then(Value::as_str) != Some(VERSION)
-            || !info.pointer("/capabilities/tools").is_some_and(Value::is_object)
-        {
-            return Err(Failure::InvalidResponse);
-        }
-        rpc.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await?;
-        rpc.call(2, "tools/call", json!({"name":tool,"arguments":arguments})).await
+pub(crate) async fn call_configured(
+    executable: &std::path::Path, args: &[String], tool: &str, arguments: Value,
+) -> Result<Value, Failure> {
+    let _permit = SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
+    tokio::time::timeout(Duration::from_secs(5), request(executable, args, tool, arguments))
+        .await.map_err(|_| Failure::Timeout)?
+}
+
+async fn request(executable: &std::path::Path, args: &[String], tool: &str, arguments: Value) -> Result<Value, Failure> {
+    // Only an operator-configured program can run; requests cannot change executable or args.
+    let mut command = Command::new(executable);
+    command.args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::null()).kill_on_drop(true);
+    let mut child = command.spawn().map_err(|_| Failure::Unavailable)?;
+    let mut rpc = Session {
+        input: child.stdin.take().ok_or(Failure::Unavailable)?,
+        output: BufReader::new(child.stdout.take().ok_or(Failure::Unavailable)?),
+        _child: child,
+    };
+    let info = rpc.call(1, "initialize", json!({
+        "protocolVersion": VERSION, "capabilities": {},
+        "clientInfo": {"name": "miwatashi", "version": env!("CARGO_PKG_VERSION")}
+    })).await?;
+    if info.get("protocolVersion").and_then(Value::as_str) != Some(VERSION)
+        || !info.pointer("/capabilities/tools").is_some_and(Value::is_object)
+    {
+        return Err(Failure::InvalidResponse);
     }
+    rpc.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await?;
+    rpc.call(2, "tools/call", json!({"name":tool,"arguments":arguments})).await
 }
 
 struct Session {
@@ -162,7 +168,7 @@ struct SourceResults {
     hits: Vec<Hit>,
 }
 
-pub(super) fn structured_content(result: Value) -> Result<Value, Failure> {
+pub(crate) fn structured_content(result: Value) -> Result<Value, Failure> {
     match result.get("isError") {
         Some(Value::Bool(true)) => return Err(Failure::Unavailable),
         Some(Value::Bool(false)) | None => {}
@@ -189,7 +195,7 @@ pub(super) fn valid(value: &str, max: usize) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     Unconfigured,
     Unavailable,
     Timeout,
@@ -198,7 +204,7 @@ pub(super) enum Failure {
 }
 
 impl Failure {
-    pub(super) fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Unconfigured => "mcp_unconfigured",
             Self::Unavailable => "mcp_unavailable",

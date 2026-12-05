@@ -19,7 +19,7 @@ import { go, href } from '../../app/store'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Diff, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, Tabs } from '../../ui/components'
 
-type ToolRow = { name: string; description: string; input: string; output: string }
+type ToolRow = { name: string; description: string; input: string; output: string; readOnly?: boolean }
 type RefRow = { id: number; version: number }
 type AgentConfig = { model: string; maxSteps: number; refs: RefRow[] }
 type RefOption = { asset: Asset; releases: AssetRelease[] }
@@ -50,7 +50,7 @@ function toolsOf(draft: Record<string, unknown>): ToolRow[] {
   const tools = draft.tools
   if (!Array.isArray(tools)) return []
   return tools.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item))
-    .map(item => ({ name: text(item.name), description: text(item.description), input: text(item.input), output: text(item.output) }))
+    .map(item => ({ name: text(item.name), description: text(item.description), input: text(item.input), output: text(item.output), readOnly: item.readOnly === true }))
 }
 
 function agentOf(draft: Record<string, unknown>): AgentConfig {
@@ -477,6 +477,9 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
           {currentTool ? <div className="form-rows">
             <Field label="Tool 名"><input value={currentTool.name} onChange={event => setTool(toolIndex, { name: event.target.value })}/></Field>
             <Field label="Tool の説明"><input value={currentTool.description} onChange={event => setTool(toolIndex, { description: event.target.value })}/></Field>
+            <Field label="調査用の読み取り専用 Tool" hint="正式調査では運用者が固定版を許可した場合だけ実行します。入出力は additionalProperties: false のフラットな object にしてください。">
+              <input type="checkbox" checked={currentTool.readOnly === true} onChange={event => setTool(toolIndex, { readOnly: event.target.checked })}/>
+            </Field>
             <Field label="入力 JSON Schema"><textarea className="mono" rows={6} aria-label="入力 JSON Schema" spellCheck={false} value={currentTool.input} onChange={event => setTool(toolIndex, { input: event.target.value })}/></Field>
             <Field label="出力 JSON Schema"><textarea className="mono" rows={5} aria-label="出力 JSON Schema" spellCheck={false} value={currentTool.output} onChange={event => setTool(toolIndex, { output: event.target.value })}/></Field>
             <Button icon={Trash2} onClick={() => { edit({ tools: tools.filter((_, index) => index !== toolIndex) }); setToolIndex(0) }}>この Tool を削除</Button>

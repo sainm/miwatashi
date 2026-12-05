@@ -114,6 +114,8 @@ pub struct CreateExecutionRequest {
     request_id: String,
     #[serde(rename = "sourceIds")]
     source_ids: Option<Vec<i64>>,
+    #[serde(rename = "includeReadOnlyMcp", default)]
+    include_read_only_mcp: bool,
     #[serde(rename = "includeVerifiedExternalEvidence", default)]
     include_verified_external_evidence: bool,
 }
@@ -144,6 +146,9 @@ pub async fn create_execution(
     validate_identifier(&query.project_id, "projectId")?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_positive(run_id, "Run ID")?;
+    if request.include_read_only_mcp {
+        crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
+    }
     let source_ids = normalize_source_ids(request.source_ids)?;
     // 冪等再送は実行先や Engine 版の設定より先に判定する。公開版を切り替えたあとの
     // 同じ requestId・同じ本文の再送は、既存の実行を返す。
@@ -154,6 +159,7 @@ pub async fn create_execution(
     {
         return if existing.source_ids == source_ids
             && existing.include_verified_external_evidence == request.include_verified_external_evidence
+            && existing.include_read_only_mcp == request.include_read_only_mcp
         {
             Ok((StatusCode::OK, Json(ExecutionBody::from(existing.record))))
         } else {
@@ -163,6 +169,9 @@ pub async fn create_execution(
     let Some(adapter) = state.adapter.as_ref() else {
         return Err(ApiError::unavailable("実行先が設定されていません。").with_code("runtime_unconfigured"));
     };
+    if request.include_read_only_mcp && adapter.mode() != "connected" {
+        return Err(ApiError::unprocessable("読み取り専用 MCP には接続モードが必要です。").with_code("invalid_transition"));
+    }
     let info = AdapterInfo {
         name: adapter.name().to_owned(),
         version: adapter.version().to_owned(),
@@ -190,6 +199,7 @@ pub async fn create_execution(
             &info,
             engine_release_id,
             request.include_verified_external_evidence,
+            request.include_read_only_mcp,
         )
         .await?
     {
@@ -355,8 +365,9 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
     } else {
         Default::default()
     };
-    let input = ExecutionInput {
+    let mut input = ExecutionInput {
         assets,
+        mcp_hint: None,
         plan,
         run_id: claimed.run_id,
         execution_id: claimed.id,
@@ -368,6 +379,49 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
         engine: claimed.engine,
     };
     let progress = ProgressSink::new(state.store.clone(), &input, cancellation.clone());
+    if let Some(asset) = &input.assets.mcp {
+        let prepare = async {
+            if !claimed.include_read_only_mcp {
+                return Err("engine_mcp_opt_in_required");
+            }
+            if adapter.mode() != "connected" || input.assets.agent.as_ref().is_some_and(|agent| !adapter.accepts_agent_model(&agent.model)) {
+                return Err("engine_asset_unsupported");
+            }
+            let binding = super::readonly_mcp::Binding::configured(&input.project_id, asset)?;
+            // Verify market consent again immediately before calling the fixed operator binding.
+            let release = input.engine.as_ref().ok_or("engine_mcp_unconfigured")?;
+            let mut connection = state.store.pool().acquire().await.map_err(|_| "storage_failed")?;
+            if !super::engine_assets::permits_market_assets(&mut connection, &input.project_id, release.release_id, false)
+                .await.map_err(|_| "storage_failed")? {
+                return Err("plugin_unauthorized");
+            }
+            drop(connection);
+            progress.report("search", &format!("読み取り専用 MCP 版 {} を照会する", asset.release_id))
+                .await.map_err(|error| error.code())?;
+            let hint = binding.read(asset, &input.objective).await?;
+            progress.report("verify", &format!("MCP 版 {} ／ {} の応答を受領（未検証ヒント）", hint.asset_release_id, hint.tool))
+                .await.map_err(|error| error.code())?;
+            Ok(hint)
+        };
+        let outcome = tokio::select! {
+            biased;
+            _ = cancellation.wait() => Err("engine_interrupted"),
+            result = prepare => result,
+        };
+        match outcome {
+            Ok(hint) => input.mcp_hint = Some(hint),
+            Err(code) => {
+                watcher.abort();
+                let _ = state.store.settle_execution(input.run_id, input.execution_id, Some(code)).await;
+                return;
+            }
+        }
+    }
+    if claimed.include_read_only_mcp && input.assets.mcp.is_none() {
+        watcher.abort();
+        let _ = state.store.settle_execution(input.run_id, input.execution_id, Some("engine_mcp_unconfigured")).await;
+        return;
+    }
     let outcome = tokio::select! {
         result = adapter.execute(&input, &progress, &cancellation) => result,
         _ = cancellation.wait() => Err(ExecutionFailure::Interrupted),

@@ -1,7 +1,7 @@
 mod error;
 mod graph;
 mod models;
-mod search;
+pub(crate) mod search;
 mod store;
 
 use axum::{

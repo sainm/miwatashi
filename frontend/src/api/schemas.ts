@@ -96,6 +96,10 @@ export const executionFailureCodeSchema = z.enum([
   'engine_invalid_output',
   'plugin_unauthorized',
   'engine_asset_unsupported',
+  'engine_mcp_opt_in_required',
+  'engine_mcp_unconfigured',
+  'engine_mcp_unavailable',
+  'engine_mcp_invalid_data',
   'storage_failed',
 ])
 

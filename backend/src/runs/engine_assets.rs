@@ -27,6 +27,7 @@ pub(crate) struct PublishedAgent {
 pub(crate) struct ResolvedAssets {
     pub skills: Vec<PublishedSkill>,
     pub agent: Option<PublishedAgent>,
+    pub mcp: Option<super::readonly_mcp::PublishedMcp>,
 }
 
 pub(crate) async fn permits_market_assets(
@@ -77,6 +78,7 @@ pub(crate) async fn load(
     }
     let mut skills = BTreeMap::new();
     let mut resolved = ResolvedAssets::default();
+    let mut mcp = BTreeMap::new();
     let mut remaining = 32_000;
     for row in &rows {
         if row.get::<String, _>("project_id") != project_id && !row.get::<bool, _>("market_authorized") {
@@ -91,6 +93,12 @@ pub(crate) async fn load(
                     return Ok(ReleaseAssets::UnsupportedAsset);
                 };
                 skills.insert(id, PublishedSkill { release_id: id, name, instruction });
+            }
+            "mcp" => {
+                let Some(asset) = super::readonly_mcp::PublishedMcp::parse(id, &content) else {
+                    return Ok(ReleaseAssets::UnsupportedAsset);
+                };
+                mcp.insert(id, asset);
             }
             "agent" if resolved.agent.is_none() => {
                 let owner = row.get::<String, _>("project_id");
@@ -113,10 +121,6 @@ pub(crate) async fn load(
                 let mut dependency_ids = Vec::new();
                 for dep in deps {
                     let dependency_id = dep.get::<i64, _>("id");
-                    if dep.get::<String, _>("kind") != "skill" {
-                        // No MCP, endpoint, executable, or nested Agent is launched by this path.
-                        return Ok(ReleaseAssets::UnsupportedAsset);
-                    }
                     if dep.get::<String, _>("project_id") != owner {
                         return Ok(ReleaseAssets::PluginUnauthorized);
                     }
@@ -125,15 +129,24 @@ pub(crate) async fn load(
                     if owner != project_id && !rows.iter().any(|r| r.get::<i64, _>("id") == dependency_id) {
                         return Ok(ReleaseAssets::PluginUnauthorized);
                     }
-                    // Explicit Engine Skills are added by the main loop; charge the shared budget only once.
-                    if !rows.iter().any(|r| r.get::<i64, _>("id") == dependency_id) && !skills.contains_key(&dependency_id) {
-                        let content = dep.get::<Value, _>("content_json");
-                        let Some(instruction) = bounded_instruction(&content, "SKILL.md", &mut remaining) else {
-                            return Ok(ReleaseAssets::UnsupportedAsset);
-                        };
-                        skills.insert(dependency_id, PublishedSkill {
-                            release_id: dependency_id, name: dep.get("name"), instruction,
-                        });
+                    let content = dep.get::<Value, _>("content_json");
+                    match dep.get::<String, _>("kind").as_str() {
+                        "mcp" => {
+                            let Some(asset) = super::readonly_mcp::PublishedMcp::parse(dependency_id, &content) else {
+                                return Ok(ReleaseAssets::UnsupportedAsset);
+                            };
+                            mcp.insert(dependency_id, asset);
+                        }
+                        "skill" if !rows.iter().any(|r| r.get::<i64, _>("id") == dependency_id) && !skills.contains_key(&dependency_id) => {
+                            let Some(instruction) = bounded_instruction(&content, "SKILL.md", &mut remaining) else {
+                                return Ok(ReleaseAssets::UnsupportedAsset);
+                            };
+                            skills.insert(dependency_id, PublishedSkill {
+                                release_id: dependency_id, name: dep.get("name"), instruction,
+                            });
+                        }
+                        "skill" => {}
+                        _ => return Ok(ReleaseAssets::UnsupportedAsset),
                     }
                     dependency_ids.push(dependency_id);
                 }
@@ -142,6 +155,10 @@ pub(crate) async fn load(
             _ => return Ok(ReleaseAssets::UnsupportedAsset),
         }
     }
+    if mcp.len() > 1 {
+        return Ok(ReleaseAssets::UnsupportedAsset);
+    }
+    resolved.mcp = mcp.into_values().next();
     resolved.skills = skills.into_values().collect();
     Ok(ReleaseAssets::Ready(resolved))
 }

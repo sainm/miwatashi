@@ -228,7 +228,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const [sources, setSources] = useState<LocalSource[]>([])
   const [pinned, setPinned] = useState<number[]>([])
   const [includeExternal, setIncludeExternal] = useState(false)
-  useEffect(() => setIncludeExternal(false), [project.id, runId])
+  const [includeMcp, setIncludeMcp] = useState(false)
+  useEffect(() => { setIncludeExternal(false); setIncludeMcp(false) }, [project.id, runId])
   const [executions, setExecutions] = useState<Execution[]>([])
   const [detail, setDetail] = useState<ExecutionDetail | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -436,9 +437,10 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     setPendingAction('execute')
     setActionError('')
     try {
-      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current, includeVerifiedExternalEvidence: includeExternal })
+      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current, includeVerifiedExternalEvidence: includeExternal, includeReadOnlyMcp: includeMcp })
       executionRequestId.current = newRequestId()
       setIncludeExternal(false)
+      setIncludeMcp(false)
       await loadExecutions()
       await selectExecution(result.data.id)
       setNotice(localRunsText.executions.starting)
@@ -635,6 +637,11 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
               <input type="checkbox" checked={includeExternal} disabled={pendingAction !== ''} onChange={event => setIncludeExternal(event.target.checked)}/>
               <span>再確認済みの外部根拠を使用</span>
               <small>接続モードで、この Run の固定版の引用を最大 8 件、設定済みのモデルに送ります。</small>
+            </label>}
+            {investigation && <label className="filter-row">
+              <input type="checkbox" checked={includeMcp} disabled={pendingAction !== ''} onChange={event => setIncludeMcp(event.target.checked)}/>
+              <span>読み取り専用 MCP を照会</span>
+              <small>運用設定によっては調査の問いのみを外部に送ります。資料・引用は送られません。応答は根拠にしません。</small>
             </label>}
           </div>
           {executions.length ? <div className="table-scroll"><table className="data-table mini">

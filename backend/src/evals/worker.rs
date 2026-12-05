@@ -114,7 +114,8 @@ async fn evaluate(
     };
     use crate::runs::engine_assets::{ReleaseAssets, load};
     let assets = match load(pool, &claimed.project_id, release_id).await {
-        Ok(ReleaseAssets::Ready(assets)) => assets,
+        Ok(ReleaseAssets::Ready(assets)) if assets.mcp.is_none() => assets,
+        Ok(ReleaseAssets::Ready(_)) => return ("error", with_reason(base, "engine_mcp_opt_in_required", "評価実行に外部 MCP の利用許可はありません。")),
         Ok(ReleaseAssets::PluginUnauthorized) => return ("error", with_reason(base, "plugin_unauthorized", "市場資産の利用許可が無効です。")),
         Ok(ReleaseAssets::UnsupportedAsset) => return ("error", with_reason(base, "engine_asset_unsupported", "この実行先では利用できない資産です。")),
         Err(error) => {
@@ -139,6 +140,7 @@ async fn evaluate(
     let (progress, stages) = ProgressSink::recording(cancellation.clone());
     let input = ExecutionInput {
         assets,
+        mcp_hint: None,
         plan: Default::default(),
         run_id: 0,
         execution_id: 0,

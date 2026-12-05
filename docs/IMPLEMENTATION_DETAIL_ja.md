@@ -130,10 +130,18 @@ flowchart TD
 #### 公開 Agent の正式調査への組み込み
 
 - 接続モードでは、Engine が固定した **1 件の公開 Agent** を、既存の調査モデルの方針として適用する。別の Agent プロセスを生成しない。Agent の公開 Skill 依存版を同じ入力に添え、草案や最新版に置き換えない。
-- Agent の試行は同じプロジェクトの公開 Skill だけを指定版で解決する。公開時に依存版 ID が検証結果と完全一致する必要がある。実行時も公開内容と依存表を照合する。市場 Agent の非公開依存は暗黙で取得しない。市場の各依存は Engine に明示的に追加された有効な許可が必要。
+- Agent の Studio モデル試行は同じプロジェクトの公開 Skill だけを指定版で解決する。公開時に依存版 ID が検証結果と完全一致する必要がある。実行時も公開内容と依存表を照合する。市場 Agent の非公開依存は暗黙で取得しない。市場の各依存は Engine に明示的に追加された有効な許可が必要。
 - `codex` は運用者が指定した既定のモデル参照。別のモデル名は運用設定に一致する場合だけ許可する。Agent の上限は Engine 側の補足調査条件を緩和しない。
-- Agent の方針と依存 Skill は非証拠。現在はテキスト専用の接続とし、シェル・接続済みアプリ・MCP の自動利用を無効化する。起動時に有効な MCP が残っている場合や、想定外のツール通知が発生した場合は所見を保存しない。一般の MCP 資産の隔離実行・外部 Agent への委譲は別の実行経路として未実装。
+- Agent の方針と依存 Skill は非証拠。現在はテキスト専用の接続とし、シェル・接続済みアプリ・MCP の自動利用を無効化する。起動時に有効な MCP が残っている場合や、想定外のツール通知が発生した場合は所見を保存しない。汎用 MCP のモデルへの直接公開と外部 Agent への委譲は行わない。正式調査の固定読取は次節の独立した経路を使用する。
 - ローカル検証: `MIWATASHI_EXECUTION_ADAPTER=codex`、`MIWATASHI_CODEX_BIN=<絶対パス>/backend/tests/fixtures/external-citations-app-server.py` とした製品モードで `node scripts/verify-agent-profile.mjs`。実企業サービスや実モデルを呼び出さない。
+
+#### 正式調査で許可された固定版 MCP を 1 回読む
+
+1. プロジェクトの Engine／Agent に公開版の MCP を固定する（現在は 1 件まで）。Tool を `readOnly: true` とし、入出力に `additionalProperties: false` のフラットな object を指定する。使用できる項目型は string／integer／number／boolean。実行時に Studio のコード、起動宣言、接続 URL は使わない。
+2. 運用者は `MIWATASHI_RUN_MCP_BINDINGS` に `projectId`、`assetReleaseId`、`tool`、絶対パスの `command`、`readOnly: true` を登録する。引数 `args` は固定。 `sendObjective: true` の場合だけ `{"objective":"調査の問い"}` を送る。既定入力は `{}`。運用者が管理するプロセスの権限・ネットワーク・接続先は別に制限する。宣言フラグは不明なプログラムを安全にしない。
+3. 調査担当者が「読み取り専用 MCP を照会」を明示選択（既定 OFF）。Run の資料・外部引用・資格情報を MCP に渡さない。市場の利用許可を実行直前に再検査する。呼び出しは stdio で 1 回、5 秒以内。エラー、未許可、未設定、閉じたスキーマに違反した応答では所見を保存しない。
+4. 成功した応答は 8 KB 以下の未検証ヒントとしてモデルに渡す。ツール指示や根拠にはならず、引用 ID は発行しない。履歴には Tool 名と版・結果だけを記録する。この経路で Evals に本番接続を渡さない。Agent Studio の MCP 付きモデル試行、汎用ツール実行、企業環境での隔離検証は別の残件。
+5. 検証は**使い捨てのループバック DB のみ**で、`cargo test --manifest-path backend/Cargo.toml seed_readonly_mcp_browser_fixture -- --ignored` で合成公開版（77101）を生成する。環境設定は `projectId=cis, assetReleaseId=77101, tool=check_metadata, readOnly=true, sendObjective=true` と、`command` に `backend/tests/fixtures/run-readonly-mcp.py` の絶対パスを指定する。接続先モデルには `external-citations-app-server.py` を利用し、製品モードで `node scripts/verify-run-readonly-mcp.mjs` を実行する。
 
 ### P09 Evals
 

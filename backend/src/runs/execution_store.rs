@@ -49,6 +49,7 @@ pub struct SourceText {
 }
 
 pub struct ClaimedExecution {
+    pub include_read_only_mcp: bool,
     pub id: i64,
     pub run_id: i64,
     pub project_id: String,
@@ -67,6 +68,7 @@ pub struct AdapterInfo {
 
 /// 既存の実行と、その実行が要求されたときの資料指定。
 pub struct ExecutionRequest {
+    pub include_read_only_mcp: bool,
     pub record: ExecutionRecord,
     pub include_verified_external_evidence: bool,
     pub source_ids: Option<Vec<i64>>,
@@ -194,7 +196,7 @@ impl Store {
         source_ids: Option<&[i64]>,
         adapter: &AdapterInfo,
     ) -> Result<EnqueueOutcome, sqlx::Error> {
-        self.enqueue_with_engine(project_id, run_id, request_id, source_ids, adapter, None, false)
+        self.enqueue_with_engine(project_id, run_id, request_id, source_ids, adapter, None, false, false)
             .await
     }
 
@@ -223,6 +225,7 @@ impl Store {
         };
         Ok(Some(ExecutionRequest {
             record: execution_from_row(row),
+            include_read_only_mcp: stored["includeReadOnlyMcp"].as_bool().unwrap_or(false),
             include_verified_external_evidence: stored["includeVerifiedExternalEvidence"].as_bool().unwrap_or(false),
             source_ids,
         }))
@@ -237,10 +240,11 @@ impl Store {
         adapter: &AdapterInfo,
         engine_release_id: Option<i64>,
         include_verified_external_evidence: bool,
+        include_read_only_mcp: bool,
     ) -> Result<EnqueueOutcome, sqlx::Error> {
         let spec = json!({
             "sourceIds": source_ids, "engineReleaseId": engine_release_id,
-            "includeVerifiedExternalEvidence": include_verified_external_evidence,
+            "includeVerifiedExternalEvidence": include_verified_external_evidence, "includeReadOnlyMcp": include_read_only_mcp,
         });
         let mut transaction = self.pool().begin().await?;
         let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
@@ -267,6 +271,7 @@ impl Store {
             // 公開版を切り替えたあとの再送を衝突扱いにしない。
             return Ok(if stored.get("sourceIds") == spec.get("sourceIds")
                 && stored["includeVerifiedExternalEvidence"].as_bool().unwrap_or(false) == include_verified_external_evidence
+                && stored["includeReadOnlyMcp"].as_bool().unwrap_or(false) == include_read_only_mcp
             {
                 EnqueueOutcome::Existing(record)
             } else {
@@ -523,7 +528,7 @@ impl Store {
     pub async fn claim_execution(&self) -> Result<Option<ClaimedExecution>, sqlx::Error> {
         let mut transaction = self.pool().begin().await?;
         let row = sqlx::query(
-            "UPDATE run_executions SET status = 'running', started_at = now() WHERE id = (SELECT id FROM run_executions WHERE status = 'queued' ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, run_id",
+            "UPDATE run_executions SET status = 'running', started_at = now() WHERE id = (SELECT id FROM run_executions WHERE status = 'queued' ORDER BY queued_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, run_id, request_spec_json",
         )
         .fetch_optional(&mut *transaction)
         .await?;
@@ -576,6 +581,7 @@ impl Store {
         transaction.commit().await?;
         self.signal();
         Ok(Some(ClaimedExecution {
+            include_read_only_mcp: row.get::<Value, _>("request_spec_json")["includeReadOnlyMcp"].as_bool().unwrap_or(false),
             id: execution_id,
             run_id,
             project_id: run.get("project_id"),
@@ -1249,6 +1255,7 @@ mod tests {
         let claimed = store.claim_execution().await.expect("claim").expect("claimed");
         let input = ExecutionInput {
             assets: Default::default(),
+            mcp_hint: None,
             plan: Default::default(),
             run_id,
             execution_id: claimed.id,
@@ -1433,7 +1440,7 @@ mod tests {
         ).bind(engine).fetch_one(store.pool()).await.unwrap();
         let adapter = AdapterInfo { name: "codex-app-server".into(), version: "test".into(), mode: "connected".into() };
         let EnqueueOutcome::Created(execution) = store.enqueue_with_engine(
-            "cis", run_id, "external-execution", Some(&[]), &adapter, Some(release), true,
+            "cis", run_id, "external-execution", Some(&[]), &adapter, Some(release), true, false,
         ).await.unwrap() else { panic!("execution was not queued") };
         assert_eq!(execution.external_evidence_ids, vec![verified]);
         let late: i64 = sqlx::query_scalar(insert).bind(run_id).bind(snapshot).bind("doc:3").bind(Some("late"))
@@ -1810,7 +1817,7 @@ mod tests {
         let (store, _guard) = store().await;
         let (run_id, source_id) = prepare(&store, "cis", "req-1").await;
         let EnqueueOutcome::Created(first) = store
-            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None, false)
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None, false, false)
             .await
             .expect("enqueue")
         else {
@@ -1818,7 +1825,7 @@ mod tests {
         };
         // 公開 Engine 版を切り替えたあとの再送。本文は同じなので既存の実行を返す。
         let resend = store
-            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999), false)
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999), false, false)
             .await
             .expect("resend");
         assert!(matches!(resend, EnqueueOutcome::Existing(record) if record.id == first.id));
@@ -1830,7 +1837,7 @@ mod tests {
         assert_eq!(found.record.id, first.id);
         assert_eq!(found.source_ids, None);
         let changed = store
-            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None, false)
+            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None, false, false)
             .await
             .expect("conflict");
         assert!(matches!(changed, EnqueueOutcome::Conflict));

@@ -48,6 +48,17 @@ for frame in sys.stdin:
             send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
             send(method="turn/completed", params={"turn": {"status": "completed"}})
             continue
+        if "miwatashi-mcp-synthetic" in prompt:
+            assert "SYNTHETIC_METADATA_HINT" in prompt and "未検証ヒント" in prompt
+            assert "mcp_servers={}" in sys.argv
+            output = {
+                "resultKind": "insufficient_evidence", "openQuestions": ["出典を確認していません。"],
+                "evidence": [], "findings": [],
+            }
+            send(id=req["id"], result={})
+            send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
         quotes = [json.loads(line) for line in prompt.splitlines()
                   if line.startswith('{') and '"contentHash"' in line and '"snapshotKey"' in line]
         refs = [{"sourceId": quote["sourceId"], "line": 1} for quote in quotes]

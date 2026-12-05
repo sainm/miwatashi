@@ -187,6 +187,14 @@ fn check_mcp(object: &Map<String, Value>, files: &[(String, String)], problems: 
                         if !text_present(tool.get("description"), MAX_TEXT_CHARS) {
                             problems.push(format!("Tool {name} の説明を入力してください。"));
                         }
+                        if tool.get("readOnly").is_some_and(|value| !value.is_boolean()) {
+                            problems.push(format!("Tool {name} の readOnly は真偽値で指定してください。"));
+                        }
+                        if tool.get("readOnly") == Some(&Value::Bool(true))
+                            && crate::runs::readonly_mcp::PublishedMcp::parse(1, &serde_json::json!({"tools": [item]})).is_none()
+                        {
+                            problems.push(format!("Tool {name} の調査用スキーマは additionalProperties: false のフラットな object とし、項目の type は string／integer／number／boolean に限定してください。"));
+                        }
                         for key in ["input", "output"] {
                             if let Err(message) = object_schema(tool.get(key)) {
                                 problems.push(format!("Tool {name} の {key} スキーマ: {message}"));
