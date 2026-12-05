@@ -563,12 +563,26 @@ export const runExternalEvidenceSchema = z.object({
 })
 export type RunExternalEvidence = z.infer<typeof runExternalEvidenceSchema> & { snapshotKey: string }
 
+export const runCandidateKindSchema = z.enum(['business_process', 'business_rule', 'technical_asset'])
+export const runCandidateSchema = z.object({
+  id: positiveInteger, runId: positiveInteger, kind: runCandidateKindSchema, target: jsonObject,
+  impactState: impactStateSchema, rationale: z.string(), revision: positiveInteger,
+  createdAt: timestamp, updatedAt: timestamp,
+})
+export const runAssessmentSchema = z.object({
+  id: positiveInteger, runId: positiveInteger, candidateId: positiveInteger.nullable(),
+  processKey: z.string(), state: impactStateSchema, note: z.string(), revision: positiveInteger, updatedAt: timestamp,
+})
+export type RunCandidate = z.infer<typeof runCandidateSchema>
+export type RunAssessment = z.infer<typeof runAssessmentSchema>
+
 export const runReportSchema = z.object({
   runId: z.number().int().positive(),
   objective: z.string(),
   externalEvidence: z.array(runExternalEvidenceSchema.extend({ snapshotKey: z.string() })),
   findings: z.array(findingSchema),
-  assessments: z.array(z.object({ processKey: z.string(), state: z.string(), note: z.string() })),
+  candidates: z.array(runCandidateSchema),
+  assessments: z.array(runAssessmentSchema),
 })
 
 export type RunReport = z.infer<typeof runReportSchema>

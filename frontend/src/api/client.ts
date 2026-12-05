@@ -39,6 +39,8 @@ import {
   projectSettingsSchema,
   projectSchema,
   runReportSchema,
+  runCandidateSchema,
+  runAssessmentSchema,
   runArchiveSchema,
   runReviewSubmissionSchema,
   runEventSchema,
@@ -857,6 +859,31 @@ export async function createProject(body: { projectId: string; displayName: stri
 
 export async function updateProject(projectId: string, body: { revision: number; displayName: string }) {
   return (await send(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body, schema: projectSchema })).data
+}
+
+export async function listRunCandidates(projectId: string, runId: number, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/candidates`, { query: { projectId }, schema: z.array(runCandidateSchema), signal })).data
+}
+
+type CandidateFields = { target: Record<string, unknown>; impactState: ImpactState; rationale: string }
+export async function saveRunCandidate(projectId: string, runId: number,
+  fields: CandidateFields & ({ id: number; revision: number } | { kind: string; requestId: string })) {
+  if ('id' in fields) {
+    const { id, ...body } = fields
+    return (await send(`/api/runs/${runId}/candidates/${id}`, { method: 'PATCH', query: { projectId }, schema: runCandidateSchema, body })).data
+  }
+  return (await send(`/api/runs/${runId}/candidates`, { method: 'POST', query: { projectId }, schema: runCandidateSchema, body: fields })).data
+}
+
+export async function listRunAssessments(projectId: string, runId: number, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/assessments`, { query: { projectId }, schema: z.array(runAssessmentSchema), signal })).data
+}
+
+export async function putRunAssessment(projectId: string, runId: number, key: string,
+  body: { requestId: string; revision?: number; candidateId: number | null; state: ImpactState; note: string }) {
+  return (await send(`/api/runs/${runId}/assessments/${encodeURIComponent(key)}`, {
+    method: 'PUT', query: { projectId }, schema: runAssessmentSchema, body,
+  })).data
 }
 
 export async function getRunReport(projectId: string, runId: number, signal?: AbortSignal) {

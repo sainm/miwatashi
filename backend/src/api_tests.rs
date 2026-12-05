@@ -1028,6 +1028,9 @@ async fn run_context_candidates_assessments_and_report() {
     assert_eq!(status, 409, "{stale}");
     assert_eq!(stale["code"], "revision_conflict");
 
+    let assessments_path = format!("/api/runs/{run_id}/assessments?projectId={project_id}");
+    let (status, empty) = call(harness.address, "GET", &assessments_path, None).await;
+    assert_eq!((status, empty), (200, json!([])));
     let assessment_path = format!("/api/runs/{run_id}/assessments/acceptance?projectId={project_id}");
     let (status, assessment) = call(
         harness.address,
@@ -1038,6 +1041,19 @@ async fn run_context_candidates_assessments_and_report() {
     .await;
     assert_eq!(status, 200, "{assessment}");
     assert_eq!(assessment["revision"], 1);
+    let (status, listed) = call(harness.address, "GET", &assessments_path, None).await;
+    assert_eq!((status, listed), (200, json!([assessment])));
+    let (status, duplicate) = call(harness.address, "PUT", &assessment_path,
+        Some(json!({"requestId": "assessment-blind", "state": "no_impact"}))).await;
+    assert_eq!(status, 409, "{duplicate}");
+    let same_project_run = create_run(&harness, &project_id, "run-2").await;
+    let (status, duplicate) = call(harness.address, "PUT",
+        &format!("/api/runs/{same_project_run}/assessments/acceptance?projectId={project_id}"),
+        Some(json!({"requestId": "assessment-1", "candidateId": candidate_id, "state": "impact", "note": "担当確認待ち"}))).await;
+    assert_eq!(status, 409, "{duplicate}");
+    let (status, isolated) = call(harness.address, "GET",
+        &format!("/api/runs/{run_id}/assessments?projectId={other_project}"), None).await;
+    assert_eq!(status, 404, "{isolated}");
 
     let (status, updated) = call(
         harness.address,
@@ -1093,6 +1109,18 @@ async fn run_context_candidates_assessments_and_report() {
     .await
     .expect("events");
     assert_eq!(events, 5);
+
+    sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND subject_id = 'local-user'")
+        .bind(&project_id).execute(harness.store.pool()).await.expect("remove admin test role");
+    sqlx::query("INSERT INTO project_members (project_id, subject_id, role) VALUES ($1, 'local-user', 'reader')")
+        .bind(&project_id).execute(harness.store.pool()).await.expect("reader fixture");
+    for path in [&assessments_path, &candidates_path] {
+        let (status, body) = call(harness.address, "GET", path, None).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let (status, forbidden) = call(harness.address, "PUT", &assessment_path,
+        Some(json!({"requestId": "reader-attempt", "revision": 2, "state": "impact"}))).await;
+    assert_eq!(status, 403, "{forbidden}");
 
     cleanup(&harness, &project_id).await;
     cleanup(&harness, &other_project).await;

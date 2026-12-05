@@ -12,6 +12,7 @@ import { executionEventPayloadSchema } from '../../api/schemas'
 import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, InvestigationPlan, LocalSource, Run, RunEvent, RunExternalEvidence, SearchHit, Target } from '../../api/schemas'
 import { ModeGate } from '../../app/mode-gate'
 import { isProductMode } from '../../app/mode'
+import { useProductProjects } from '../../app/product-projects'
 import { go, href, useRoute, useStore } from '../../app/store'
 import {
   eventKindLabels, executionFailureLabels, executionModeLabels, executionResultLabels, executionStatusLabels, formatDateTime,
@@ -22,6 +23,7 @@ import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Pan
 import { evidenceLabel } from './evidence-label'
 import { RunPresentation } from './run-presentation'
 import { supplementFor } from './supplement-progress'
+import { candidateLabel, planProcesses, RunWorkflow } from './workflow-product'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
 const activeStatuses: ExecutionStatus[] = ['queued', 'running', 'cancel_requested']
@@ -217,6 +219,8 @@ function draftFrom(finding: Finding): Draft {
 
 export function LocalRunDetail({ id, project, investigation = false }: { id: string; project: ProductScope; investigation?: boolean }) {
   const { query: routeQuery } = useRoute()
+  const product = useProductProjects()
+  const canEditWorkflow = product.projects.some(item => item.id === project.id && item.roles.some(role => role === 'admin' || role === 'investigator'))
   const thread = routeQuery.get('thread')
   const route = investigation ? '/investigations' : '/local-runs'
   const listTitle = investigation ? '影響調査' : localRunsText.listTitle
@@ -534,8 +538,16 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         lines.push(`## ${finding.target.label}`, '', impactLabels[finding.impactState] + ' / ' + reviewStateLabels[finding.reviewState],
           '', finding.rationale, '', ...sources.map(source => `- ${source}`), '', ...finding.openQuestions.map(question => `- 未確認: ${question}`), '')
       }
+      if (report.candidates.length) lines.push('## 影響候補（確認用）', '')
+      for (const item of report.candidates) {
+        lines.push(`- #${item.id} ${escapeMarkdown(candidateLabel(item))}：${impactLabels[item.impactState]}`,
+          ...item.rationale.split(/\r?\n/).map(line => '  ' + escapeMarkdown(line)), '')
+      }
+      if (report.assessments.length) lines.push('## 工程評価（確認用）', '')
+      const processes = planProcesses(plan)
       for (const assessment of report.assessments) {
-        lines.push(`## 工程 ${assessment.processKey}`, '', assessment.state, '', assessment.note, '')
+        lines.push(`### ${escapeMarkdown(processes.get(assessment.processKey) ?? assessment.processKey)}`, '', impactLabels[assessment.state],
+          ...(assessment.candidateId ? [`関連候補 #${assessment.candidateId}`] : []), '', escapeMarkdown(assessment.note), '')
       }
       if (report.externalEvidence.length) {
         lines.push('## 外部ナレッジの根拠', '')
@@ -589,6 +601,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     <Tabs label="ローカル調査タブ" current={tab} onChange={setTab} items={[
       { id: 'overview', label: localRunsText.tabs.overview, icon: FileText },
       { id: 'execution', label: localRunsText.tabs.execution, icon: Play },
+      ...(investigation ? [{ id: 'workflow', label: '候補と工程評価', icon: ClipboardList }] : []),
       { id: 'history', label: localRunsText.tabs.history, icon: History },
     ]}/>
     {tab === 'overview' && <div className="page-grid">
@@ -671,6 +684,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         </Panel>
       </div>
     </div>}
+    {tab === 'workflow' && investigation && <RunWorkflow projectId={project.id} runId={runId} plan={plan}
+      canEdit={canEditWorkflow} sequence={events.reduce((seq, item) => item.kind === 'run.candidate_updated' || item.kind === 'run.assessment_updated' ? item.sequence : seq, 0)}/>}
     {tab === 'history' && <Panel title={localRunsText.history.title} icon={History} action={<Badge tone={streamState === 'open' ? 'green' : 'gold'}>{localRunsText.history.streamStates[streamState]}</Badge>}>
       {events.length ? <div className="panel-body"><ol className="timeline">{[...events].reverse().map(event => <li key={event.sequence}>
         <strong>{eventKindLabels[event.kind]}</strong><small>{formatDateTime(event.occurredAt)}</small><div>{eventDetail(event)}</div>

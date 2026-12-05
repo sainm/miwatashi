@@ -36,7 +36,7 @@ miwatashi/
 | 調査画面の改善 | `frontend/src/features/investigation/` |
 | ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
 | エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
-| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 91 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
+| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 92 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
 | Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
 
 npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。
@@ -49,7 +49,7 @@ CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、�
 
 - Chat の通常送信は会話を保存し、Codex App Server が設定されている場合に応答を生成します。「調査を開始」は同じ会話に PostgreSQL の Run を作成し、影響調査の同一 Run を開きます。差分ファイルの取り込みは影響調査の新規作成画面で行います。
 - ダッシュボード、影響調査、プロジェクトと個人設定、ローカル資料探索は製品 API を使用します。探索から同じプロジェクトの調査へ根拠を追加できます。OpenUI Inspect は開発モードでも表示しません。
-- OpenUI の Steps、Accordion、Tag、Table、TextCallout を、製品の調査計画、Chat の Run 要約、影響所見と根拠に使用します。
+- OpenUI の Steps、Accordion、Tag、Table、TextCallout を、製品の調査計画、Chat の Run 要約、影響所見と根拠に使用します。調査ワークスペースの「候補と工程評価」では、所見確定前に影響候補と工程評価を保存・更新できます。候補や工程評価を記録しても、所見確定やナレッジ登録は行いません。
 - 新規 Run は登録済みの Engine と業務プロファイルの版を固定します。Profile の `domains[].processes[]` と公開済み Engine の観点から、質問に関連する工程を優先した計画を表示し、実行入力へ渡します。Dashboard では最新の完了済み実行の領域・工程を集計します。
 - Engine で「調査中の計画修正を許可」を有効にすると、残り工程枠と時間があり、初回に一部の根拠と未確認事項がある場合だけ、Codex が同じ資料版で 1 回補足調査します。追加の有効な引用が所見に結び付かなければ初回結果を残します。新しい外部資料の取得や工程グラフの書き換えは行いません。
 - 市場で許可された公開版を Engine に参照し、検証・公開・実行受付・実行開始時に許可を確認できます。公開 Skill の指示は Codex の調査入力に反映します。AI 草案と Skill／Agent の試行にはサーバーの Codex 設定が必要です。Agent の依存ツール実行は今後の実装範囲です。

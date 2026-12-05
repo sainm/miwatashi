@@ -394,6 +394,23 @@ impl Store {
         Ok(CandidatePatchOutcome::Updated(record))
     }
 
+    pub async fn list_assessments(
+        &self,
+        project_id: &str,
+        run_id: i64,
+    ) -> Result<Option<Vec<AssessmentRecord>>, sqlx::Error> {
+        let exists = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2")
+            .bind(run_id).bind(project_id).fetch_optional(self.pool()).await?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT {ASSESSMENT_COLUMNS} FROM run_process_assessments WHERE run_id = $1 ORDER BY process_key"
+        ))
+        .bind(run_id).fetch_all(self.pool()).await?;
+        Ok(Some(rows.into_iter().map(assessment_from_row).collect()))
+    }
+
     pub async fn put_assessment(
         &self,
         project_id: &str,
@@ -428,7 +445,8 @@ impl Store {
             };
             let mut connection = self.pool().acquire().await?;
             return Ok(match assessment_by_id(&mut connection, assessment_id).await? {
-                Some(record) => AssessmentOutcome::Existing(record),
+                Some(record) if record.run_id == run_id => AssessmentOutcome::Existing(record),
+                Some(_) => AssessmentOutcome::Conflict,
                 None => AssessmentOutcome::Missing,
             });
         }
@@ -454,11 +472,9 @@ impl Store {
         let record = match existing {
             Some(row) => {
                 let current = assessment_from_row(row);
-                if let Some(expected) = revision {
-                    if current.revision != expected {
-                        transaction.rollback().await?;
-                        return Ok(AssessmentOutcome::RevisionConflict);
-                    }
+                if revision != Some(current.revision) {
+                    transaction.rollback().await?;
+                    return Ok(AssessmentOutcome::RevisionConflict);
                 }
                 let updated = sqlx::query(&format!(
                     "UPDATE run_process_assessments SET candidate_id = $3, state = $4, note = $5, revision = revision + 1, updated_at = now() WHERE run_id = $1 AND process_key = $2 RETURNING {ASSESSMENT_COLUMNS}"

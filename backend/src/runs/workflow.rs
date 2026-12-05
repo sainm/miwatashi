@@ -286,7 +286,7 @@ pub async fn list_candidates(
 ) -> Result<Json<Vec<CandidateBody>>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
     validate_positive(run_id, "Run ID")?;
-    authorize(&state, &query.project_id).await?;
+    support::authorize_run(&state, &query.project_id, &support::READ_ROLES).await?;
     let Some(candidates) = state.store.list_candidates(&query.project_id, run_id).await? else {
         return Err(support::not_found("Run が見つかりません。"));
     };
@@ -369,6 +369,20 @@ pub async fn update_candidate(
     }
 }
 
+pub async fn list_assessments(
+    State(state): State<AppState>,
+    Path(run_id): Path<i64>,
+    Query(query): Query<ProjectQuery>,
+) -> Result<Json<Vec<AssessmentBody>>, ApiError> {
+    validate_identifier(&query.project_id, "projectId")?;
+    validate_positive(run_id, "Run ID")?;
+    support::authorize_run(&state, &query.project_id, &support::READ_ROLES).await?;
+    let Some(assessments) = state.store.list_assessments(&query.project_id, run_id).await? else {
+        return Err(support::not_found("Run が見つかりません。"));
+    };
+    Ok(Json(assessments.into_iter().map(AssessmentBody::from).collect()))
+}
+
 pub async fn put_assessment(
     State(state): State<AppState>,
     Path((run_id, process_key)): Path<(i64, String)>,
@@ -446,6 +460,7 @@ pub fn routes() -> axum::Router<AppState> {
             get(list_candidates).post(create_candidate),
         )
         .route("/api/runs/{id}/candidates/{candidate_id}", axum::routing::patch(update_candidate))
+        .route("/api/runs/{id}/assessments", get(list_assessments))
         .route("/api/runs/{id}/assessments/{process_key}", axum::routing::put(put_assessment))
         .route("/api/runs/{id}/report", get(get_report))
 }

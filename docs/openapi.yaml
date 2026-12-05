@@ -1332,11 +1332,35 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/assessments:
+    get:
+      tags: [runs]
+      operationId: listRunAssessments
+      summary: 所見を確定する前でも確認できる工程評価の一覧
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: Run に保存した工程評価
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunAssessment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/runs/{runId}/assessments/{processKey}:
     put:
       tags: [runs]
       operationId: putRunAssessment
       summary: 工程評価の記録
+      description: 新規作成では revision を省略し、更新では現在の revision を指定する。同じ requestId の再送は新規作成しない。
       parameters:
         - $ref: '#/components/parameters/RunIdPath'
         - name: processKey
