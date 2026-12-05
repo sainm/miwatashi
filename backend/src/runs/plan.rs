@@ -38,8 +38,9 @@ impl InvestigationPlan {
         engine: Option<&Value>,
         profile: Option<&Value>,
     ) -> Self {
-        let limit = engine.and_then(|value| value.get("steps")).and_then(Value::as_u64)
-            .unwrap_or(12).clamp(1, 100) as usize;
+        let max_steps = step_limit(engine);
+        let reserve_replan = max_steps > 1 && replan_enabled(engine);
+        let limit = max_steps - usize::from(reserve_replan);
         let mut ranked = Vec::new();
         let objective = objective.to_lowercase();
         if let Some(domains) = profile.and_then(|value| value.get("domains").or_else(|| value.get("businessAreas"))).and_then(Value::as_array) {
@@ -89,6 +90,15 @@ impl InvestigationPlan {
         tasks.extend(viewpoints.take(remaining));
         Self { engine_release_id, profile_version_id, knowledge_connection_id, tasks }
     }
+}
+
+pub(crate) fn step_limit(engine: Option<&Value>) -> usize {
+    engine.and_then(|value| value.get("steps")).and_then(Value::as_u64)
+        .unwrap_or(12).clamp(1, 100) as usize
+}
+
+pub(crate) fn replan_enabled(engine: Option<&Value>) -> bool {
+    engine.and_then(|value| value.get("replan")).and_then(Value::as_bool) == Some(true)
 }
 
 fn text_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -141,6 +151,15 @@ pub(super) async fn get_plan(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reserves_one_step_for_enabled_replan_without_eliminating_the_initial_plan() {
+        for (steps, enabled, expected_tasks) in [(2, true, 1), (2, false, 2), (1, true, 1)] {
+            let engine = json!({"steps":steps,"replan":enabled,"viewpoints":["入力","照合"]});
+            let plan = InvestigationPlan::build("確認", Some(3), None, None, Some(&engine), None);
+            assert_eq!(plan.tasks.len(), expected_tasks);
+        }
+    }
 
     #[test]
     fn prioritizes_matching_process_and_keeps_published_viewpoint_within_budget() {

@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Scripted JSON-RPC peer for the local investigation adapter test."""
+import json
+import re
+import sys
+
+
+def send(value):
+    print(json.dumps({"jsonrpc": "2.0", **value}), flush=True)
+
+
+def event(method, params):
+    send({"method": method, "params": params})
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialize":
+        send({"id": request["id"], "result": {}})
+    elif method == "thread/start":
+        send({"id": request["id"], "result": {"thread": {"id": "test-thread"}}})
+    elif method == "turn/start":
+        prompt = request["params"]["input"][0]["text"]
+        ids = dict((name, int(source_id)) for source_id, name in
+                   re.findall(r"### 資料 ID=(\d+) 名前=(\S+)", prompt))
+        assert {"screen.jsp", "Check.java", "schema.sql"} == set(ids)
+        second = prompt.startswith("補足調査です。")
+        ref = {"sourceId": ids["Check.java"], "line": 1}
+        output = {"resultKind": "insufficient_evidence", "evidence": [ref],
+                  "openQuestions": ["DB 定義との関係は未確認。"], "findings": []}
+        if second:
+            assert "DB 定義との関係は未確認。" in prompt
+            db = {"sourceId": ids["schema.sql"],
+                  "line": 99 if "invalid-supplement" in prompt else 1}
+            output = {
+                "resultKind": "findings_proposed", "openQuestions": [], "evidence": [ref],
+                "findings": [{"target": {"kind": "technical_asset", "label": "check_rule"},
+                              "impactState": "unknown", "openQuestions": [],
+                              "rationale": "Java の参照と DB 定義を確認。変更影響は人が確認する。",
+                              "evidence": [ref, db]}],
+            }
+        send({"id": request["id"], "result": {}})
+        event("item/started", {})
+        event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
+        event("turn/completed", {"turn": {"status": "completed"}})
