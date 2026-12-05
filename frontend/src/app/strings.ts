@@ -21,7 +21,7 @@ export const modeGate = {
   hint: 'モードは URL の ?mode=product または ?mode=demo、環境変数 VITE_MIWATASHI_MODE で切り替えます。',
 } as const
 
-export const demoScreenNotice = 'この画面のデータはデモ（ブラウザー内）です。実 API に接続しているのはローカル調査・ローカル資料・エンジン設計・Skill／MCP／Agent Studio・プラグイン市場と利用許可・メンバー・業務プロファイル・レビューと申請のみです。'
+export const demoScreenNotice = 'この画面のデータはデモ（ブラウザー内）です。実 API に接続しているのはローカル調査・ローカル資料・エンジン設計・Skill／MCP／Agent Studio・プラグイン市場と利用許可・メンバー・業務プロファイル・レビューと申請・Evals のみです。'
 
 export const apiErrorMessages: Record<ErrorCode, string> = {
   invalid_input: '入力内容を確認してください。',

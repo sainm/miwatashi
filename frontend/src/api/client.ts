@@ -10,6 +10,10 @@ import {
   engineReleaseSchema,
   engineSchema,
   engineValidationSchema,
+  evalCaseSchema,
+  evalCaseVersionSchema,
+  evalRunDetailSchema,
+  evalRunSchema,
   executionDetailSchema,
   executionSchema,
   findingSchema,
@@ -29,7 +33,7 @@ import {
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunArchive, RunEvent, RunReviewSubmission, SearchResult, SubmissionState, Target } from './schemas'
+import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, EvalCase, EvalCaseVersion, EvalRun, EvalRunDetail, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunArchive, RunEvent, RunReviewSubmission, SearchResult, SubmissionState, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
@@ -677,5 +681,69 @@ export async function decideRunReviewSubmission(
     },
     signal,
   })
+  return data
+}
+
+export async function listEvalCases(projectId: string, signal?: AbortSignal): Promise<EvalCase[]> {
+  const { data } = await send(`/api/projects/${projectId}/evals/cases`, { schema: z.array(evalCaseSchema), signal })
+  return data
+}
+
+export async function createEvalCase(
+  projectId: string,
+  input: { key: string; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<EvalCase>> {
+  const { status, data } = await send(`/api/projects/${projectId}/evals/cases`, {
+    method: 'POST',
+    schema: evalCaseSchema,
+    body: { requestId: input.requestId ?? newRequestId(), key: input.key },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function createEvalCaseVersion(
+  projectId: string,
+  caseId: number,
+  input: { objective: string; expected: Record<string, unknown>; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<EvalCaseVersion>> {
+  const { status, data } = await send(`/api/projects/${projectId}/evals/cases/${caseId}/versions`, {
+    method: 'POST',
+    schema: evalCaseVersionSchema,
+    body: { requestId: input.requestId ?? newRequestId(), objective: input.objective, expected: input.expected },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function listEvalRuns(projectId: string, signal?: AbortSignal): Promise<EvalRun[]> {
+  const { data } = await send(`/api/projects/${projectId}/evals/runs`, { schema: z.array(evalRunSchema), signal })
+  return data
+}
+
+export async function createEvalRun(
+  projectId: string,
+  input: { baselineReleaseId: number; comparisonReleaseId: number; runtimeProfile: string; caseVersionIds: number[]; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<EvalRun>> {
+  const { status, data } = await send(`/api/projects/${projectId}/evals/runs`, {
+    method: 'POST',
+    schema: evalRunSchema,
+    body: {
+      requestId: input.requestId ?? newRequestId(),
+      baselineReleaseId: input.baselineReleaseId,
+      comparisonReleaseId: input.comparisonReleaseId,
+      runtimeProfile: input.runtimeProfile,
+      caseVersionIds: input.caseVersionIds,
+    },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function getEvalRun(projectId: string, evalRunId: number, signal?: AbortSignal): Promise<EvalRunDetail> {
+  const { data } = await send(`/api/projects/${projectId}/evals/runs/${evalRunId}`, { schema: evalRunDetailSchema, signal })
   return data
 }

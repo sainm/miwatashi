@@ -348,6 +348,55 @@ export const findingEventPayloadSchema = z.object({
 })
 
 export type ErrorCode = z.infer<typeof errorCodeSchema>
+export const evalCaseSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  key: z.string(),
+  latestVersionId: positiveInteger.nullable(),
+  createdAt: timestamp,
+})
+
+export const evalCaseVersionSchema = z.object({
+  id: positiveInteger,
+  caseId: positiveInteger,
+  versionNo: positiveInteger,
+  objective: z.string(),
+  expected: jsonObject,
+  contentHash: z.string(),
+  publishedAt: timestamp,
+})
+
+export const evalRunStateSchema = z.enum(['queued', 'running', 'succeeded', 'failed'])
+
+export const evalRunSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  baselineReleaseId: positiveInteger,
+  comparisonReleaseId: positiveInteger,
+  runtimeProfile: z.string(),
+  state: evalRunStateSchema,
+  failureCode: z.string().nullable(),
+  createdAt: timestamp,
+  finishedAt: timestamp.nullable(),
+})
+
+export const evalResultStatusSchema = z.enum(['passed', 'failed', 'error', 'not_evaluated'])
+
+export const evalResultSchema = z.object({
+  id: positiveInteger,
+  evalRunId: positiveInteger,
+  caseVersionId: positiveInteger,
+  side: z.enum(['baseline', 'comparison']),
+  status: evalResultStatusSchema,
+  detail: jsonObject,
+  createdAt: timestamp,
+})
+
+export const evalRunDetailSchema = z.object({
+  evalRun: evalRunSchema,
+  results: z.array(evalResultSchema),
+})
+
 export type Health = z.infer<typeof healthSchema>
 export type Run = z.infer<typeof runSchema>
 export type EventSource = z.infer<typeof eventSourceSchema>
@@ -388,3 +437,10 @@ export type RunArchive = z.infer<typeof runArchiveSchema>
 export type RunReviewSubmission = z.infer<typeof runReviewSubmissionSchema>
 export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
 export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>
+export type EvalCase = z.infer<typeof evalCaseSchema>
+export type EvalCaseVersion = z.infer<typeof evalCaseVersionSchema>
+export type EvalRun = z.infer<typeof evalRunSchema>
+export type EvalRunState = z.infer<typeof evalRunStateSchema>
+export type EvalResult = z.infer<typeof evalResultSchema>
+export type EvalResultStatus = z.infer<typeof evalResultStatusSchema>
+export type EvalRunDetail = z.infer<typeof evalRunDetailSchema>

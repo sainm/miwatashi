@@ -15,7 +15,7 @@ import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel } from '../../ui/components'
 
 const title = 'レビュー・申請'
-const description = '調査的报告をアーカイブし、明示的に提出した申請を人が審査します。'
+const description = '調査の報告をアーカイブし、明示的に提出した申請を人が審査します。'
 const stateLabel: Record<SubmissionState, string> = { submitted: '審査待ち', approved: '承認済み', returned: '差戻し' }
 const stateTone: Record<SubmissionState, string> = { submitted: 'gold', approved: 'green', returned: 'red' }
 
