@@ -1,3 +1,4 @@
+mod assets;
 mod conversations;
 mod evals;
 mod knowledge;
@@ -43,6 +44,7 @@ async fn main() -> io::Result<()> {
         .route("/api/health", get(health))
         .merge(runs::router(state.clone()))
         .merge(registry::router(state.clone()))
+        .merge(assets::router(state.clone()))
         .merge(conversations::router(state.clone()))
         .merge(knowledge::router(state.clone()))
         .merge(evals::router(state));

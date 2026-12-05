@@ -1,7 +1,7 @@
 mod error;
 pub(crate) mod hash;
 mod models;
-mod store;
+pub(crate) mod store;
 mod validate;
 
 use axum::{

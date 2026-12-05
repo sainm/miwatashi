@@ -18,6 +18,7 @@ fn full_router(state: AppState) -> Router {
     Router::new()
         .merge(crate::runs::router(state.clone()))
         .merge(crate::registry::router(state.clone()))
+        .merge(crate::assets::router(state.clone()))
         .merge(crate::conversations::router(state.clone()))
         .merge(crate::knowledge::router(state.clone()))
         .merge(crate::evals::router(state))
@@ -257,6 +258,13 @@ async fn cleanup(harness: &Harness, project_id: &str) {
         "DELETE FROM local_sources WHERE project_id = $1",
         "DELETE FROM knowledge_submissions WHERE project_id = $1",
         "DELETE FROM knowledge_connections WHERE project_id = $1",
+        "DELETE FROM engine_release_assets WHERE asset_version_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1)",
+        "DELETE FROM asset_release_dependencies WHERE release_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1) OR depends_on_release_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1)",
+        "DELETE FROM asset_suggestions WHERE asset_id IN (SELECT id FROM assets WHERE project_id = $1)",
+        "DELETE FROM asset_trials WHERE asset_id IN (SELECT id FROM assets WHERE project_id = $1)",
+        "DELETE FROM asset_validations WHERE asset_id IN (SELECT id FROM assets WHERE project_id = $1)",
+        "DELETE FROM asset_releases WHERE asset_id IN (SELECT id FROM assets WHERE project_id = $1)",
+        "DELETE FROM assets WHERE project_id = $1",
         "DELETE FROM project_settings WHERE project_id = $1",
         "DELETE FROM projects WHERE id = $1",
     ];
@@ -1201,6 +1209,344 @@ async fn archive_submission_and_review_stay_separate() {
     .await
     .expect("events");
     assert_eq!(events, 4);
+
+    cleanup(&harness, &project_id).await;
+    cleanup(&harness, &other_project).await;
+}
+
+fn skill_draft() -> Value {
+    json!({
+        "name": "受付スキル",
+        "summary": "受付番号の根拠を整理する。",
+        "files": {
+            "SKILL.md": "---\nname: acceptance-skill\ndescription: 調査根拠を整理する。\n---\n\n# 調査スキル\n",
+            "references/観点.md": "# 確認観点\n"
+        }
+    })
+}
+
+fn agent_draft(skill_id: i64, version: i64) -> Value {
+    json!({
+        "name": "調査エージェント",
+        "summary": "資料を調べて所見を出す。",
+        "agent": { "model": "fixture-v1", "maxSteps": 12, "refs": [{ "id": skill_id, "version": version }] },
+        "files": {
+            "AGENT.md": "---\nname: investigation-agent\ndescription: 調査を行う。\n---\n\n# 調査エージェント\n"
+        }
+    })
+}
+
+#[tokio::test]
+async fn asset_drafts_validation_trials_and_releases() {
+    let harness = harness().await;
+    let project_id = unique_id("asset");
+    let other_project = unique_id("asset-other");
+    create_project(&harness, &project_id).await;
+    create_project(&harness, &other_project).await;
+    let assets_path = format!("/api/projects/{project_id}/assets");
+
+    let (status, asset) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({ "requestId": "asset-1", "kind": "skill", "name": "受付スキル", "draft": skill_draft() })),
+    )
+    .await;
+    assert_eq!(status, 201, "{asset}");
+    assert_eq!(asset["revision"], 1);
+    assert_eq!(asset["latestReleaseId"], Value::Null);
+    let asset_id = asset["id"].as_i64().expect("asset id");
+
+    let (status, resent) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({ "requestId": "asset-1", "kind": "skill", "name": "受付スキル", "draft": skill_draft() })),
+    )
+    .await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["id"], asset["id"]);
+
+    let (status, conflict) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({ "requestId": "asset-2", "kind": "skill", "name": "受付スキル", "draft": skill_draft() })),
+    )
+    .await;
+    assert_eq!(status, 409, "{conflict}");
+    assert_eq!(conflict["code"], "request_conflict");
+
+    let (status, invalid) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({ "requestId": "asset-3", "kind": "plugin", "name": "不正", "draft": skill_draft() })),
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    let (status, listed) = call(harness.address, "GET", &format!("{assets_path}?kind=skill"), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed.as_array().expect("array").len(), 1);
+    let (status, invalid) = call(harness.address, "GET", &format!("{assets_path}?kind=plugin"), None).await;
+    assert_eq!(status, 400, "{invalid}");
+
+    let asset_path = format!("{assets_path}/{asset_id}");
+    let (status, crossed) = call(
+        harness.address,
+        "GET",
+        &format!("/api/projects/{other_project}/assets/{asset_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "{crossed}");
+    assert_eq!(crossed["code"], "not_found");
+
+    let mut broken = skill_draft();
+    broken["files"]["SKILL.md"] = json!("# 見出しだけ\n");
+    let (status, patched) = call(
+        harness.address,
+        "PATCH",
+        &asset_path,
+        Some(json!({ "revision": 1, "draft": broken })),
+    )
+    .await;
+    assert_eq!(status, 200, "{patched}");
+    assert_eq!(patched["revision"], 2);
+
+    let (status, stale) = call(
+        harness.address,
+        "PATCH",
+        &asset_path,
+        Some(json!({ "revision": 1, "draft": skill_draft() })),
+    )
+    .await;
+    assert_eq!(status, 409, "{stale}");
+    assert_eq!(stale["code"], "revision_conflict");
+
+    let validations_path = format!("{asset_path}/validations");
+    let (status, failed) = call(harness.address, "POST", &validations_path, Some(json!({ "revision": 2 }))).await;
+    assert_eq!(status, 200, "{failed}");
+    assert_eq!(failed["result"], "failed");
+    assert!(!failed["detail"]["problems"].as_array().expect("problems").is_empty());
+
+    let (status, restored) = call(
+        harness.address,
+        "PATCH",
+        &asset_path,
+        Some(json!({ "revision": 2, "draft": skill_draft() })),
+    )
+    .await;
+    assert_eq!(status, 200, "{restored}");
+    assert_eq!(restored["revision"], 3);
+
+    let (status, passed) = call(harness.address, "POST", &validations_path, Some(json!({ "revision": 3 }))).await;
+    assert_eq!(status, 200, "{passed}");
+    assert_eq!(passed["result"], "passed");
+    assert_eq!(passed["detail"]["problems"], json!([]));
+    let content_hash = passed["contentHash"].as_str().expect("hash").to_owned();
+
+    let (status, stale) = call(harness.address, "POST", &validations_path, Some(json!({ "revision": 2 }))).await;
+    assert_eq!(status, 409, "{stale}");
+    assert_eq!(stale["code"], "revision_conflict");
+
+    // 隔離実行先は未接続のため、試行は blocked として記録される。
+    let trials_path = format!("{asset_path}/trials");
+    let (status, trial) = call(
+        harness.address,
+        "POST",
+        &trials_path,
+        Some(json!({ "revision": 3, "runtimeProfile": "codex", "input": "受付番号の必須確認" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{trial}");
+    assert_eq!(trial["result"], "blocked");
+    assert_eq!(trial["detail"]["reason"], "runtime_unconfigured");
+    assert_eq!(trial["contentHash"], content_hash.as_str());
+
+    let releases_path = format!("{asset_path}/releases");
+    let (status, blocked) = call(
+        harness.address,
+        "POST",
+        &releases_path,
+        Some(json!({ "requestId": "release-1", "revision": 3 })),
+    )
+    .await;
+    assert_eq!(status, 422, "{blocked}");
+    assert_eq!(blocked["code"], "invalid_transition");
+
+    // 隔離 worker での成功を再現する（実ランタイムの代替はしない）。
+    sqlx::query(
+        "INSERT INTO asset_trials (asset_id, revision, content_hash, runtime_profile, result, detail_json) VALUES ($1, 3, $2, 'isolated-worker', 'passed', '{}'::jsonb) ON CONFLICT (asset_id, revision, content_hash, runtime_profile) DO UPDATE SET result = 'passed'",
+    )
+    .bind(asset_id)
+    .bind(&content_hash)
+    .execute(harness.store.pool())
+    .await
+    .expect("trial");
+
+    let (status, unknown) = call(
+        harness.address,
+        "POST",
+        &releases_path,
+        Some(json!({ "requestId": "release-x", "revision": 3, "dependencyIds": [999_999] })),
+    )
+    .await;
+    assert_eq!(status, 404, "{unknown}");
+    assert_eq!(unknown["code"], "not_found");
+
+    let (status, release) = call(
+        harness.address,
+        "POST",
+        &releases_path,
+        Some(json!({ "requestId": "release-2", "revision": 3 })),
+    )
+    .await;
+    assert_eq!(status, 201, "{release}");
+    assert_eq!(release["releaseNo"], 1);
+    assert_eq!(release["revision"], 3);
+    assert_eq!(release["contentHash"], content_hash.as_str());
+    assert_eq!(release["dependencyIds"], json!([]));
+    let release_id = release["id"].as_i64().expect("release id");
+
+    let (status, resent) = call(
+        harness.address,
+        "POST",
+        &releases_path,
+        Some(json!({ "requestId": "release-2", "revision": 3 })),
+    )
+    .await;
+    assert_eq!(status, 201, "{resent}");
+    assert_eq!(resent["id"], release["id"]);
+
+    let (status, changed) = call(
+        harness.address,
+        "POST",
+        &releases_path,
+        Some(json!({ "requestId": "release-2", "revision": 3, "dependencyIds": [release_id] })),
+    )
+    .await;
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "request_conflict");
+
+    let (status, releases) = call(harness.address, "GET", &releases_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(releases.as_array().expect("array").len(), 1);
+
+    let (status, detail) = call(harness.address, "GET", &asset_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(detail["latestReleaseId"], release["id"]);
+
+    // 公開済み版は Engine の検証から参照できる。
+    let mut engine_draft = draft();
+    engine_draft["refs"] = json!([{ "id": asset_id, "version": 1 }]);
+    let (status, engine) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{project_id}/engines"),
+        Some(json!({ "requestId": "engine-1", "name": "標準エンジン", "draft": engine_draft })),
+    )
+    .await;
+    assert_eq!(status, 201, "{engine}");
+    let engine_id = engine["id"].as_i64().expect("engine id");
+    let (status, engine_validation) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{project_id}/engines/{engine_id}/validations"),
+        Some(json!({ "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{engine_validation}");
+    assert_eq!(engine_validation["result"], "passed");
+    assert_eq!(engine_validation["detail"]["assetVersionIds"], json!([release_id]));
+
+    // Agent は公開済みの依存版だけを参照できる。
+    let (status, agent) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({ "requestId": "agent-1", "kind": "agent", "name": "調査エージェント", "draft": agent_draft(asset_id, 1) })),
+    )
+    .await;
+    assert_eq!(status, 201, "{agent}");
+    let agent_id = agent["id"].as_i64().expect("agent id");
+    let (status, agent_validation) = call(
+        harness.address,
+        "POST",
+        &format!("{assets_path}/{agent_id}/validations"),
+        Some(json!({ "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{agent_validation}");
+    assert_eq!(agent_validation["result"], "passed");
+    assert_eq!(agent_validation["detail"]["dependencyIds"], json!([release_id]));
+
+    let (status, unpublished) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({ "requestId": "agent-2", "kind": "agent", "name": "未公開参照", "draft": agent_draft(asset_id, 9) })),
+    )
+    .await;
+    assert_eq!(status, 201, "{unpublished}");
+    let unpublished_id = unpublished["id"].as_i64().expect("agent id");
+    let (status, unpublished_validation) = call(
+        harness.address,
+        "POST",
+        &format!("{assets_path}/{unpublished_id}/validations"),
+        Some(json!({ "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{unpublished_validation}");
+    assert_eq!(unpublished_validation["result"], "failed");
+    assert_eq!(unpublished_validation["detail"]["dependencyIds"], json!([]));
+
+    // 草案生成は実行先未接続のため、受付けて失敗として記録する。
+    let suggestions_path = format!("{asset_path}/suggestions");
+    let (status, suggestion) = call(
+        harness.address,
+        "POST",
+        &suggestions_path,
+        Some(json!({ "requestId": "suggestion-1", "baseRevision": 3, "instruction": "観点に後続工程を追加する。" })),
+    )
+    .await;
+    assert_eq!(status, 202, "{suggestion}");
+    assert_eq!(suggestion["state"], "failed");
+    assert_eq!(suggestion["failureCode"], "runtime_unconfigured");
+    assert_eq!(suggestion["proposal"], Value::Null);
+    let suggestion_id = suggestion["id"].as_i64().expect("suggestion id");
+
+    let (status, fetched) = call(
+        harness.address,
+        "GET",
+        &format!("{suggestions_path}/{suggestion_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{fetched}");
+    assert_eq!(fetched["id"], suggestion["id"]);
+    assert!(fetched["finishedAt"].is_string());
+
+    let (status, stale) = call(
+        harness.address,
+        "POST",
+        &suggestions_path,
+        Some(json!({ "requestId": "suggestion-2", "baseRevision": 2, "instruction": "古い revision" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{stale}");
+    assert_eq!(stale["code"], "revision_conflict");
+
+    let (status, missing) = call(
+        harness.address,
+        "GET",
+        &format!("{suggestions_path}/{}", suggestion_id + 1000),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "{missing}");
 
     cleanup(&harness, &project_id).await;
     cleanup(&harness, &other_project).await;

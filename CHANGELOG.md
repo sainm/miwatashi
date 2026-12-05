@@ -11,6 +11,7 @@
 - アーカイブと審査 API: 報告のアーカイブ作成・一覧、申請の作成、プロジェクト別の申請一覧、審査の決定
 - 共通 HTTP 補助（`backend/src/support.rs`）と API 統合テスト（`backend/src/api_tests.rs`）
 - 製品モードのエンジン設計スタジオ（`frontend/src/features/studio/engine-product.tsx`）: 下書き保存、検証、公開、有効版の切替、エンジン作成、公開版との差分を実 API に接続
+- 制作資産 API（`backend/src/assets`）: Skill／MCP／Agent の一覧・作成・取得・下書き更新、形式検証、試行、版の公開と一覧、自然言語からの草案生成と取得の 11 操作
 
 ### 修正
 

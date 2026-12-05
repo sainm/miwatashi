@@ -827,7 +827,7 @@ async fn release_asset_ids(
     Ok(links)
 }
 
-async fn journal_entry(
+pub(crate) async fn journal_entry(
     transaction: &mut Transaction<'_, Postgres>,
     subject: &str,
     project_id: &str,
@@ -851,7 +851,7 @@ async fn journal_entry(
     }))
 }
 
-async fn record_request(
+pub(crate) async fn record_request(
     transaction: &mut Transaction<'_, Postgres>,
     subject: &str,
     project_id: &str,

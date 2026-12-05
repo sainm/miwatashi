@@ -194,3 +194,22 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 発見した不具合 | 公開成功の通知が、直後の再読み込みで消えて表示されない不具合を実機確認で検出し修正（通知の破棄をプロジェクト／エンジン切替時のみに限定） |
 | 残件 | Playwright 標準の Chromium（`chromium_headless_shell-1208`）は未取得。`npm test`（`tests/prototype.spec.ts`、デモモード）は本機 Chrome を使えば `CHROMIUM_PATH` で実行可能だが今回は未実行 |
 
+## 制作資産 API（Skill／MCP／Agent）（2026-12-05）
+
+`backend/src/assets`（`validate.rs`／`models.rs`／`store.rs`／`mod.rs`）を追加し、`main.rs` に接続した。契約 84 操作のうち制作資産の 11 操作（`listAssets`／`createAsset`／`getAsset`／`updateAsset`／`validateAsset`／`trialAsset`／`listAssetReleases`／`createAssetRelease`／`suggestAssetDraft`／`getAssetSuggestion`）を実装し、実 API は 59 操作から 70 操作になった。`cargo check --all-targets` は警告 0、`cargo test` は 62 件合格（既存 53 件＋`assets::validate` 7 件＋`assets::models` 1 件＋API 統合 1 件）。`MIWATASHI_TEST_DATABASE_URL` 未指定では全件失敗し、暗黙にスキップしない。
+
+| 検証項目 | 結果 |
+|---|---|
+| 作成と冪等性 | 合格。201／同一 requestId・同一内容再送 200／同 project・同 kind・同 name は 409、不正な `kind` は 400 `invalid_input` |
+| 一覧と取得 | 合格。`kind` フィルタ、不正な `kind` は 400、他 project の資産は 404 |
+| 下書き更新 | 合格。PATCH で revision 1→2、古い revision の指定は 409 `revision_conflict` |
+| 形式検証 | 合格。Skill は `SKILL.md` の frontmatter（`name` は英小文字・数字・ハイフン、`description` 必須）、MCP は `mode=author` で Tool 名の一意性・説明・`type: object` の input／output Schema・`src/` 実装、`mode=connection` で `endpoint`、Agent は `AGENT.md` の frontmatter と `agent.model`／`agent.maxSteps`（1〜100）／`agent.refs` を検査。files は相対パス・`..` 不可・内容非空・100 件以下。違反は `problems` に列挙し `passed=false` で保存 |
+| 検証の鮮度 | 合格。検証後に下書きを直すと release は 422 `stale_validation`、古い revision での検証は 409 `revision_conflict` |
+| 試行 | 合格。隔離実行ランタイムが未接続のため `result=blocked`／`detail.reason=runtime_unconfigured` を保存して 200 を返す。成功を暗黙に作らない |
+| 公開 | 合格。同一 revision・同一 `contentHash` の検証 `passed` と試行 `passed` の両方を要求。試行が `blocked` のままだと 422 `invalid_transition`。SQL で `passed` の試行を直接入れた条件では 201 で releaseNo 1 を発行し、同一 requestId 再送は同一 ID、`dependencyIds` を変えた再送は 409、未知の依存版は 404 |
+| 依存関係 | 合格。依存版は同一 project のみ。Engine の検証は `detail.assetVersionIds` に参照した資産版を記録し、Agent が公開版を参照すると `passed`、未公開版を参照すると `failed` |
+| 草案生成 | 合格。生成ランタイムが未接続のため `state=failed`／`failureCode=runtime_unconfigured` を保存して 202 を返す。`baseRevision` が現在の revision と違う場合は 409 `revision_conflict`、未知の suggestion は 404 |
+| イベント | 対象外。契約は制作資産のイベントを定めておらず、資産の履歴は `asset_validations`／`asset_trials`／`asset_releases`／`asset_suggestions` の各テーブルで追う（`run_events` は Run 専用） |
+| 画面 | 未接続。`#/skills`／`#/mcp`／`#/agents` の製品モードは次段階 |
+| 残件 | 隔離試行ワーカーと草案生成ランタイム（`blocked`／`failed` を成功へ変えないため公開はできない）、市場（5 操作）、メンバー（2）、プロファイル（4）、利用許可（3）の 14 操作 |
+
