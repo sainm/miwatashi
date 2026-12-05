@@ -7,6 +7,7 @@ import { ModeGate } from '../../app/mode-gate'
 import { isProductMode } from '../../app/mode'
 import { useRoute } from '../../app/store'
 import { formatDateTime, localKnowledgeText } from '../../app/strings'
+import { ExternalKnowledge } from './external-knowledge'
 import { Badge, Button, Empty, Field, LinkButton, Notice, PageHeader, Panel, SearchBox } from '../../ui/components'
 
 export function LocalKnowledge({ projectId, explorer = false }: { projectId?: string; explorer?: boolean }) {
@@ -116,7 +117,7 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
 
   return <>
     <PageHeader title={explorer ? 'ナレッジ探索' : localKnowledgeText.title} description={localKnowledgeText.description} actions={<Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localKnowledgeText.reload}</Button>}/>
-    {explorer && <Notice>この画面で検索できるのはプロジェクトに取り込んだ資料です。外部ナレッジの接続と版はプロジェクトで確認できます。</Notice>}
+    {explorer && <ExternalKnowledge key={projectId} projectId={projectId}/>}
     <div className="page-grid management-layout">
       <div className="side-stack">
         <Panel title={localKnowledgeText.listTitle} icon={Database} action={<Badge tone="blue">{sources.length} {localKnowledgeText.count}</Badge>}>

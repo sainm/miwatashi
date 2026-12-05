@@ -1,14 +1,15 @@
 mod error;
 mod models;
+mod search;
 mod store;
 
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::runs::{AppState, ProjectQuery};
@@ -130,6 +131,55 @@ async fn create_snapshot(
         }
         SnapshotOutcome::Missing => Err(support::not_found("接続が見つかりません。").into()),
     }
+}
+
+#[derive(Deserialize)]
+struct SearchRequest {
+    query: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchBody {
+    snapshot_id: i64,
+    snapshot_key: String,
+    state: &'static str,
+    unavailable_reason: Option<&'static str>,
+    hits: Vec<search::Hit>,
+}
+
+async fn search_snapshot(
+    State(state): State<AppState>,
+    Path((project_id, connection_id, snapshot_id)): Path<(String, String, String)>,
+    support::JsonBody(request): support::JsonBody<SearchRequest>,
+) -> Result<impl axum::response::IntoResponse, KnowledgeError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    let connection_id = support::parse_id(&connection_id, "connectionId")?;
+    let snapshot_id = support::parse_id(&snapshot_id, "snapshotId")?;
+    let query = request.query.trim();
+    support::validate_required_text(query, 500, "query")?;
+    authorize(&state, &project_id, &support::READ_ROLES).await?;
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT c.kind, c.ref_key, s.snapshot_key
+         FROM knowledge_connections c JOIN knowledge_snapshots s ON s.connection_id = c.id
+         WHERE c.project_id = $1 AND c.id = $2 AND s.id = $3",
+    ).bind(&project_id).bind(connection_id).bind(snapshot_id)
+        .fetch_optional(state.store.pool()).await?;
+    let (kind, key, snapshot_key) = row.ok_or_else(|| support::not_found("スナップショットが見つかりません。"))?;
+    let result = if kind != "external_kb" {
+        Err(search::Failure::Unconfigured)
+    } else {
+        match search::Binding::configured(&project_id, &key) {
+            Ok(binding) => binding.search(&snapshot_key, query).await,
+            Err(error) => Err(error),
+        }
+    };
+    let (state, unavailable_reason, hits) = match result {
+        Ok(hits) if hits.is_empty() => ("no_match", None, hits),
+        Ok(hits) => ("matched", None, hits),
+        Err(error) => ("source_unavailable", Some(error.code()), Vec::new()),
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(SearchBody { snapshot_id, snapshot_key, state, unavailable_reason, hits })))
 }
 
 async fn add_external_evidence(
@@ -262,6 +312,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots",
             get(list_snapshots).post(create_snapshot),
+        )
+        .route(
+            "/api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots/{snapshotId}/search",
+            post(search_snapshot),
         )
         .route("/api/runs/{id}/external-evidence", post(add_external_evidence))
         .route(

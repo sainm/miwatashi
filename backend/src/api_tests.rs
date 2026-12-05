@@ -551,6 +551,23 @@ async fn knowledge_connection_snapshot_evidence_and_review() {
     assert_eq!(status, 200);
     assert_eq!(snapshots.as_array().expect("array").len(), 1);
 
+    let search_path = format!(
+        "/api/projects/{project_id}/knowledge/connections/{connection_id}/snapshots/{snapshot_id}/search"
+    );
+    let search_request = json!({"query":"入力チェック"});
+    let (status, result) = call(harness.address, "POST", &search_path, Some(search_request.clone())).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["snapshotId"], snapshot_id);
+    assert_eq!(result["state"], "source_unavailable");
+    assert_eq!(result["unavailableReason"], "mcp_unconfigured");
+    assert_eq!(result["hits"], json!([]));
+
+    let wrong_scope = format!("/api/projects/{project_id}/knowledge/connections/999999999/snapshots/{snapshot_id}/search");
+    let (status, _) = call(harness.address, "POST", &wrong_scope, Some(search_request)).await;
+    assert_eq!(status, 404);
+    let (status, _) = call(harness.address, "POST", &search_path, Some(json!({"query":"   "}))).await;
+    assert_eq!(status, 400);
+
     let run_id = create_run(&harness, &project_id, "run-1").await;
     let evidence_path = format!("/api/runs/{run_id}/external-evidence?projectId={project_id}");
     let (status, evidence) = call(

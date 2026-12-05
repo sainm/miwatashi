@@ -473,10 +473,27 @@ export const preferencesSchema = z.object({
 
 export const knowledgeConnectionSchema = z.object({
   id: z.number().int().positive(),
+  kind: z.enum(['external_kb', 'snapshot_import']),
   refKey: z.string(),
   displayName: z.string(),
   state: z.string(),
 })
+
+export const externalKnowledgeSearchSchema = z.object({
+  snapshotId: positiveInteger,
+  snapshotKey: z.string(),
+  state: z.enum(['matched', 'no_match', 'source_unavailable']),
+  unavailableReason: z.string().nullable(),
+  hits: z.array(z.object({
+    sourceId: z.string(),
+    title: z.string(),
+    locator: z.string(),
+    excerpt: z.string(),
+  })).max(20),
+}).refine(({ state, hits, unavailableReason }) => state === 'matched'
+  ? hits.length > 0 && unavailableReason === null
+  : hits.length === 0 && (state === 'no_match' ? unavailableReason === null : !!unavailableReason))
+export type ExternalKnowledgeSearch = z.infer<typeof externalKnowledgeSearchSchema>
 
 export const knowledgeSnapshotSchema = z.object({
   id: z.number().int().positive(),

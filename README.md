@@ -36,7 +36,7 @@ miwatashi/
 | 調査画面の改善 | `frontend/src/features/investigation/` |
 | ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
 | エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
-| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 86 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
+| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 87 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
 | Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
 
 npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。
@@ -52,7 +52,8 @@ CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、�
 - OpenUI の Steps、Accordion、Tag、Table、TextCallout を、製品の調査計画、Chat の Run 要約、影響所見と根拠に使用します。
 - 新規 Run は登録済みの Engine と業務プロファイルの版を固定します。Profile の `domains[].processes[]` と公開済み Engine の観点から、質問に関連する工程を優先した計画を表示し、実行入力へ渡します。Dashboard では最新の完了済み実行の領域・工程を集計します。
 - Engine で「調査中の計画修正を許可」を有効にすると、残り工程枠と時間があり、初回に一部の根拠と未確認事項がある場合だけ、Codex が同じ資料版で 1 回補足調査します。追加の有効な引用が所見に結び付かなければ初回結果を残します。新しい外部資料の取得や工程グラフの書き換えは行いません。
-- 市場で許可された公開版を Engine に参照し、検証・公開・実行受付・実行開始時に許可を確認できます。公開 Skill の指示は Codex の調査入力に反映します。AI 草案と Skill／Agent の試行にはサーバーの Codex 設定が必要です。Agent の依存ツール実行と外部ナレッジの検索は今後の実装範囲です。
+- 市場で許可された公開版を Engine に参照し、検証・公開・実行受付・実行開始時に許可を確認できます。公開 Skill の指示は Codex の調査入力に反映します。AI 草案と Skill／Agent の試行にはサーバーの Codex 設定が必要です。Agent の依存ツール実行は今後の実装範囲です。
+- 製品の「ナレッジ探索」から、登録済み外部接続と固定 Snapshot を選び、読み取り専用 MCP で検索できます。検索成功の無命中と取得不可は区別します。設定・合成資料での確認手順は [外部ナレッジ検索](docs/EXTERNAL_KNOWLEDGE_MCP_ja.md) を参照してください。
 - MCP author の試行は Linux の Bubblewrap と名前空間、およびシステムの Node.js または Python を使用します。隔離を開始できない環境では試行がブロックされます。既存の企業環境への接続は既定で行いません。
 - Evals は同一ランタイム上で二つの Engine 版を比較します。要求したプロファイルと実際のアダプターが異なる場合は実行を失敗として記録します。
 

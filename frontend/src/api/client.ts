@@ -20,6 +20,7 @@ import {
   healthSchema,
   investigationPlanSchema,
   investigationDashboardSchema,
+  externalKnowledgeSearchSchema,
   knowledgeConnectionSchema,
   knowledgeSnapshotSchema,
   messageSchema,
@@ -797,6 +798,12 @@ export async function listKnowledgeSnapshots(projectId: string, connectionId: nu
   })).data
 }
 
+
+export async function searchExternalKnowledge(projectId: string, connectionId: number, snapshotId: number, query: string, signal?: AbortSignal) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/knowledge/connections/${connectionId}/snapshots/${snapshotId}/search`, {
+    method: 'POST', body: { query }, schema: externalKnowledgeSearchSchema, signal,
+  })).data
+}
 
 export async function createProject(body: { projectId: string; displayName: string; requestId: string }) {
   return (await send('/api/projects', { method: 'POST', body, schema: projectSchema })).data

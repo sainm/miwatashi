@@ -1817,6 +1817,64 @@ paths:
           $ref: '#/components/responses/ExternalCallFailed'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots/{snapshotId}/search:
+    post:
+      tags: [knowledge]
+      operationId: searchKnowledgeSnapshot
+      summary: 登録済みの固定 Snapshot を読み取り専用 MCP で検索
+      description: 検索語は URL や検索履歴に保存しない。接続障害は成功した無命中と区別する。
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/ConnectionIdPath'
+        - name: snapshotId
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        '200':
+          description: 検索結果・無命中・取得不可のいずれか
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshotId, snapshotKey, state, unavailableReason, hits]
+                properties:
+                  snapshotId: { type: integer, format: int64 }
+                  snapshotKey: { type: string }
+                  state: { type: string, enum: [matched, no_match, source_unavailable] }
+                  unavailableReason:
+                    type: [string, 'null']
+                    enum: [mcp_unconfigured, mcp_unavailable, mcp_timeout, mcp_invalid_response, mcp_busy, null]
+                  hits:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [sourceId, title, locator, excerpt]
+                      properties:
+                        sourceId: { type: string, maxLength: 200 }
+                        title: { type: string, maxLength: 200 }
+                        locator: { type: string, maxLength: 400 }
+                        excerpt: { type: string, maxLength: 4000 }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/runs/{runId}/external-evidence:
     post:
       tags: [knowledge]

@@ -438,3 +438,7 @@ Rust 1.90.0・PostgreSQL 18.4 で `cargo test --locked --manifest-path backend/C
 - オプション無効、工程枠不足、無命中、資料取得不可は補足開始条件を満たさない。
 
 モデル API、外部 Knowledge MCP、実 CIS 資料は使用していない。
+
+## 外部ナレッジ MCP 検索
+
+PostgreSQL 18.4 で Rust 108 件、Playwright の原型テスト 11 件、フロントエンドビルドが合格。さらに製品モードのブラウザーから Rust API と合成 stdio MCP を通し、同じ入力で命中、検索成功 0 件、取得不可の 3/3 を確認した。固定版、出典位置、`Cache-Control: no-store` を確認。Rust テストでは、別版応答の拒否、接続に属さない Snapshot の拒否、未設定を無命中と混同しないことも確認した。実企業 KB、Graph 探索、Run への外部根拠保存は未検証。
