@@ -505,8 +505,8 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
                 </>}
             </>}
             {kind === 'agent' && <>
-              <Field label="モデル参照"><input value={agent.model} onChange={event => edit({ agent: { ...agent, model: event.target.value } })}/></Field>
-              <Field label="最大ステップ数"><input type="number" min={1} max={100} value={agent.maxSteps} onChange={event => edit({ agent: { ...agent, maxSteps: Number(event.target.value) } })}/></Field>
+              <Field label="モデル参照" hint="codex は接続先の既定モデル。別名を指定した場合は運用者の設定と一致する必要があります。"><input value={agent.model} onChange={event => edit({ agent: { ...agent, model: event.target.value } })}/></Field>
+              <Field label="最大ステップ数" hint="調査の補足実行にも適用します。この接続では公開 Skill のみを読み込み、MCP は自動実行しません。"><input type="number" min={1} max={100} value={agent.maxSteps} onChange={event => edit({ agent: { ...agent, maxSteps: Number(event.target.value) } })}/></Field>
               <div className="asset-refs"><h3>利用する公開版</h3>
                 {refOptions.length ? refOptions.map(option => <Field label={`${text(option.asset.draft.name) || option.asset.name} の利用版`} key={option.asset.id}>
                   <select value={agent.refs.find(ref => ref.id === option.asset.id)?.version ?? ''} onChange={event => {

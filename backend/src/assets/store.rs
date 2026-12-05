@@ -295,7 +295,7 @@ pub async fn create_validation(
     let mut dependency_ids = Vec::new();
     for (dependency_asset_id, release_no) in check.refs.clone() {
         let resolved: Option<i64> = sqlx::query_scalar(
-            "SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3",
+            "SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3 AND a.kind IN ('skill', 'mcp')",
         )
         .bind(project_id)
         .bind(dependency_asset_id)
@@ -306,7 +306,7 @@ pub async fn create_validation(
             Some(release_id) => dependency_ids.push(release_id),
             None => check
                 .problems
-                .push("存在する公開版の Skill／MCP／Agent を参照してください。".to_owned()),
+                .push("存在する公開版の Skill／MCP を参照してください。".to_owned()),
         }
     }
     dependency_ids.sort_unstable();
@@ -326,6 +326,31 @@ pub async fn create_validation(
     let record = validation_from_row(row);
     transaction.commit().await?;
     Ok(ValidationOutcome::Saved(record))
+}
+
+pub async fn resolve_trial_skills(
+    pool: &PgPool, project_id: &str, refs: &[(i64, i64)], mut remaining: usize,
+) -> Result<Option<Vec<crate::runs::engine_assets::PublishedSkill>>, sqlx::Error> {
+    let mut skills = std::collections::BTreeMap::new();
+    for (asset_id, version) in refs {
+        let row = sqlx::query(
+            "SELECT r.id, a.name, r.content_json #>> '{files,SKILL.md}' AS instruction
+             FROM asset_releases r JOIN assets a ON a.id = r.asset_id
+             WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3 AND a.kind = 'skill'",
+        ).bind(project_id).bind(asset_id).bind(version).fetch_optional(pool).await?;
+        let Some(row) = row else { return Ok(None) };
+        let id: i64 = row.get("id");
+        if skills.contains_key(&id) {
+            continue;
+        }
+        let value: Option<String> = row.get("instruction");
+        let Some(instruction) = value.filter(|text| !text.trim().is_empty() && text.len() <= remaining) else {
+            return Ok(None);
+        };
+        remaining -= instruction.len();
+        skills.insert(id, crate::runs::engine_assets::PublishedSkill { release_id: id, name: row.get("name"), instruction });
+    }
+    Ok(Some(skills.into_values().collect()))
 }
 
 /// 試行結果を保存する。実行先の判定は呼び出し側が行う。
@@ -448,18 +473,18 @@ pub async fn create_release(
     }
     let content_hash = crate::registry::hash::content_hash(&asset.draft);
     // 公開は検証と試行の両方が同じ revision・同じ内容で成功していることを再検査する。
-    let validated: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM asset_validations WHERE asset_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed')",
+    let validation: Option<Value> = sqlx::query_scalar(
+        "SELECT detail_json FROM asset_validations WHERE asset_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed'",
     )
     .bind(asset_id)
     .bind(revision)
     .bind(&content_hash)
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await?;
-    if !validated {
+    let Some(validation) = validation else {
         transaction.rollback().await?;
         return Ok(ReleaseOutcome::StaleValidation);
-    }
+    };
     let trialed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM asset_trials WHERE asset_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed')",
     )
@@ -486,6 +511,14 @@ pub async fn create_release(
         if count as usize != ids.len() {
             transaction.rollback().await?;
             return Ok(ReleaseOutcome::UnknownDependency);
+        }
+    }
+    if asset.kind == "agent" {
+        let expected = validation.get("dependencyIds").and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(Value::as_i64).collect::<Vec<_>>());
+        if expected.as_deref() != Some(ids.as_slice()) {
+            transaction.rollback().await?;
+            return Ok(ReleaseOutcome::StaleValidation);
         }
     }
     let release_no: i32 =

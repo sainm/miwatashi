@@ -2167,8 +2167,8 @@ async fn plugin_grants_follow_approved_releases() {
     assert_eq!(status, 201, "{release}");
     let engine_release = release["id"].as_i64().expect("release id");
     let resolved = crate::runs::engine_assets::load(harness.store.pool(), &project_id, engine_release).await.unwrap();
-    assert!(matches!(resolved, crate::runs::engine_assets::ReleaseAssets::Ready(skills)
-        if skills.len() == 1 && skills[0].release_id == asset_version_id));
+    assert!(matches!(resolved, crate::runs::engine_assets::ReleaseAssets::Ready(assets)
+        if assets.skills.len() == 1 && assets.skills[0].release_id == asset_version_id && assets.agent.is_none()));
 
     let (status, resent) = call(harness.address, "POST", &grants_path, Some(body)).await;
     assert_eq!(status, 200, "{resent}");

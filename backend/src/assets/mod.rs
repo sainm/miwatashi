@@ -173,7 +173,7 @@ async fn trial_asset(
     }
     let report = match (&*asset.kind, state.adapter.as_ref()) {
         ("skill" | "agent", Some(adapter)) if adapter.mode() == "connected" => {
-            trial::run_model(adapter, &asset.kind, &asset.draft, &request.input, &request.runtime_profile).await
+            trial::run_model(adapter, state.store.pool(), &project_id, &asset.kind, &asset.draft, &request.input, &request.runtime_profile).await
         }
         _ => trial::run(&asset.kind, &asset.draft, &request.input, &request.runtime_profile).await,
     };

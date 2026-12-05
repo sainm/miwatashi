@@ -1248,7 +1248,7 @@ mod tests {
         };
         let claimed = store.claim_execution().await.expect("claim").expect("claimed");
         let input = ExecutionInput {
-            skills: Vec::new(),
+            assets: Default::default(),
             plan: Default::default(),
             run_id,
             execution_id: claimed.id,

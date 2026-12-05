@@ -106,6 +106,8 @@ pub async fn run(kind: &str, draft: &Value, input: &str, runtime_profile: &str) 
 
 pub async fn run_model(
     adapter: &crate::runtime::Adapter,
+    pool: &sqlx::PgPool,
+    project_id: &str,
     kind: &str,
     draft: &Value,
     input: &str,
@@ -122,23 +124,42 @@ pub async fn run_model(
             result: "blocked", detail: json!({ "reason": "runtime_profile_mismatch", "runtimeProfile": runtime_profile }),
         };
     }
-    if !super::validate::inspect(kind, draft).refs.is_empty() {
-        return TrialReport {
-            result: "blocked", detail: json!({ "reason": "dependencies_unavailable", "runtimeProfile": runtime_profile }),
-        };
+    let check = super::validate::inspect(kind, draft);
+    let blocked = |reason: &str| TrialReport {
+        result: "blocked", detail: json!({ "reason": reason, "runtimeProfile": runtime_profile }),
+    };
+    if !check.problems.is_empty() || instruction.len() > 32_000 || check.refs.len() > 32 {
+        return blocked("descriptor_invalid");
     }
+    if kind == "agent" {
+        let model = draft["agent"]["model"].as_str().unwrap_or_default().trim();
+        if !adapter.accepts_agent_model(model) {
+            return blocked("agent_model_unavailable");
+        }
+    }
+    let skills = match super::store::resolve_trial_skills(pool, project_id, &check.refs, 32_000 - instruction.len()).await {
+        Ok(Some(skills)) => skills,
+        Ok(None) => return blocked("dependencies_unavailable"),
+        Err(_) => return TrialReport {
+            result: "failed", detail: json!({ "reason": "storage_failed", "runtimeProfile": runtime_profile }),
+        },
+    };
     let started = Instant::now();
     let schema = json!({
         "type": "object", "properties": { "answer": { "type": "string" } },
         "required": ["answer"], "additionalProperties": false
     });
-    let response = adapter.generate_json(
-        &format!("以下の指示を使って入力への応答を作成してください。実行ツールや外部サービスを使わないでください。\n指示: {instruction}\n入力: {input}"),
+    let response = adapter.generate_text_only_json(
+        &format!(
+            "以下の指示を使って入力への応答を作成してください。実行ツールや外部サービスを使わないでください。\n指示: {}",
+            json!({ "instruction": instruction, "skills": skills, "input": input }),
+        ),
         &schema,
     ).await;
     let mut detail = json!({
         "runtimeProfile": runtime_profile, "adapterVersion": adapter.version(),
         "durationMs": started.elapsed().as_millis() as u64,
+        "dependencyIds": skills.iter().map(|skill| skill.release_id).collect::<Vec<_>>(),
     });
     let result = match response {
         Ok(value) => match value.get("answer").and_then(Value::as_str).filter(|answer| !answer.trim().is_empty()) {

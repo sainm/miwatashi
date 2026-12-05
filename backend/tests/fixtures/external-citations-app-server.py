@@ -17,11 +17,37 @@ for frame in sys.stdin:
     method = req["method"]
     if method == "initialize":
         send(id=req["id"], result={})
+    elif method == "config/read":
+        assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
+        send(id=req["id"], result={"config": {"mcp_servers": {}}})
     elif method == "thread/start":
         assert req["params"]["sandbox"] == "read-only"
         send(id=req["id"], result={"thread": {"id": "synthetic-citations"}})
     elif method == "turn/start":
         prompt = req["params"]["input"][0]["text"]
+        if "answer" in req["params"]["outputSchema"].get("properties", {}):
+            if "MIWATASHI_AGENT_V1" in prompt:
+                assert "MIWATASHI_SKILL_V1" in prompt and "MIWATASHI_SKILL_V2" not in prompt
+            send(id=req["id"], result={})
+            send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps({"answer": "合成試行成功"})}})
+            send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
+        if "agent-profile-acceptance" in prompt or "agent-profile-disallowed-item" in prompt:
+            assert "MIWATASHI_AGENT_V1" in prompt and "MIWATASHI_SKILL_V1" in prompt and "MIWATASHI_SKILL_V2" not in prompt
+            assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
+            send(id=req["id"], result={})
+            if "agent-profile-disallowed-item" in prompt:
+                # Simulates a runtime violation; no real tool or command is submitted or invoked.
+                send(method="item/started", params={"item": {"type": "mcpToolCall"}})
+                continue
+            output = {
+                "resultKind": "insufficient_evidence", "openQuestions": ["固定 Agent 版と Skill 版を受領しました。"],
+                "evidence": [], "findings": [],
+            }
+            send(method="item/started", params={"item": {"type": "reasoning"}})
+            send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
         quotes = [json.loads(line) for line in prompt.splitlines()
                   if line.startswith('{') and '"contentHash"' in line and '"snapshotKey"' in line]
         refs = [{"sourceId": quote["sourceId"], "line": 1} for quote in quotes]

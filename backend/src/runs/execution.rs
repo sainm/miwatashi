@@ -332,11 +332,11 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
             return;
         }
     };
-    let skills = if let Some(release) = &claimed.engine {
+    let assets = if let Some(release) = &claimed.engine {
         use super::engine_assets::{ReleaseAssets, load};
         let result = load(state.store.pool(), &claimed.project_id, release.release_id).await;
         let failure = match result {
-            Ok(ReleaseAssets::Ready(skills)) => Ok(skills),
+            Ok(ReleaseAssets::Ready(assets)) => Ok(assets),
             Ok(ReleaseAssets::PluginUnauthorized) => Err("plugin_unauthorized"),
             Ok(ReleaseAssets::UnsupportedAsset) => Err("engine_asset_unsupported"),
             Err(error) => {
@@ -345,7 +345,7 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
             }
         };
         match failure {
-            Ok(skills) => skills,
+            Ok(assets) => assets,
             Err(code) => {
                 watcher.abort();
                 let _ = state.store.settle_execution(claimed.run_id, claimed.id, Some(code)).await;
@@ -353,10 +353,10 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
             }
         }
     } else {
-        Vec::new()
+        Default::default()
     };
     let input = ExecutionInput {
-        skills,
+        assets,
         plan,
         run_id: claimed.run_id,
         execution_id: claimed.id,

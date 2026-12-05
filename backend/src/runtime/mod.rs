@@ -41,7 +41,7 @@ pub struct EngineSpec {
 }
 
 pub struct ExecutionInput {
-    pub(crate) skills: Vec<crate::runs::engine_assets::PublishedSkill>,
+    pub(crate) assets: crate::runs::engine_assets::ResolvedAssets,
     pub(crate) plan: crate::runs::plan::InvestigationPlan,
     pub run_id: i64,
     pub execution_id: i64,
@@ -120,6 +120,7 @@ pub enum ExecutionFailure {
     Timeout,
     Interrupted,
     InvalidOutput,
+    UnsupportedAsset,
     StorageFailed,
 }
 
@@ -130,6 +131,7 @@ impl ExecutionFailure {
             Self::Timeout => "engine_timeout",
             Self::Interrupted => "engine_interrupted",
             Self::InvalidOutput => "engine_invalid_output",
+            Self::UnsupportedAsset => "engine_asset_unsupported",
             Self::StorageFailed => "storage_failed",
         }
     }
@@ -293,14 +295,30 @@ impl Adapter {
         }
     }
 
+    pub(crate) fn accepts_agent_model(&self, name: &str) -> bool {
+        match self {
+            Self::Codex(adapter) => adapter.accepts_agent_model(name),
+            _ => false,
+        }
+    }
+
     pub async fn generate_json(
         &self,
         prompt: &str,
         schema: &serde_json::Value,
     ) -> Result<serde_json::Value, ExecutionFailure> {
         match self {
-            Self::Codex(adapter) => adapter.generate_json(prompt, schema).await,
+            Self::Codex(adapter) => adapter.generate_json(prompt, schema, false).await,
             Self::Fixture(_) | Self::Failures(_) => Err(ExecutionFailure::Unavailable),
+        }
+    }
+
+    pub(crate) async fn generate_text_only_json(
+        &self, prompt: &str, schema: &serde_json::Value,
+    ) -> Result<serde_json::Value, ExecutionFailure> {
+        match self {
+            Self::Codex(adapter) => adapter.generate_json(prompt, schema, true).await,
+            _ => Err(ExecutionFailure::Unavailable),
         }
     }
 
@@ -310,6 +328,9 @@ impl Adapter {
         progress: &ProgressSink,
         cancellation: &CancellationSignal,
     ) -> Result<ExecutionOutput, ExecutionFailure> {
+        if input.assets.agent.is_some() && !matches!(self, Self::Codex(_)) {
+            return Err(ExecutionFailure::UnsupportedAsset);
+        }
         match self {
             Self::Fixture(adapter) => adapter.execute(input, progress, cancellation).await,
             Self::Failures(adapter) => adapter.execute(input, progress, cancellation).await,

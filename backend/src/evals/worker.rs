@@ -113,8 +113,8 @@ async fn evaluate(
         }
     };
     use crate::runs::engine_assets::{ReleaseAssets, load};
-    let skills = match load(pool, &claimed.project_id, release_id).await {
-        Ok(ReleaseAssets::Ready(skills)) => skills,
+    let assets = match load(pool, &claimed.project_id, release_id).await {
+        Ok(ReleaseAssets::Ready(assets)) => assets,
         Ok(ReleaseAssets::PluginUnauthorized) => return ("error", with_reason(base, "plugin_unauthorized", "市場資産の利用許可が無効です。")),
         Ok(ReleaseAssets::UnsupportedAsset) => return ("error", with_reason(base, "engine_asset_unsupported", "この実行先では利用できない資産です。")),
         Err(error) => {
@@ -138,7 +138,7 @@ async fn evaluate(
     let cancellation = CancellationSignal::new();
     let (progress, stages) = ProgressSink::recording(cancellation.clone());
     let input = ExecutionInput {
-        skills,
+        assets,
         plan: Default::default(),
         run_id: 0,
         execution_id: 0,

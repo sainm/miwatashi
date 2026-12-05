@@ -127,6 +127,14 @@ flowchart TD
 
 **Studio 失敗条件**　生成・検証・試行の失敗をそれぞれ保存し、次のクリックで暗黙に成功へ変えない。未許可のネットワーク、CPU／時間・出力上限、入出力不正、実行先障害は分類して表示。使用者が試行を認めた対象と対象 revision を追えるようにする。公開後の実行では配備と呼出先 ID をサーバーで解決し、一般向け公開は行わない。
 
+#### 公開 Agent の正式調査への組み込み
+
+- 接続モードでは、Engine が固定した **1 件の公開 Agent** を、既存の調査モデルの方針として適用する。別の Agent プロセスを生成しない。Agent の公開 Skill 依存版を同じ入力に添え、草案や最新版に置き換えない。
+- Agent の試行は同じプロジェクトの公開 Skill だけを指定版で解決する。公開時に依存版 ID が検証結果と完全一致する必要がある。実行時も公開内容と依存表を照合する。市場 Agent の非公開依存は暗黙で取得しない。市場の各依存は Engine に明示的に追加された有効な許可が必要。
+- `codex` は運用者が指定した既定のモデル参照。別のモデル名は運用設定に一致する場合だけ許可する。Agent の上限は Engine 側の補足調査条件を緩和しない。
+- Agent の方針と依存 Skill は非証拠。現在はテキスト専用の接続とし、シェル・接続済みアプリ・MCP の自動利用を無効化する。起動時に有効な MCP が残っている場合や、想定外のツール通知が発生した場合は所見を保存しない。一般の MCP 資産の隔離実行・外部 Agent への委譲は別の実行経路として未実装。
+- ローカル検証: `MIWATASHI_EXECUTION_ADAPTER=codex`、`MIWATASHI_CODEX_BIN=<絶対パス>/backend/tests/fixtures/external-citations-app-server.py` とした製品モードで `node scripts/verify-agent-profile.mjs`。実企業サービスや実モデルを呼び出さない。
+
 ### P09 Evals
 
 - `publishEvalCase` は同じ case ID に新しい不変 version を保存。入力目的と判定条件を含める。 `createEvalRun` で baseline、comparison、runtimeProfile、ケース版の集合を固定。
