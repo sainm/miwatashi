@@ -2462,3 +2462,132 @@ async fn profiles_are_listed_and_created() {
     cleanup(&harness, &other_project).await;
     cleanup(&harness, &project_id).await;
 }
+
+#[tokio::test]
+async fn profile_versions_are_published_and_referenced() {
+    let harness = harness().await;
+    let project_id = unique_id("pver");
+    let other_project = unique_id("pver-other");
+    create_project(&harness, &project_id).await;
+    create_project(&harness, &other_project).await;
+    let profiles_path = format!("/api/projects/{project_id}/profiles");
+
+    let (status, profile) = call(
+        harness.address,
+        "POST",
+        &profiles_path,
+        Some(json!({ "requestId": "profile-1", "key": "cis", "name": "CIS 接続" })),
+    )
+    .await;
+    assert_eq!(status, 201, "{profile}");
+    let profile_id = profile["id"].as_i64().expect("profile id");
+    let versions_path = format!("{profiles_path}/{profile_id}/versions");
+
+    let (status, listed) = call(harness.address, "GET", &versions_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed.as_array().expect("array").len(), 0);
+
+    let content = json!({ "endpoint": "https://cis.example.test", "scopes": ["read"] });
+    let body = json!({ "requestId": "version-1", "content": content });
+    let (status, version) = call(harness.address, "POST", &versions_path, Some(body.clone())).await;
+    assert_eq!(status, 201, "{version}");
+    assert_eq!(version["profileId"], profile_id);
+    assert_eq!(version["versionNo"], 1);
+    assert_eq!(version["content"]["endpoint"], "https://cis.example.test");
+    assert_eq!(version["contentHash"].as_str().expect("hash").len(), 64);
+    assert!(version["publishedAt"].is_string());
+    let version_id = version["id"].as_i64().expect("version id");
+
+    // 契約に 200 の再送応答がないため、再送も 201 で同じ版を返す。
+    let (status, resent) = call(harness.address, "POST", &versions_path, Some(body)).await;
+    assert_eq!(status, 201, "{resent}");
+    assert_eq!(resent["id"], version["id"]);
+    assert_eq!(resent["versionNo"], 1);
+
+    let (status, changed) = call(
+        harness.address,
+        "POST",
+        &versions_path,
+        Some(json!({ "requestId": "version-1", "content": { "endpoint": "https://other.example.test" } })),
+    )
+    .await;
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "request_conflict");
+
+    let (status, invalid) = call(
+        harness.address,
+        "POST",
+        &versions_path,
+        Some(json!({ "requestId": "version-2", "content": [] })),
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    let (status, second) = call(
+        harness.address,
+        "POST",
+        &versions_path,
+        Some(json!({ "requestId": "version-3", "content": { "endpoint": "https://cis.example.test/v2" } })),
+    )
+    .await;
+    assert_eq!(status, 201, "{second}");
+    assert_eq!(second["versionNo"], 2);
+    let second_id = second["id"].as_i64().expect("version id");
+
+    let (status, listed) = call(harness.address, "GET", &versions_path, None).await;
+    assert_eq!(status, 200);
+    let versions = listed.as_array().expect("array");
+    assert_eq!(versions.len(), 2, "{listed}");
+    assert_eq!(versions[0]["versionNo"], 2);
+    assert_eq!(versions[1]["versionNo"], 1);
+
+    // 一覧の最新版は採番した版を指す。
+    let (status, profiles) = call(harness.address, "GET", &profiles_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(profiles[0]["latestVersionId"], second_id);
+
+    // 公開した版はプロジェクト設定から参照できる。
+    let (status, settings) = call(
+        harness.address,
+        "GET",
+        &format!("/api/projects/{project_id}/settings"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{settings}");
+    let revision = settings["revision"].as_i64().expect("revision");
+    let (status, updated) = call(
+        harness.address,
+        "PUT",
+        &format!("/api/projects/{project_id}/settings"),
+        Some(json!({ "revision": revision, "profileVersionId": version_id })),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["profileVersionId"], version_id);
+
+    // 未知のプロファイルと他プロジェクトは 404。
+    let (status, missing) = call(
+        harness.address,
+        "GET",
+        &format!("{profiles_path}/{}/versions", profile_id + 100_000),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "{missing}");
+    assert_eq!(missing["code"], "not_found");
+
+    let (status, crossed) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{other_project}/profiles/{profile_id}/versions"),
+        Some(json!({ "requestId": "version-4", "content": { "endpoint": "https://cis.example.test" } })),
+    )
+    .await;
+    assert_eq!(status, 404, "{crossed}");
+    assert_eq!(crossed["code"], "not_found");
+
+    cleanup(&harness, &other_project).await;
+    cleanup(&harness, &project_id).await;
+}

@@ -11,12 +11,16 @@ pub const OPERATION_CREATE_ENGINE: &str = "engines.create";
 pub const OPERATION_CREATE_RELEASE: &str = "engines.releases.create";
 pub const OPERATION_ADD_MEMBER: &str = "projects.members.add";
 pub const OPERATION_CREATE_PROFILE: &str = "profiles.create";
+pub const OPERATION_CREATE_PROFILE_VERSION: &str = "profiles.versions.create";
 
 const PROJECT_COLUMNS: &str = "p.id, p.display_name, p.revision, p.created_at, p.updated_at";
 const PROJECT_ROLES: &str = "COALESCE((SELECT array_agg(m.role ORDER BY m.role) FROM project_members m WHERE m.project_id = p.id AND m.subject_id = $1), ARRAY[]::text[]) AS roles";
 const MEMBER_COLUMNS: &str = "m.project_id, m.subject_id, m.role, s.display_name";
 const PROFILE_COLUMNS: &str = "p.id, p.project_id, p.\"key\", p.name, (SELECT v.id FROM profile_versions v WHERE v.profile_id = p.id ORDER BY v.version_no DESC LIMIT 1) AS latest_version_id";
 const PROFILE_RETURN: &str = "id, project_id, \"key\", name";
+const PROFILE_VERSION_COLUMNS: &str =
+    "v.id, v.profile_id, v.version_no, v.content_json, v.content_hash, v.published_at";
+const PROFILE_VERSION_RETURN: &str = "id, profile_id, version_no, content_json, content_hash, published_at";
 const ENGINE_COLUMNS: &str = "e.id, e.project_id, e.name, e.draft_json, e.revision, e.created_at, e.updated_at";
 const ENGINE_RETURN: &str = "id, project_id, name, draft_json, revision, created_at, updated_at";
 const VALIDATION_COLUMNS: &str =
@@ -51,6 +55,15 @@ pub struct ProfileRecord {
     pub key: String,
     pub name: String,
     pub latest_version_id: Option<i64>,
+}
+
+pub struct ProfileVersionRecord {
+    pub id: i64,
+    pub profile_id: i64,
+    pub version_no: i32,
+    pub content: Value,
+    pub content_hash: String,
+    pub published_at: DateTime<Utc>,
 }
 
 pub struct SettingsRecord {
@@ -121,6 +134,13 @@ pub enum ProfileOutcome {
     Created(ProfileRecord),
     Existing(ProfileRecord),
     Conflict,
+}
+
+pub enum ProfileVersionOutcome {
+    Created(ProfileVersionRecord),
+    Existing(ProfileVersionRecord),
+    Conflict,
+    Missing,
 }
 
 pub enum SettingsOutcome {
@@ -341,6 +361,96 @@ pub async fn create_profile(
     .await?;
     transaction.commit().await?;
     Ok(ProfileOutcome::Created(record))
+}
+
+pub async fn list_profile_versions(
+    pool: &PgPool,
+    project_id: &str,
+    profile_id: i64,
+) -> Result<Option<Vec<ProfileVersionRecord>>, sqlx::Error> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM profiles WHERE id = $1 AND project_id = $2)")
+        .bind(profile_id)
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?;
+    if !exists {
+        return Ok(None);
+    }
+    let rows = sqlx::query(&format!(
+        "SELECT {PROFILE_VERSION_COLUMNS} FROM profile_versions v WHERE v.profile_id = $1 ORDER BY v.version_no DESC"
+    ))
+    .bind(profile_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(Some(rows.into_iter().map(profile_version_from_row).collect()))
+}
+
+/// プロファイルの新しい版を公開する。版番号は採番し、内容は不変で保存する。
+pub async fn create_profile_version(
+    pool: &PgPool,
+    subject: &str,
+    project_id: &str,
+    profile_id: i64,
+    request_id: &str,
+    request_hash: &str,
+    content: &Value,
+) -> Result<ProfileVersionOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    if let Some((stored_hash, resource_id)) =
+        journal_entry(&mut transaction, subject, project_id, OPERATION_CREATE_PROFILE_VERSION, request_id).await?
+    {
+        transaction.rollback().await?;
+        if stored_hash != request_hash {
+            return Ok(ProfileVersionOutcome::Conflict);
+        }
+        let Some(version_id) = resource_id else {
+            return Ok(ProfileVersionOutcome::Missing);
+        };
+        let mut connection = pool.acquire().await?;
+        return Ok(match profile_version_record(&mut connection, profile_id, version_id).await? {
+            Some(record) => ProfileVersionOutcome::Existing(record),
+            None => ProfileVersionOutcome::Missing,
+        });
+    }
+    // 採番を直列化するため、プロファイル行をロックする。
+    let locked = sqlx::query("SELECT id FROM profiles WHERE id = $1 AND project_id = $2 FOR UPDATE")
+        .bind(profile_id)
+        .bind(project_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    if locked.is_none() {
+        transaction.rollback().await?;
+        return Ok(ProfileVersionOutcome::Missing);
+    }
+    let version_no: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(version_no), 0) + 1 FROM profile_versions WHERE profile_id = $1",
+    )
+    .bind(profile_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    let content_hash = hash::content_hash(content);
+    let row = sqlx::query(&format!(
+        "INSERT INTO profile_versions (profile_id, version_no, content_json, content_hash) VALUES ($1, $2, $3, $4) RETURNING {PROFILE_VERSION_RETURN}"
+    ))
+    .bind(profile_id)
+    .bind(version_no)
+    .bind(content)
+    .bind(&content_hash)
+    .fetch_one(&mut *transaction)
+    .await?;
+    let record = profile_version_from_row(row);
+    record_request(
+        &mut transaction,
+        subject,
+        project_id,
+        OPERATION_CREATE_PROFILE_VERSION,
+        request_id,
+        request_hash,
+        Some(record.id),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(ProfileVersionOutcome::Created(record))
 }
 
 pub async fn create_project(
@@ -1109,6 +1219,21 @@ fn member_from_row(row: PgRow) -> ProjectMemberRecord {
     }
 }
 
+async fn profile_version_record(
+    connection: &mut PgConnection,
+    profile_id: i64,
+    version_id: i64,
+) -> Result<Option<ProfileVersionRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {PROFILE_VERSION_COLUMNS} FROM profile_versions v WHERE v.id = $1 AND v.profile_id = $2"
+    ))
+    .bind(version_id)
+    .bind(profile_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(row.map(profile_version_from_row))
+}
+
 fn profile_from_row(row: PgRow) -> ProfileRecord {
     ProfileRecord {
         id: row.get("id"),
@@ -1117,6 +1242,17 @@ fn profile_from_row(row: PgRow) -> ProfileRecord {
         name: row.get("name"),
         // 作成直後の行には最新版の列がないため、無い場合は null として扱う。
         latest_version_id: row.try_get::<Option<i64>, _>("latest_version_id").ok().flatten(),
+    }
+}
+
+fn profile_version_from_row(row: PgRow) -> ProfileVersionRecord {
+    ProfileVersionRecord {
+        id: row.get("id"),
+        profile_id: row.get("profile_id"),
+        version_no: row.get("version_no"),
+        content: row.get("content_json"),
+        content_hash: row.get("content_hash"),
+        published_at: row.get("published_at"),
     }
 }
 

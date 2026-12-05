@@ -273,3 +273,19 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 画面 | 未接続 |
 | 残件 | プロファイル版の 2 操作（`listProfileVersions`／`createProfileVersion`）が未実装 |
 
+## プロファイル版 API と契約の全操作（2026-12-05）
+
+`backend/src/registry` に `listProfileVersions`／`createProfileVersion` の 2 操作を追加した。これで契約 84 操作のすべてに実 API があり、実 API は 82 操作から 84 操作になった。`cargo check --all-targets` は警告 0、`cargo test` は 80 件合格（既存 78 件＋`registry::models` 1 件＋API 統合 1 件）。
+
+| 検証項目 | 結果 |
+|---|---|
+| 版の一覧 | 合格。公開直後は 0 件、2 件公開後は `versionNo` の降順で 2 件。プロファイルが存在しない場合は 404、他プロジェクトのプロファイルは 404 |
+| 版の公開 | 合格。201 で `versionNo` を採番（1→2）、`contentHash` は 64 桁、`publishedAt` を保存。`content` が配列のときは 400 `invalid_input` |
+| 冪等性 | 合格。同一 requestId・同一内容再送は 201 で同じ版を返す（契約に 200 の再送応答がないため）。同一 requestId で内容を変えると 409 `request_conflict` |
+| 採番の直列化 | プロファイル行を `FOR UPDATE` でロックしてから `MAX(version_no) + 1` を採番 |
+| 最新版との整合 | 合格。プロファイル一覧の `latestVersionId` が採番した最新の版を指す |
+| 設定からの参照 | 合格。公開した版を `PUT /api/projects/{projectId}/settings` の `profileVersionId` に指定でき、設定に保存される |
+| 権限 | 公開は author 以上、一覧は reader 以上 |
+| 画面 | 未接続 |
+| 残件 | 契約上の未実装は 0。画面接続（制作資産・市場・利用許可・メンバー・プロファイル）、隔離試行ワーカー、草案生成ランタイム、Evals 実行ワーカー、報告の Markdown 出力、正式 KB 反映は未実装 |
+

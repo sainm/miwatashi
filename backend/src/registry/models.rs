@@ -3,7 +3,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::store::{
-    EngineRecord, ProfileRecord, ProjectMemberRecord, ProjectRecord, ReleaseRecord, SettingsRecord, ValidationRecord,
+    EngineRecord, ProfileRecord, ProfileVersionRecord, ProjectMemberRecord, ProjectRecord, ReleaseRecord,
+    SettingsRecord, ValidationRecord,
 };
 
 pub fn timestamp(value: DateTime<Utc>) -> String {
@@ -205,6 +206,33 @@ impl From<ProfileRecord> for ProfileBody {
     }
 }
 
+#[derive(Serialize)]
+pub struct ProfileVersionBody {
+    pub id: i64,
+    #[serde(rename = "profileId")]
+    pub profile_id: i64,
+    #[serde(rename = "versionNo")]
+    pub version_no: i32,
+    pub content: Value,
+    #[serde(rename = "contentHash")]
+    pub content_hash: String,
+    #[serde(rename = "publishedAt")]
+    pub published_at: String,
+}
+
+impl From<ProfileVersionRecord> for ProfileVersionBody {
+    fn from(record: ProfileVersionRecord) -> Self {
+        Self {
+            id: record.id,
+            profile_id: record.profile_id,
+            version_no: record.version_no,
+            content: record.content,
+            content_hash: record.content_hash,
+            published_at: timestamp(record.published_at),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct CreateProjectRequest {
     #[serde(rename = "projectId")]
@@ -271,6 +299,13 @@ pub struct CreateProfileRequest {
     pub name: String,
 }
 
+#[derive(Deserialize)]
+pub struct CreateProfileVersionRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub content: Value,
+}
+
 fn nullable_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
@@ -321,5 +356,13 @@ mod tests {
             serde_json::from_str(r#"{"requestId":"r-1","key":"cis","name":"CIS 接続"}"#).expect("body");
         assert_eq!(request.key, "cis");
         assert_eq!(request.name, "CIS 接続");
+    }
+
+    #[test]
+    fn profile_version_request_reads_content() {
+        let request: CreateProfileVersionRequest =
+            serde_json::from_str(r#"{"requestId":"r-1","content":{"endpoint":"https://example.test"}}"#).expect("body");
+        assert_eq!(request.request_id, "r-1");
+        assert_eq!(request.content["endpoint"], "https://example.test");
     }
 }

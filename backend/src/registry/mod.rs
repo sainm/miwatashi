@@ -17,13 +17,14 @@ use serde_json::{Value, json};
 use crate::runs::{ApiError, AppState};
 use error::RegistryError;
 use models::{
-    AddProjectMemberRequest, CreateEngineRequest, CreateProfileRequest, CreateProjectRequest, CreateReleaseRequest,
-    EngineBody, ProfileBody, ProjectBody, ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest,
-    UpdateSettingsRequest, ValidateRevisionRequest, ValidationBody,
+    AddProjectMemberRequest, CreateEngineRequest, CreateProfileRequest, CreateProfileVersionRequest,
+    CreateProjectRequest, CreateReleaseRequest, EngineBody, ProfileBody, ProfileVersionBody, ProjectBody,
+    ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest, UpdateSettingsRequest,
+    ValidateRevisionRequest, ValidationBody,
 };
 use store::{
-    EngineOutcome, EnginePatchOutcome, MemberOutcome, ProfileOutcome, ProjectOutcome, ReleaseOutcome,
-    SettingsOutcome, SettingsPatch, ValidationOutcome,
+    EngineOutcome, EnginePatchOutcome, MemberOutcome, ProfileOutcome, ProfileVersionOutcome, ProjectOutcome,
+    ReleaseOutcome, SettingsOutcome, SettingsPatch, ValidationOutcome,
 };
 
 const SUBJECT_ID: &str = "local-user";
@@ -31,6 +32,7 @@ const MAX_NAME_CHARS: usize = 160;
 const MAX_KEY_CHARS: usize = 100;
 const MAX_SUBJECT_CHARS: usize = 100;
 const MAX_DRAFT_BYTES: usize = 262_144;
+const MAX_CONTENT_BYTES: usize = 262_144;
 const MAX_ASSET_VERSIONS: usize = 100;
 const READ_ROLES: [&str; 5] = ["reader", "investigator", "author", "reviewer", "admin"];
 const AUTHOR_ROLES: [&str; 1] = ["author"];
@@ -134,6 +136,16 @@ fn validate_key(value: &str) -> Result<(), RegistryError> {
     }
     if value.chars().count() > MAX_KEY_CHARS {
         return Err(invalid_input(format!("key は {MAX_KEY_CHARS} 文字以内で指定してください。")));
+    }
+    Ok(())
+}
+
+fn validate_content(content: &Value) -> Result<(), RegistryError> {
+    if !content.is_object() {
+        return Err(invalid_input("content はオブジェクトで指定してください。"));
+    }
+    if hash::canonical(content).len() > MAX_CONTENT_BYTES {
+        return Err(invalid_input("content は 256 KiB 以下にしてください。"));
     }
     Ok(())
 }
@@ -309,6 +321,57 @@ async fn create_profile(
         )
         .with_code("request_conflict")
         .into()),
+    }
+}
+
+async fn list_profile_versions(
+    State(state): State<AppState>,
+    Path((project_id, profile_id)): Path<(String, String)>,
+) -> Result<Json<Vec<ProfileVersionBody>>, RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    let profile_id = parse_id(&profile_id, "profileId")?;
+    authorize(&state, &project_id, &READ_ROLES).await?;
+    match store::list_profile_versions(state.store.pool(), &project_id, profile_id).await? {
+        Some(records) => Ok(Json(records.into_iter().map(ProfileVersionBody::from).collect())),
+        None => Err(not_found("プロファイルが見つかりません。")),
+    }
+}
+
+async fn create_profile_version(
+    State(state): State<AppState>,
+    Path((project_id, profile_id)): Path<(String, String)>,
+    JsonBody(request): JsonBody<CreateProfileVersionRequest>,
+) -> Result<(StatusCode, Json<ProfileVersionBody>), RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    let profile_id = parse_id(&profile_id, "profileId")?;
+    validate_identifier(&request.request_id, "requestId")?;
+    validate_content(&request.content)?;
+    authorize(&state, &project_id, &AUTHOR_ROLES).await?;
+    let request_hash = hash::content_hash(&json!({
+        "profileId": profile_id,
+        "content": request.content,
+    }));
+    match store::create_profile_version(
+        state.store.pool(),
+        SUBJECT_ID,
+        &project_id,
+        profile_id,
+        &request.request_id,
+        &request_hash,
+        &request.content,
+    )
+    .await?
+    {
+        // 契約に 200 の再送応答がないため、同一内容の再送も 201 で同じ版を返す。
+        ProfileVersionOutcome::Created(record) | ProfileVersionOutcome::Existing(record) => {
+            Ok((StatusCode::CREATED, Json(ProfileVersionBody::from(record))))
+        }
+        ProfileVersionOutcome::Conflict => Err(ApiError::conflict(
+            "同じ requestId で異なる内容が送信されました。",
+        )
+        .with_code("request_conflict")
+        .into()),
+        ProfileVersionOutcome::Missing => Err(not_found("プロファイルが見つかりません。")),
     }
 }
 
@@ -512,6 +575,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{projectId}/profiles",
             get(list_profiles).post(create_profile),
+        )
+        .route(
+            "/api/projects/{projectId}/profiles/{profileId}/versions",
+            get(list_profile_versions).post(create_profile_version),
         )
         .route(
             "/api/projects/{projectId}/settings",

@@ -16,6 +16,7 @@
 - 利用許可 API（`backend/src/market`）: プロジェクト単位の許可の一覧・付与・状態変更の 3 操作。付与には配布版が要求する能力への同意が必要で、状態変更の履歴を `plugin_grant_events` に残す
 - メンバー API（`backend/src/registry`）: プロジェクトメンバーの一覧と追加の 2 操作。存在しない利用者は自動作成せず 404 を返す
 - プロファイル API（`backend/src/registry`）: プロファイルの一覧と作成の 2 操作。`key` はプロジェクト内で一意
+- プロファイル版 API（`backend/src/registry`）: 版の一覧と公開の 2 操作。版番号を採番して不変の内容と `contentHash` を保存し、設定の `profileVersionId` から参照できる。契約 84 操作のすべてに実 API がある
 
 ### 修正
 
