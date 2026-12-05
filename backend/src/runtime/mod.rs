@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use crate::runs::Store;
 
 pub const MAX_SOURCES_PER_EXECUTION: usize = 32;
+pub const MAX_EXTERNAL_EVIDENCE_PER_EXECUTION: usize = 8;
 pub const MAX_FINDINGS: usize = 10;
 pub const MAX_EVIDENCE_PER_FINDING: usize = 20;
 pub const MAX_OPEN_QUESTIONS: usize = 10;
@@ -48,11 +49,25 @@ pub struct ExecutionInput {
     pub title: String,
     pub objective: String,
     pub pinned_source_ids: Vec<i64>,
+    pub external_evidence: Vec<PinnedExternalEvidence>,
     pub engine: Option<EngineSpec>,
 }
 
+#[derive(Debug)]
+pub struct PinnedExternalEvidence {
+    pub id: i64,
+    pub snapshot_id: i64,
+    pub snapshot_key: String,
+    pub source_id: String,
+    pub locator: String,
+    pub excerpt: String,
+    pub content_hash: String,
+}
+
+// Internal prompt IDs: positive for a local source version, negative for a
+// verified external quote. For external quotes line=1 denotes the whole quote.
 #[derive(Clone, Copy)]
-pub struct LocalEvidenceRef {
+pub struct EvidenceRef {
     pub source_id: i64,
     pub line: i64,
 }
@@ -72,12 +87,12 @@ impl ExaminedScope {
         }
     }
 
-    pub fn covers(&self, reference: &LocalEvidenceRef) -> bool {
+    pub fn covers(&self, reference: &EvidenceRef) -> bool {
         reference.source_id == self.source_id && reference.line >= 1 && reference.line <= self.lines
     }
 }
 
-pub fn scope_covers(scopes: &[ExaminedScope], reference: &LocalEvidenceRef) -> bool {
+pub fn scope_covers(scopes: &[ExaminedScope], reference: &EvidenceRef) -> bool {
     scopes.iter().any(|scope| scope.covers(reference))
 }
 
@@ -86,13 +101,13 @@ pub struct FindingDraft {
     pub impact_state: String,
     pub rationale: String,
     pub open_questions: Vec<String>,
-    pub evidence_refs: Vec<LocalEvidenceRef>,
+    pub evidence_refs: Vec<EvidenceRef>,
 }
 
 pub struct ExecutionOutput {
     pub result_kind: String,
     pub findings: Vec<FindingDraft>,
-    pub evidence_refs: Vec<LocalEvidenceRef>,
+    pub evidence_refs: Vec<EvidenceRef>,
     pub examined_scopes: Vec<String>,
     /// 出典として引用してよい範囲。保存時の再検証に使う。
     pub evidence_scopes: Vec<ExaminedScope>,

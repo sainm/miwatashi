@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use crate::runtime::{ExecutionOutput, LocalEvidenceRef, scope_covers};
+use crate::runtime::{ExecutionOutput, EvidenceRef, scope_covers};
 
 const IMPACT_STATES: [&str; 4] = ["impact", "no_impact", "unknown", "not_examined"];
 const MAX_CONDITION_ITEMS: usize = 20;
@@ -252,7 +252,7 @@ fn verified_evidence(output: &ExecutionOutput, pinned_source_ids: &[i64]) -> Vec
         .iter()
         .chain(output.findings.iter().flat_map(|draft| draft.evidence_refs.iter()))
         .copied()
-        .collect::<Vec<LocalEvidenceRef>>();
+        .collect::<Vec<EvidenceRef>>();
     references.sort_by_key(|reference| (reference.source_id, reference.line));
     references.dedup_by_key(|reference| (reference.source_id, reference.line));
     references
@@ -299,7 +299,7 @@ mod tests {
     use super::*;
     use crate::runtime::{ExaminedScope, FindingDraft, Target};
 
-    fn output(findings: Vec<FindingDraft>, evidence_refs: Vec<LocalEvidenceRef>, scopes: Vec<ExaminedScope>) -> ExecutionOutput {
+    fn output(findings: Vec<FindingDraft>, evidence_refs: Vec<EvidenceRef>, scopes: Vec<ExaminedScope>) -> ExecutionOutput {
         ExecutionOutput {
             result_kind: "findings_proposed".to_owned(),
             findings,
@@ -310,7 +310,7 @@ mod tests {
         }
     }
 
-    fn finding(impact_state: &str, asset_ref: Option<&str>, refs: Vec<LocalEvidenceRef>) -> FindingDraft {
+    fn finding(impact_state: &str, asset_ref: Option<&str>, refs: Vec<EvidenceRef>) -> FindingDraft {
         FindingDraft {
             target: Target {
                 kind: "business_process".to_owned(),
@@ -370,7 +370,7 @@ mod tests {
             "allowedImpactStates": ["impact"],
         }))
         .expect("parse");
-        let reference = LocalEvidenceRef { source_id: 7, line: 2 };
+        let reference = EvidenceRef { source_id: 7, line: 2 };
         let judged = judge(
             &expectation,
             &output(
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn unmet_condition_fails_with_reason() {
         let expectation = parse(&json!({ "minVerifiedEvidence": 2, "allowedImpactStates": ["impact"] })).expect("parse");
-        let reference = LocalEvidenceRef { source_id: 7, line: 2 };
+        let reference = EvidenceRef { source_id: 7, line: 2 };
         let judged = judge(
             &expectation,
             &output(
@@ -407,9 +407,9 @@ mod tests {
     #[test]
     fn evidence_outside_scope_or_pinned_sources_is_not_verified() {
         let expectation = parse(&json!({ "minVerifiedEvidence": 2 })).expect("parse");
-        let in_scope = LocalEvidenceRef { source_id: 7, line: 2 };
-        let out_of_scope = LocalEvidenceRef { source_id: 7, line: 99 };
-        let not_pinned = LocalEvidenceRef { source_id: 8, line: 1 };
+        let in_scope = EvidenceRef { source_id: 7, line: 2 };
+        let out_of_scope = EvidenceRef { source_id: 7, line: 99 };
+        let not_pinned = EvidenceRef { source_id: 8, line: 1 };
         let judged = judge(
             &expectation,
             &output(

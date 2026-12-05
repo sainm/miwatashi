@@ -7,7 +7,7 @@ use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use super::store::append_event;
 use super::{Store, sources};
 use crate::runtime::{
-    EngineSpec, ExaminedScope, ExecutionOutput, FindingDraft, LocalEvidenceRef, Target, MAX_EVIDENCE_PER_FINDING,
+    EngineSpec, ExaminedScope, PinnedExternalEvidence, MAX_EXTERNAL_EVIDENCE_PER_EXECUTION, ExecutionOutput, FindingDraft, EvidenceRef, Target, MAX_EVIDENCE_PER_FINDING,
     MAX_FINDINGS, MAX_OPEN_QUESTIONS, MAX_OPEN_QUESTION_CHARS, MAX_RATIONALE_CHARS, MAX_SOURCES_PER_EXECUTION,
     scope_covers,
 };
@@ -25,6 +25,7 @@ pub struct ExecutionRecord {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub source_ids: Vec<i64>,
+    pub external_evidence_ids: Vec<i64>,
 }
 
 pub struct FindingRecord {
@@ -54,6 +55,7 @@ pub struct ClaimedExecution {
     pub title: String,
     pub objective: String,
     pub source_ids: Vec<i64>,
+    pub external_evidence: Vec<PinnedExternalEvidence>,
     pub engine: Option<EngineSpec>,
 }
 
@@ -66,6 +68,7 @@ pub struct AdapterInfo {
 /// 既存の実行と、その実行が要求されたときの資料指定。
 pub struct ExecutionRequest {
     pub record: ExecutionRecord,
+    pub include_verified_external_evidence: bool,
     pub source_ids: Option<Vec<i64>>,
 }
 
@@ -85,6 +88,7 @@ pub enum EnqueueOutcome {
     Missing,
     Active,
     PluginUnauthorized,
+    ExternalEvidenceUnavailable,
 }
 
 pub enum CancelOutcome {
@@ -110,9 +114,9 @@ pub enum FindingOutcome {
     Rejected,
 }
 
-const EXECUTION_COLUMNS: &str = "e.id, e.run_id, e.status, e.mode, e.adapter, e.adapter_version, e.result_kind, e.failure_code, e.queued_at, e.started_at, e.finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = e.id), ARRAY[]::bigint[]) AS source_ids";
+const EXECUTION_COLUMNS: &str = "e.id, e.run_id, e.status, e.mode, e.adapter, e.adapter_version, e.result_kind, e.failure_code, e.queued_at, e.started_at, e.finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = e.id), ARRAY[]::bigint[]) AS source_ids, COALESCE((SELECT array_agg(x.evidence_id ORDER BY x.evidence_id) FROM execution_external_evidence x WHERE x.execution_id = e.id), ARRAY[]::bigint[]) AS external_evidence_ids";
 const EXECUTION_FROM: &str = "FROM run_executions e";
-const EXECUTION_RETURN: &str = "id, run_id, status, mode, adapter, adapter_version, result_kind, failure_code, queued_at, started_at, finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = run_executions.id), ARRAY[]::bigint[]) AS source_ids";
+const EXECUTION_RETURN: &str = "id, run_id, status, mode, adapter, adapter_version, result_kind, failure_code, queued_at, started_at, finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = run_executions.id), ARRAY[]::bigint[]) AS source_ids, ARRAY[]::bigint[] AS external_evidence_ids";
 pub(crate) const FINDING_COLUMNS: &str = "f.id, f.run_id, f.execution_id, f.target_json, f.impact_state, f.rationale, f.open_questions_json, f.review_state, f.revision, f.confirmed_at, COALESCE((SELECT array_agg(fe.evidence_sequence ORDER BY fe.evidence_sequence) FROM finding_evidence fe WHERE fe.run_id = f.run_id AND fe.finding_id = f.id), ARRAY[]::integer[]) AS evidence_sequences";
 pub(crate) const FINDING_FROM: &str = "FROM run_findings f";
 
@@ -130,6 +134,7 @@ fn execution_from_row(row: PgRow) -> ExecutionRecord {
         started_at: row.get("started_at"),
         finished_at: row.get("finished_at"),
         source_ids: row.get("source_ids"),
+        external_evidence_ids: row.get("external_evidence_ids"),
     }
 }
 
@@ -189,7 +194,7 @@ impl Store {
         source_ids: Option<&[i64]>,
         adapter: &AdapterInfo,
     ) -> Result<EnqueueOutcome, sqlx::Error> {
-        self.enqueue_with_engine(project_id, run_id, request_id, source_ids, adapter, None)
+        self.enqueue_with_engine(project_id, run_id, request_id, source_ids, adapter, None, false)
             .await
     }
 
@@ -218,6 +223,7 @@ impl Store {
         };
         Ok(Some(ExecutionRequest {
             record: execution_from_row(row),
+            include_verified_external_evidence: stored["includeVerifiedExternalEvidence"].as_bool().unwrap_or(false),
             source_ids,
         }))
     }
@@ -230,8 +236,12 @@ impl Store {
         source_ids: Option<&[i64]>,
         adapter: &AdapterInfo,
         engine_release_id: Option<i64>,
+        include_verified_external_evidence: bool,
     ) -> Result<EnqueueOutcome, sqlx::Error> {
-        let spec = json!({ "sourceIds": source_ids, "engineReleaseId": engine_release_id });
+        let spec = json!({
+            "sourceIds": source_ids, "engineReleaseId": engine_release_id,
+            "includeVerifiedExternalEvidence": include_verified_external_evidence,
+        });
         let mut transaction = self.pool().begin().await?;
         let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
             .bind(run_id)
@@ -255,7 +265,9 @@ impl Store {
             transaction.rollback().await?;
             // 冪等判定は依頼内容（資料指定）だけで行う。Engine 版は実行時に解決する設定なので、
             // 公開版を切り替えたあとの再送を衝突扱いにしない。
-            return Ok(if stored.get("sourceIds") == spec.get("sourceIds") {
+            return Ok(if stored.get("sourceIds") == spec.get("sourceIds")
+                && stored["includeVerifiedExternalEvidence"].as_bool().unwrap_or(false) == include_verified_external_evidence
+            {
                 EnqueueOutcome::Existing(record)
             } else {
                 EnqueueOutcome::Conflict
@@ -335,6 +347,26 @@ impl Store {
                 .await?;
         }
         record.source_ids = resolved;
+        if include_verified_external_evidence {
+            if adapter.mode != "connected" || adapter.name != "codex-app-server" {
+                return Ok(EnqueueOutcome::ExternalEvidenceUnavailable);
+            }
+            record.external_evidence_ids = sqlx::query_scalar(
+                "INSERT INTO execution_external_evidence (run_id, execution_id, evidence_id)
+                 SELECT q.run_id, $2, q.id FROM run_external_evidence q
+                 JOIN knowledge_snapshots s ON s.id = q.snapshot_id
+                 JOIN run_contexts c ON c.run_id = q.run_id AND c.knowledge_connection_id = s.connection_id
+                 WHERE q.run_id = $1 AND q.verified_source_id IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM run_external_evidence old WHERE old.run_id = q.run_id AND old.snapshot_id <> q.snapshot_id)
+                 ORDER BY q.id LIMIT $3 RETURNING evidence_id",
+            ).bind(run_id).bind(record.id).bind(MAX_EXTERNAL_EVIDENCE_PER_EXECUTION as i64)
+                .fetch_all(&mut *transaction).await?;
+            if record.external_evidence_ids.is_empty() {
+                return Ok(EnqueueOutcome::ExternalEvidenceUnavailable);
+            }
+            record.external_evidence_ids.sort_unstable();
+        }
+
         append_event(
             &mut transaction,
             run_id,
@@ -510,6 +542,16 @@ impl Store {
                 .bind(execution_id)
                 .fetch_all(&mut *transaction)
                 .await?;
+        let external_evidence = sqlx::query(
+            "SELECT q.id, q.snapshot_id, s.snapshot_key, q.verified_source_id, q.locator, q.excerpt, q.content_hash
+             FROM execution_external_evidence x JOIN run_external_evidence q ON q.run_id = x.run_id AND q.id = x.evidence_id
+             JOIN knowledge_snapshots s ON s.id = q.snapshot_id
+             WHERE x.execution_id = $1 AND q.verified_source_id IS NOT NULL ORDER BY q.id",
+        ).bind(execution_id).fetch_all(&mut *transaction).await?.into_iter().map(|row| PinnedExternalEvidence {
+            id: row.get("id"), snapshot_id: row.get("snapshot_id"), snapshot_key: row.get("snapshot_key"),
+            source_id: row.get("verified_source_id"), locator: row.get("locator"),
+            excerpt: row.get("excerpt"), content_hash: row.get("content_hash"),
+        }).collect();
         let engine = sqlx::query(
             "SELECT r.id, r.content_json, r.budget_json FROM run_executions x JOIN engine_releases r ON r.id = x.engine_release_id WHERE x.id = $1",
         )
@@ -540,6 +582,7 @@ impl Store {
             title: run.get("title"),
             objective: run.get("objective"),
             source_ids,
+            external_evidence,
             engine,
         }))
     }
@@ -646,7 +689,7 @@ impl Store {
             .iter()
             .chain(output.findings.iter().flat_map(|draft| draft.evidence_refs.iter()))
             .copied()
-            .collect::<Vec<LocalEvidenceRef>>();
+            .collect::<Vec<EvidenceRef>>();
         references.sort_by_key(|reference| (reference.source_id, reference.line));
         references.dedup_by_key(|reference| (reference.source_id, reference.line));
         let mut sequences = HashMap::new();
@@ -1045,12 +1088,16 @@ async fn save_evidence(
     transaction: &mut Transaction<'_, Postgres>,
     run_id: i64,
     execution_id: i64,
-    reference: &LocalEvidenceRef,
+    reference: &EvidenceRef,
     scopes: &[ExaminedScope],
 ) -> Result<Option<i32>, sqlx::Error> {
     // モデルへ実際に渡した資料版・行範囲だけを出典として保存する。
     if !scope_covers(scopes, reference) {
         return Ok(None);
+    }
+    if reference.source_id < 0 {
+        let Some(evidence_id) = reference.source_id.checked_neg() else { return Ok(None) };
+        return save_external_citation(transaction, run_id, execution_id, evidence_id, reference.line).await;
     }
     let pinned: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM execution_sources WHERE execution_id = $1 AND source_id = $2)",
@@ -1095,6 +1142,38 @@ async fn save_evidence(
         None,
     )
     .await?;
+    Ok(Some(event.sequence))
+}
+
+async fn save_external_citation(
+    transaction: &mut Transaction<'_, Postgres>, run_id: i64, execution_id: i64, evidence_id: i64, quote_line: i64,
+) -> Result<Option<i32>, sqlx::Error> {
+    if quote_line != 1 {
+        return Ok(None);
+    }
+    let row = sqlx::query(
+        "SELECT q.snapshot_id, s.snapshot_key, q.verified_source_id, q.locator, q.excerpt, q.content_hash
+         FROM execution_external_evidence x JOIN run_external_evidence q ON q.run_id = x.run_id AND q.id = x.evidence_id
+         JOIN knowledge_snapshots s ON s.id = q.snapshot_id
+         WHERE x.run_id = $1 AND x.execution_id = $2 AND x.evidence_id = $3 AND q.verified_source_id IS NOT NULL",
+    ).bind(run_id).bind(execution_id).bind(evidence_id).fetch_optional(&mut **transaction).await?;
+    let Some(row) = row else { return Ok(None) };
+    let existing: Option<i32> = sqlx::query_scalar(
+        "SELECT sequence FROM run_events WHERE run_id = $1 AND external_evidence_id = $2",
+    ).bind(run_id).bind(evidence_id).fetch_optional(&mut **transaction).await?;
+    if existing.is_some() {
+        return Ok(existing);
+    }
+    let payload = json!({
+        "externalEvidenceId": evidence_id,
+        "snapshotId": row.get::<i64, _>("snapshot_id"),
+        "snapshotKey": row.get::<String, _>("snapshot_key"),
+        "verifiedSourceId": row.get::<String, _>("verified_source_id"),
+        "locator": row.get::<String, _>("locator"),
+        "contentHash": row.get::<String, _>("content_hash"),
+    });
+    let excerpt: String = row.get("excerpt");
+    let event = append_event(transaction, run_id, "run.evidence_added", Some(&excerpt), None, None, Some(&payload)).await?;
     Ok(Some(event.sequence))
 }
 
@@ -1177,6 +1256,7 @@ mod tests {
             title: claimed.title,
             objective: claimed.objective,
             pinned_source_ids: claimed.source_ids,
+            external_evidence: claimed.external_evidence,
             engine: claimed.engine,
         };
         let cancellation = CancellationSignal::new();
@@ -1320,6 +1400,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connected_execution_pins_verified_quotes_at_enqueue_and_checks_them_at_save() {
+        let (store, _guard) = store().await;
+        let (run_id, _) = prepare(&store, "cis", "external-execution-run").await;
+        let connection: i64 = sqlx::query_scalar(
+            "INSERT INTO knowledge_connections (project_id, kind, ref_key, display_name, state)
+             VALUES ('cis', 'external_kb', 'test-pin-quotes', 'test', 'ready')
+             ON CONFLICT (project_id, ref_key) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id",
+        ).fetch_one(store.pool()).await.unwrap();
+        let snapshot: i64 = sqlx::query_scalar(
+            "INSERT INTO knowledge_snapshots (connection_id, snapshot_key) VALUES ($1, 'v1')
+             ON CONFLICT (connection_id, snapshot_key) DO UPDATE SET snapshot_key = EXCLUDED.snapshot_key RETURNING id",
+        ).bind(connection).fetch_one(store.pool()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO run_contexts (run_id, project_id, knowledge_connection_id) VALUES ($1, 'cis', $2)
+             ON CONFLICT (run_id) DO UPDATE SET knowledge_connection_id = EXCLUDED.knowledge_connection_id",
+        ).bind(run_id).bind(connection).execute(store.pool()).await.unwrap();
+        let insert = "INSERT INTO run_external_evidence (run_id, snapshot_id, locator, excerpt, content_hash, verified_source_id)
+                      VALUES ($1, $2, $3, '固定された引用', repeat('0', 64), $4) RETURNING id";
+        let verified: i64 = sqlx::query_scalar(insert).bind(run_id).bind(snapshot).bind("doc:1").bind(Some("doc"))
+            .fetch_one(store.pool()).await.unwrap();
+        let manual: i64 = sqlx::query_scalar(insert).bind(run_id).bind(snapshot).bind("doc:2").bind(None::<String>)
+            .fetch_one(store.pool()).await.unwrap();
+        let engine: i64 = sqlx::query_scalar(
+            "INSERT INTO engines (project_id, name, draft_json) VALUES ('cis', 'test-pin-quotes', '{}')
+             ON CONFLICT (project_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+        ).fetch_one(store.pool()).await.unwrap();
+        let release: i64 = sqlx::query_scalar(
+            "INSERT INTO engine_releases (engine_id, release_no, revision, content_hash, content_json, budget_json)
+             VALUES ($1, 1, 1, 'test', '{}', '{}')
+             ON CONFLICT (engine_id, release_no) DO UPDATE SET content_hash = EXCLUDED.content_hash RETURNING id",
+        ).bind(engine).fetch_one(store.pool()).await.unwrap();
+        let adapter = AdapterInfo { name: "codex-app-server".into(), version: "test".into(), mode: "connected".into() };
+        let EnqueueOutcome::Created(execution) = store.enqueue_with_engine(
+            "cis", run_id, "external-execution", Some(&[]), &adapter, Some(release), true,
+        ).await.unwrap() else { panic!("execution was not queued") };
+        assert_eq!(execution.external_evidence_ids, vec![verified]);
+        let late: i64 = sqlx::query_scalar(insert).bind(run_id).bind(snapshot).bind("doc:3").bind(Some("late"))
+            .fetch_one(store.pool()).await.unwrap();
+        let claimed = store.claim_execution().await.unwrap().unwrap();
+        assert_eq!(claimed.external_evidence.iter().map(|q| q.id).collect::<Vec<_>>(), vec![verified]);
+        for invalid in [manual, late] {
+            // Even if a caller forges its model-input scope, persistence checks the actual execution pin.
+            let outcome = store.finalize_execution(run_id, execution.id, &ExecutionOutput {
+                result_kind: "insufficient_evidence".into(), findings: Vec::new(),
+                evidence_refs: vec![EvidenceRef { source_id: -invalid, line: 1 }],
+                evidence_scopes: vec![ExaminedScope { source_id: -invalid, lines: 1 }],
+                examined_scopes: Vec::new(), open_questions: Vec::new(),
+            }).await.unwrap();
+            assert!(matches!(outcome, FinalizeOutcome::InvalidEvidence));
+        }
+        let outcome = store.finalize_execution(run_id, execution.id, &ExecutionOutput {
+            result_kind: "insufficient_evidence".into(), findings: Vec::new(),
+            evidence_refs: vec![EvidenceRef { source_id: -verified, line: 1 }],
+            evidence_scopes: vec![ExaminedScope { source_id: -verified, lines: 1 }],
+            examined_scopes: Vec::new(), open_questions: Vec::new(),
+        }).await.unwrap();
+        assert!(matches!(outcome, FinalizeOutcome::Saved));
+        let stored: (i64, String) = sqlx::query_as(
+            "SELECT external_evidence_id, text FROM run_events WHERE run_id = $1 AND kind = 'run.evidence_added'",
+        ).bind(run_id).fetch_one(store.pool()).await.unwrap();
+        assert_eq!(stored, (verified, "固定された引用".into()));
+    }
+
+    #[tokio::test]
     async fn finalize_rejects_unpinned_and_out_of_range_evidence() {
         let (store, _guard) = store().await;
         let (run_id, source_id) = prepare(&store, "cis", "req-1").await;
@@ -1345,7 +1489,7 @@ mod tests {
                 impact_state: "impact".to_owned(),
                 rationale: "他案件の出典".to_owned(),
                 open_questions: Vec::new(),
-                evidence_refs: vec![LocalEvidenceRef {
+                evidence_refs: vec![EvidenceRef {
                     source_id: other_source.id,
                     line: 1,
                 }],
@@ -1372,7 +1516,7 @@ mod tests {
                 impact_state: "impact".to_owned(),
                 rationale: "存在しない行".to_owned(),
                 open_questions: Vec::new(),
-                evidence_refs: vec![LocalEvidenceRef {
+                evidence_refs: vec![EvidenceRef {
                     source_id,
                     line: 999_999,
                 }],
@@ -1400,7 +1544,7 @@ mod tests {
                 impact_state: "impact".to_owned(),
                 rationale: "Prompt に含めていない行".to_owned(),
                 open_questions: Vec::new(),
-                evidence_refs: vec![LocalEvidenceRef { source_id, line: 3 }],
+                evidence_refs: vec![EvidenceRef { source_id, line: 3 }],
             }],
             evidence_refs: Vec::new(),
             examined_scopes: Vec::new(),
@@ -1666,7 +1810,7 @@ mod tests {
         let (store, _guard) = store().await;
         let (run_id, source_id) = prepare(&store, "cis", "req-1").await;
         let EnqueueOutcome::Created(first) = store
-            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None)
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None, false)
             .await
             .expect("enqueue")
         else {
@@ -1674,7 +1818,7 @@ mod tests {
         };
         // 公開 Engine 版を切り替えたあとの再送。本文は同じなので既存の実行を返す。
         let resend = store
-            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999))
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999), false)
             .await
             .expect("resend");
         assert!(matches!(resend, EnqueueOutcome::Existing(record) if record.id == first.id));
@@ -1686,7 +1830,7 @@ mod tests {
         assert_eq!(found.record.id, first.id);
         assert_eq!(found.source_ids, None);
         let changed = store
-            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None)
+            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None, false)
             .await
             .expect("conflict");
         assert!(matches!(changed, EnqueueOutcome::Conflict));

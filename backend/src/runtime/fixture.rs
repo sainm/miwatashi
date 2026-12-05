@@ -1,6 +1,6 @@
 use super::{
     CancellationSignal, ExaminedScope, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft,
-    LocalEvidenceRef, MAX_EVIDENCE_PER_FINDING, MAX_RATIONALE_CHARS, ProgressSink, Target,
+    EvidenceRef, MAX_EVIDENCE_PER_FINDING, MAX_RATIONALE_CHARS, ProgressSink, Target,
 };
 use crate::runs::{SourceText, Store};
 
@@ -65,7 +65,7 @@ impl FixtureAdapter {
         progress.report("verify", "出典の行を照合する").await?;
         let refs = matched
             .iter()
-            .map(|item| LocalEvidenceRef {
+            .map(|item| EvidenceRef {
                 source_id: item.source_id,
                 line: item.line,
             })
@@ -180,7 +180,7 @@ impl FailureAdapter {
                         impact_state: "impact".to_owned(),
                         rationale: "上限超過の検証用".to_owned(),
                         open_questions: Vec::new(),
-                        evidence_refs: vec![LocalEvidenceRef { source_id, line: 1 }],
+                        evidence_refs: vec![EvidenceRef { source_id, line: 1 }],
                     })
                     .collect::<Vec<_>>();
                 Ok(ExecutionOutput {
@@ -212,7 +212,7 @@ fn draft_output(input: &ExecutionInput, source_id: i64, line: i64) -> ExecutionO
             impact_state: "impact".to_owned(),
             rationale: "出典の検証用".to_owned(),
             open_questions: Vec::new(),
-            evidence_refs: vec![LocalEvidenceRef { source_id, line }],
+            evidence_refs: vec![EvidenceRef { source_id, line }],
         }],
         evidence_refs: Vec::new(),
         examined_scopes: Vec::new(),

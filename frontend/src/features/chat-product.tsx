@@ -46,7 +46,7 @@ const RunSummary = defineComponent({
       }
       refresh()
       const stop = subscribeRunEvents({ projectId, runId, onState: () => {}, onEvent: event => {
-        if (event.kind === 'run.evidence_added' && event.source) {
+        if (event.kind === 'run.evidence_added') {
           setEvidence(current => [event, ...current.filter(item => item.sequence !== event.sequence)].slice(0, 15))
         }
         if (!['run.context_registered', 'execution.queued', 'execution.started', 'execution.finished', 'finding.updated', 'finding.confirmed'].includes(event.kind)) return

@@ -28,6 +28,8 @@ pub struct ExecutionBody {
     adapter_version: String,
     #[serde(rename = "sourceIds")]
     source_ids: Vec<i64>,
+    #[serde(rename = "externalEvidenceIds")]
+    external_evidence_ids: Vec<i64>,
     #[serde(rename = "resultKind")]
     result_kind: Option<String>,
     #[serde(rename = "failureCode")]
@@ -50,6 +52,7 @@ impl From<ExecutionRecord> for ExecutionBody {
             adapter: record.adapter,
             adapter_version: record.adapter_version,
             source_ids: record.source_ids,
+            external_evidence_ids: record.external_evidence_ids,
             result_kind: record.result_kind,
             failure_code: record.failure_code,
             queued_at: timestamp(record.queued_at),
@@ -111,6 +114,8 @@ pub struct CreateExecutionRequest {
     request_id: String,
     #[serde(rename = "sourceIds")]
     source_ids: Option<Vec<i64>>,
+    #[serde(rename = "includeVerifiedExternalEvidence", default)]
+    include_verified_external_evidence: bool,
 }
 
 fn normalize_source_ids(ids: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, ApiError> {
@@ -147,7 +152,9 @@ pub async fn create_execution(
         .find_execution_request(&query.project_id, run_id, &request.request_id)
         .await?
     {
-        return if existing.source_ids == source_ids {
+        return if existing.source_ids == source_ids
+            && existing.include_verified_external_evidence == request.include_verified_external_evidence
+        {
             Ok((StatusCode::OK, Json(ExecutionBody::from(existing.record))))
         } else {
             Err(ApiError::conflict("同じ requestId で異なる内容が送信されました。").with_code("request_conflict"))
@@ -182,6 +189,7 @@ pub async fn create_execution(
             source_ids.as_deref(),
             &info,
             engine_release_id,
+            request.include_verified_external_evidence,
         )
         .await?
     {
@@ -193,6 +201,9 @@ pub async fn create_execution(
         EnqueueOutcome::Missing => Err(ApiError::not_found("Run または資料が見つかりません。")),
         EnqueueOutcome::PluginUnauthorized => Err(ApiError::unprocessable(
             "エンジンが参照する市場資産の利用許可が無効です。",
+        ).with_code("invalid_transition")),
+        EnqueueOutcome::ExternalEvidenceUnavailable => Err(ApiError::unprocessable(
+            "外部根拠の利用には、接続モードとこの Run の固定版で再確認済みの引用が必要です。",
         ).with_code("invalid_transition")),
         EnqueueOutcome::Active => {
             Err(ApiError::conflict("この Run には未終端の実行があります。").with_code("execution_active"))
@@ -353,6 +364,7 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
         title: claimed.title,
         objective: claimed.objective,
         pinned_source_ids: claimed.source_ids,
+        external_evidence: claimed.external_evidence,
         engine: claimed.engine,
     };
     let progress = ProgressSink::new(state.store.clone(), &input, cancellation.clone());

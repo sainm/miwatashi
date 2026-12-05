@@ -19,6 +19,7 @@ import {
 } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, SearchBox, Tabs } from '../../ui/components'
 
+import { evidenceLabel } from './evidence-label'
 import { RunPresentation } from './run-presentation'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
@@ -31,7 +32,7 @@ const targetKindLabel = (kind: string) => targetKindLabels[kind] ?? kind
 function eventDetail(event: RunEvent): string {
   const parts: string[] = []
   if (event.text) parts.push(event.text)
-  if (event.source) parts.push(`${event.source.name} ${event.source.line} ${localRunsText.line}`)
+  if (event.kind === 'run.evidence_added') parts.push(evidenceLabel(event))
   const payload = executionEventPayloadSchema.safeParse(event.payload)
   if (payload.success) {
     if (payload.data.message) parts.push(payload.data.message)
@@ -226,6 +227,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const [events, setEvents] = useState<RunEvent[]>([])
   const [sources, setSources] = useState<LocalSource[]>([])
   const [pinned, setPinned] = useState<number[]>([])
+  const [includeExternal, setIncludeExternal] = useState(false)
+  useEffect(() => setIncludeExternal(false), [project.id, runId])
   const [executions, setExecutions] = useState<Execution[]>([])
   const [detail, setDetail] = useState<ExecutionDetail | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -374,7 +377,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [active, loadExecutions, loadDetail])
 
-  const evidenceEvents = events.filter(event => event.kind === 'run.evidence_added' && event.source)
+  const evidenceEvents = events.filter(event => event.kind === 'run.evidence_added')
   const noteEvents = events.filter(event => event.kind === 'run.note_added')
   const quoted = (sourceId: number, line: number) => evidenceEvents.some(event => event.source?.id === sourceId && event.source.line === line)
 
@@ -433,8 +436,9 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     setPendingAction('execute')
     setActionError('')
     try {
-      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current })
+      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current, includeVerifiedExternalEvidence: includeExternal })
       executionRequestId.current = newRequestId()
+      setIncludeExternal(false)
       await loadExecutions()
       await selectExecution(result.data.id)
       setNotice(localRunsText.executions.starting)
@@ -519,8 +523,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       const lines = [`# 調査 Run ${report.runId}`, '', report.objective, '']
       for (const finding of report.findings) {
         const sources = finding.evidenceSequences.map(sequence => {
-          const source = events.find(event => event.sequence === sequence)?.source
-          return source ? `${source.name} L${source.line}` : `根拠 #${sequence}`
+          const event = events.find(item => item.sequence === sequence)
+          return event ? escapeMarkdown(evidenceLabel(event)) : `根拠 #${sequence}`
         })
         lines.push(`## ${finding.target.label}`, '', impactLabels[finding.impactState] + ' / ' + reviewStateLabels[finding.reviewState],
           '', finding.rationale, '', ...sources.map(source => `- ${source}`), '', ...finding.openQuestions.map(question => `- 未確認: ${question}`), '')
@@ -627,12 +631,17 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
               <input type="checkbox" checked={pinned.includes(source.id)} onChange={event => setPinned(current => event.target.checked ? [...current, source.id] : current.filter(item => item !== source.id))}/>
               <span>{source.name}</span><small>{formatDateTime(source.importedAt)}</small>
             </label>) : <Notice>{localRunsText.executions.noSources}</Notice>}
+            {investigation && <label className="filter-row">
+              <input type="checkbox" checked={includeExternal} disabled={pendingAction !== ''} onChange={event => setIncludeExternal(event.target.checked)}/>
+              <span>再確認済みの外部根拠を使用</span>
+              <small>接続モードで、この Run の固定版の引用を最大 8 件、設定済みのモデルに送ります。</small>
+            </label>}
           </div>
           {executions.length ? <div className="table-scroll"><table className="data-table mini">
             <thead><tr><th>{localRunsText.executions.status}</th><th>{localRunsText.executions.mode}</th><th>{localRunsText.executions.result}</th><th>{localRunsText.executions.queuedAt}</th><th>{localRunsText.executions.title}</th></tr></thead>
             <tbody>{executions.map(execution => <tr key={execution.id} className={execution.id === selected ? 'active-row' : ''}>
               <td><Badge tone={executionTone(execution.status)}>{executionStatusLabels[execution.status]}</Badge></td>
-              <td>{executionModeLabels[execution.mode]}<small className="block">{execution.adapter} v{execution.adapterVersion}</small></td>
+              <td>{executionModeLabels[execution.mode]}<small className="block">{execution.adapter} v{execution.adapterVersion}</small>{!!execution.externalEvidenceIds?.length && <small className="block">外部引用 {execution.externalEvidenceIds.length} 件固定</small>}</td>
               <td>{execution.resultKind ? executionResultLabels[execution.resultKind] : '—'}{execution.failureCode && <small className="block">{executionFailureLabels[execution.failureCode]}</small>}</td>
               <td>{formatDateTime(execution.queuedAt)}</td>
               <td><Button disabled={execution.id === selected} onClick={() => void selectExecution(execution.id).catch(cause => setActionError(describeApiError(cause)))}>{execution.id === selected ? localRunsText.executions.selected : localRunsText.executions.select}</Button>
@@ -665,7 +674,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       <div className="field"><span>{localRunsText.findings.evidence}</span>
         {evidenceEvents.length ? evidenceEvents.map(event => <label className="filter-row" key={event.sequence}>
           <input type="checkbox" checked={draft.sequences.includes(event.sequence)} onChange={event_ => setDraft({ ...draft, sequences: event_.target.checked ? [...draft.sequences, event.sequence] : draft.sequences.filter(item => item !== event.sequence) })}/>
-          <span>{event.source?.name} {event.source?.line} {localRunsText.line}</span><small>{event.text}</small>
+          <span>{evidenceLabel(event)}</span><small>{event.text}</small>
         </label>) : <Notice>{localRunsText.findings.noEvidence}</Notice>}
       </div>
       {draft.error && <Notice tone="red">{draft.error}</Notice>}
@@ -705,7 +714,7 @@ function FindingCard({ finding, events, onEdit, onConfirm }: { finding: Finding;
     <h3>{localRunsText.findings.openQuestions}</h3>
     {finding.openQuestions.length ? <ul>{finding.openQuestions.map(question => <li key={question}>{question}</li>)}</ul> : <p className="muted">—</p>}
     <h3>{localRunsText.findings.evidence}</h3>
-    {evidence.length ? evidence.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{event.source?.name} {event.source?.line} {localRunsText.line}</strong><small>{event.text}</small></span></div>) : <p className="muted">{localRunsText.findings.noEvidence}</p>}
+    {evidence.length ? evidence.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{evidenceLabel(event)}</strong><small>{event.text}</small></span></div>) : <p className="muted">{localRunsText.findings.noEvidence}</p>}
     {draft && <div className="actions"><Button icon={Pencil} onClick={onEdit}>{localRunsText.findings.edit}</Button><Button tone="primary" icon={Check} onClick={onConfirm}>{localRunsText.findings.confirm}</Button></div>}
   </div>
 }

@@ -107,6 +107,7 @@ export const executionSchema = z.object({
   adapter: z.string(),
   adapterVersion: z.string(),
   sourceIds: z.array(positiveInteger),
+  externalEvidenceIds: z.array(positiveInteger).max(8).optional(),
   resultKind: executionResultKindSchema.nullable().optional(),
   failureCode: executionFailureCodeSchema.nullable().optional(),
   queuedAt: timestamp,

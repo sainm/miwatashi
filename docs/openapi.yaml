@@ -2938,6 +2938,7 @@ components:
         payload:
           type: object
           additionalProperties: true
+          description: 外部引用の run.evidence_added では source の代わりに externalEvidenceId・snapshotId・snapshotKey・verifiedSourceId・locator・contentHash を持つ。text は保存済みの抜粋。
     LocalSource:
       type: object
       required: [id, name, importedAt]
@@ -3003,7 +3004,7 @@ components:
           type: string
     Execution:
       type: object
-      required: [id, runId, status, mode, adapter, adapterVersion, sourceIds, queuedAt]
+      required: [id, runId, status, mode, adapter, adapterVersion, sourceIds, externalEvidenceIds, queuedAt]
       properties:
         id:
           type: integer
@@ -3024,6 +3025,13 @@ components:
         sourceIds:
           type: array
           maxItems: 32
+          items:
+            type: integer
+            minimum: 1
+        externalEvidenceIds:
+          type: array
+          maxItems: 8
+          description: この実行の受付時に固定した、再確認済みの外部引用 ID。利用しない場合は空。
           items:
             type: integer
             minimum: 1
@@ -3066,6 +3074,10 @@ components:
           items:
             type: integer
             minimum: 1
+        includeVerifiedExternalEvidence:
+          type: boolean
+          default: false
+          description: 接続モードで、この Run の固定版の再確認済み引用を最大 8 件使用する。手動引用は対象外。
     Finding:
       type: object
       required:

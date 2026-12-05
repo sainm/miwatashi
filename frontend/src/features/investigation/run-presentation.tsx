@@ -9,6 +9,7 @@ import '@openuidev/react-ui/styles/index.css'
 import { z } from 'zod/v4'
 import type { Execution, Finding, InvestigationPlan, RunEvent } from '../../api/schemas'
 import { executionStatusLabels, impactLabels, reviewStateLabels, targetKindLabels } from '../../app/strings'
+import { evidenceLabel } from './evidence-label'
 import { Empty } from '../../ui/components'
 
 type Section = 'plan' | 'findings' | 'evidence' | 'briefing'
@@ -64,7 +65,7 @@ function Evidence({ evidence }: { evidence?: RunEvent[] }) {
   return <div className="table-scroll"><Table>
     <TableHeader><TableRow><TableHead>資料と位置</TableHead><TableHead>抜粋</TableHead></TableRow></TableHeader>
     <TableBody>{evidence.map(event => <TableRow key={event.sequence}>
-      <TableCell>{event.source?.name} L{event.source?.line}</TableCell><TableCell>{event.text}</TableCell>
+      <TableCell>{evidenceLabel(event)}</TableCell><TableCell>{event.text}</TableCell>
     </TableRow>)}</TableBody>
   </Table></div>
 }

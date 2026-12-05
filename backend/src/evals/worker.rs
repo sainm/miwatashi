@@ -146,6 +146,7 @@ async fn evaluate(
         title: format!("{} v{}", case.key, case.version_no),
         objective: case.objective.clone(),
         pinned_source_ids: source_ids.to_vec(),
+        external_evidence: Vec::new(),
         engine: Some(engine),
     };
     match adapter.execute(&input, &progress, &cancellation).await {
