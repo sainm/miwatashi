@@ -2,6 +2,7 @@ mod assets;
 mod conversations;
 mod evals;
 mod knowledge;
+mod market;
 mod registry;
 mod runs;
 mod runtime;
@@ -45,6 +46,7 @@ async fn main() -> io::Result<()> {
         .merge(runs::router(state.clone()))
         .merge(registry::router(state.clone()))
         .merge(assets::router(state.clone()))
+        .merge(market::router(state.clone()))
         .merge(conversations::router(state.clone()))
         .merge(knowledge::router(state.clone()))
         .merge(evals::router(state));

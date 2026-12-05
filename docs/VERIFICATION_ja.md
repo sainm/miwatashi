@@ -213,3 +213,21 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 画面 | 未接続。`#/skills`／`#/mcp`／`#/agents` の製品モードは次段階 |
 | 残件 | 隔離試行ワーカーと草案生成ランタイム（`blocked`／`failed` を成功へ変えないため公開はできない）、市場（5 操作）、メンバー（2）、プロファイル（4）、利用許可（3）の 14 操作 |
 
+## 市場 API（パッケージ・申請・審査・カタログ）（2026-12-05）
+
+`backend/src/market`（`draft.rs`／`models.rs`／`store.rs`／`mod.rs`）を追加し、`main.rs` に接続した。契約 84 操作のうち市場の 5 操作（`listMarketPackages`／`createMarketPackage`／`createMarketSubmission`／`decideMarketSubmission`／`listMarketReleases`）を実装し、実 API は 70 操作から 75 操作になった。`cargo check --all-targets` は警告 0、`cargo test` は 70 件合格（既存 62 件＋`market::draft` 4 件＋`market::models` 2 件＋`market::store` 1 件＋API 統合 1 件）。
+
+| 検証項目 | 結果 |
+|---|---|
+| パッケージ作成と冪等性 | 合格。201／同一 requestId・同一内容再送 200／同 project・同 name・同 semver は 409 `request_conflict`、空の name は 400 `invalid_input`、草案は 256 KiB 以下 |
+| 一覧 | 合格。project 単位で 1 件、他 project は 0 件 |
+| 申請の前提 | 合格。草案に `summary` と `assets`（`assetId`＋`releaseNo`）が必要で、欠落・型違い・未公開版参照は 400 `invalid_input`。`permissions`（要求能力）は任意だが、文字列の配列のみ |
+| 申請 | 合格。201 `submitted`（`submittedBy=local-user`、`reviewerId` と `decidedAt` は null、`contentHash` は 64 桁）／同一 requestId 再送 200／同一 requestId で revision を変えると 409 `request_conflict`／別 requestId での再申請は 409（申請中または公開済み）／古い revision は 409 `revision_conflict`／他 project のパッケージは 404 |
+| 審査前の非表示 | 合格。承認前は `GET /api/market/releases` の結果に現れない |
+| 承認 | 合格。200 で `state=approved`、`reviewerId`・`comment`・`decidedAt` を保存。同一 requestId 再送 200、別 requestId は 422 `invalid_transition`、不正な `decision` は 400 |
+| 配布版 | 合格。承認で `market_releases` に releaseNo 1 を発行し、`market_release_assets` に構成資産版を記録。公開前に申請時の `contentHash`（草案のハッシュ）と現在のパッケージを照合し、一致しなければ 422。`contentHash` は `content`（name／category／semver／draft）のハッシュ |
+| カタログ検索 | 合格。`category` は完全一致、`q` は name と summary の部分一致（大文字小文字無視、`%`／`_`／`\` はエスケープ）。121 文字の `q` は 400 `invalid_input`。上限 200 件 |
+| 差し戻し | 合格。200 `returned` を保存し、配布版は作らない。同じ revision・同じ内容での再申請は 409 `request_conflict`（`market_submissions` の一意制約） |
+| 画面 | 未接続。`frontend/src/features/management/market-publishing.tsx` はデモのまま |
+| 残件 | 契約にパッケージ下書きの更新と申請一覧の操作がないため、差し戻し後の再申請は新しい semver のパッケージ作成が必要。導入（`grants` 3 操作）、メンバー 2、プロフィール 4 の計 9 操作が未実装 |
+

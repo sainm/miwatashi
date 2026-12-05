@@ -19,6 +19,7 @@ fn full_router(state: AppState) -> Router {
         .merge(crate::runs::router(state.clone()))
         .merge(crate::registry::router(state.clone()))
         .merge(crate::assets::router(state.clone()))
+        .merge(crate::market::router(state.clone()))
         .merge(crate::conversations::router(state.clone()))
         .merge(crate::knowledge::router(state.clone()))
         .merge(crate::evals::router(state))
@@ -258,6 +259,13 @@ async fn cleanup(harness: &Harness, project_id: &str) {
         "DELETE FROM local_sources WHERE project_id = $1",
         "DELETE FROM knowledge_submissions WHERE project_id = $1",
         "DELETE FROM knowledge_connections WHERE project_id = $1",
+        "DELETE FROM engine_release_market_assets WHERE project_id = $1",
+        "DELETE FROM plugin_grant_events WHERE grant_id IN (SELECT id FROM plugin_grants WHERE project_id = $1)",
+        "DELETE FROM plugin_grants WHERE project_id = $1",
+        "DELETE FROM market_release_assets WHERE market_release_id IN (SELECT r.id FROM market_releases r JOIN market_packages p ON p.id = r.package_id WHERE p.project_id = $1) OR asset_version_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1)",
+        "DELETE FROM market_releases WHERE package_id IN (SELECT id FROM market_packages WHERE project_id = $1)",
+        "DELETE FROM market_submissions WHERE package_id IN (SELECT id FROM market_packages WHERE project_id = $1)",
+        "DELETE FROM market_packages WHERE project_id = $1",
         "DELETE FROM engine_release_assets WHERE asset_version_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1)",
         "DELETE FROM asset_release_dependencies WHERE release_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1) OR depends_on_release_id IN (SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1)",
         "DELETE FROM asset_suggestions WHERE asset_id IN (SELECT id FROM assets WHERE project_id = $1)",
@@ -1547,6 +1555,431 @@ async fn asset_drafts_validation_trials_and_releases() {
     )
     .await;
     assert_eq!(status, 404, "{missing}");
+
+    cleanup(&harness, &project_id).await;
+    cleanup(&harness, &other_project).await;
+}
+
+/// 公開済みの Skill 版を作り、(assetId, releaseId) を返す。
+async fn publish_skill(harness: &Harness, project_id: &str, request_prefix: &str) -> (i64, i64) {
+    let assets_path = format!("/api/projects/{project_id}/assets");
+    let (status, asset) = call(
+        harness.address,
+        "POST",
+        &assets_path,
+        Some(json!({
+            "requestId": format!("{request_prefix}-asset"),
+            "kind": "skill",
+            "name": "受付スキル",
+            "draft": skill_draft()
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{asset}");
+    let asset_id = asset["id"].as_i64().expect("asset id");
+    let (status, validation) = call(
+        harness.address,
+        "POST",
+        &format!("{assets_path}/{asset_id}/validations"),
+        Some(json!({ "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{validation}");
+    assert_eq!(validation["result"], "passed", "{validation}");
+    let content_hash = validation["contentHash"].as_str().expect("hash").to_owned();
+    // 隔離 worker での成功を再現する（実ランタイムの代替はしない）。
+    sqlx::query(
+        "INSERT INTO asset_trials (asset_id, revision, content_hash, runtime_profile, result, detail_json) VALUES ($1, 1, $2, 'isolated-worker', 'passed', '{}'::jsonb) ON CONFLICT (asset_id, revision, content_hash, runtime_profile) DO UPDATE SET result = 'passed'",
+    )
+    .bind(asset_id)
+    .bind(&content_hash)
+    .execute(harness.store.pool())
+    .await
+    .expect("trial");
+    let (status, release) = call(
+        harness.address,
+        "POST",
+        &format!("{assets_path}/{asset_id}/releases"),
+        Some(json!({ "requestId": format!("{request_prefix}-release"), "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 201, "{release}");
+    (asset_id, release["id"].as_i64().expect("release id"))
+}
+
+fn package_draft(asset_id: i64, release_no: i64) -> Value {
+    json!({
+        "summary": "受付番号の任意化を調べるプラグイン",
+        "permissions": ["ナレッジの読み取り", "確定済み調査の読み取り"],
+        "assets": [{ "assetId": asset_id, "releaseNo": release_no }]
+    })
+}
+
+#[tokio::test]
+async fn market_packages_submissions_and_catalog() {
+    let harness = harness().await;
+    let project_id = unique_id("market");
+    let other_project = unique_id("market-other");
+    create_project(&harness, &project_id).await;
+    create_project(&harness, &other_project).await;
+    let category = unique_id("cat");
+    let packages_path = format!("/api/projects/{project_id}/market/packages");
+
+    let (asset_id, asset_release_id) = publish_skill(&harness, &project_id, "market").await;
+
+    let body = json!({
+        "requestId": "package-1",
+        "name": "受付調査パック",
+        "category": category,
+        "semver": "1.0.0",
+        "draft": package_draft(asset_id, 1)
+    });
+    let (status, package) = call(harness.address, "POST", &packages_path, Some(body.clone())).await;
+    assert_eq!(status, 201, "{package}");
+    assert_eq!(package["projectId"], project_id.as_str());
+    assert_eq!(package["revision"], 1);
+    assert_eq!(package["draft"]["permissions"][0], "ナレッジの読み取り");
+    let package_id = package["id"].as_i64().expect("package id");
+
+    let (status, resent) = call(harness.address, "POST", &packages_path, Some(body)).await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["id"], package["id"]);
+
+    let mut duplicate = json!({
+        "requestId": "package-2",
+        "name": "受付調査パック",
+        "category": category,
+        "semver": "1.0.0",
+        "draft": package_draft(asset_id, 1)
+    });
+    duplicate["draft"]["summary"] = json!("別の説明");
+    let (status, conflict) = call(harness.address, "POST", &packages_path, Some(duplicate)).await;
+    assert_eq!(status, 409, "{conflict}");
+    assert_eq!(conflict["code"], "request_conflict");
+
+    let (status, invalid) = call(
+        harness.address,
+        "POST",
+        &packages_path,
+        Some(json!({
+            "requestId": "package-3",
+            "name": "  ",
+            "category": category,
+            "semver": "1.0.0",
+            "draft": package_draft(asset_id, 1)
+        })),
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    let (status, listed) = call(harness.address, "GET", &packages_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed.as_array().expect("array").len(), 1);
+    let (status, other_listed) = call(
+        harness.address,
+        "GET",
+        &format!("/api/projects/{other_project}/market/packages"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(other_listed.as_array().expect("array").len(), 0);
+
+    // 申請できない草案は 400 になる。
+    let (status, incomplete) = call(
+        harness.address,
+        "POST",
+        &packages_path,
+        Some(json!({
+            "requestId": "package-4",
+            "name": "収録版なし",
+            "category": category,
+            "semver": "0.1.0",
+            "draft": { "summary": "収録版がない" }
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{incomplete}");
+    let incomplete_id = incomplete["id"].as_i64().expect("package id");
+    let (status, rejected) = call(
+        harness.address,
+        "POST",
+        &format!("{packages_path}/{incomplete_id}/submissions"),
+        Some(json!({ "requestId": "submission-x", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 400, "{rejected}");
+    assert_eq!(rejected["code"], "invalid_input");
+
+    let (status, unknown_version) = call(
+        harness.address,
+        "POST",
+        &packages_path,
+        Some(json!({
+            "requestId": "package-5",
+            "name": "未公開版を参照",
+            "category": category,
+            "semver": "0.2.0",
+            "draft": package_draft(asset_id, 9)
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{unknown_version}");
+    let unknown_version_id = unknown_version["id"].as_i64().expect("package id");
+    let (status, unresolved) = call(
+        harness.address,
+        "POST",
+        &format!("{packages_path}/{unknown_version_id}/submissions"),
+        Some(json!({ "requestId": "submission-y", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 400, "{unresolved}");
+    assert_eq!(unresolved["code"], "invalid_input");
+
+    // 申請と冪等性。
+    let submissions_path = format!("{packages_path}/{package_id}/submissions");
+    let (status, submission) = call(
+        harness.address,
+        "POST",
+        &submissions_path,
+        Some(json!({ "requestId": "submission-1", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 201, "{submission}");
+    assert_eq!(submission["state"], "submitted");
+    assert_eq!(submission["packageId"], package_id);
+    assert_eq!(submission["submittedBy"], "local-user");
+    assert_eq!(submission["reviewerId"], Value::Null);
+    assert_eq!(submission["decidedAt"], Value::Null);
+    assert_eq!(submission["contentHash"].as_str().expect("hash").len(), 64);
+    let submission_id = submission["id"].as_i64().expect("submission id");
+
+    let (status, resent) = call(
+        harness.address,
+        "POST",
+        &submissions_path,
+        Some(json!({ "requestId": "submission-1", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["id"], submission["id"]);
+
+    let (status, changed) = call(
+        harness.address,
+        "POST",
+        &submissions_path,
+        Some(json!({ "requestId": "submission-1", "revision": 2 })),
+    )
+    .await;
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "request_conflict");
+
+    let (status, open) = call(
+        harness.address,
+        "POST",
+        &submissions_path,
+        Some(json!({ "requestId": "submission-2", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 409, "{open}");
+    assert_eq!(open["code"], "request_conflict");
+
+    let (status, stale) = call(
+        harness.address,
+        "POST",
+        &submissions_path,
+        Some(json!({ "requestId": "submission-3", "revision": 2 })),
+    )
+    .await;
+    assert_eq!(status, 409, "{stale}");
+    assert_eq!(stale["code"], "revision_conflict");
+
+    let (status, crossed) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{other_project}/market/packages/{package_id}/submissions"),
+        Some(json!({ "requestId": "submission-4", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 404, "{crossed}");
+    assert_eq!(crossed["code"], "not_found");
+
+    // 審査前はカタログに出ない。
+    let (status, catalog) = call(
+        harness.address,
+        "GET",
+        &format!("/api/market/releases?category={category}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(catalog.as_array().expect("array").len(), 0);
+
+    // 承認すると配布版が発行され、カタログに現れる。
+    let decision_path = format!("/api/projects/{project_id}/market/submissions/{submission_id}/decision");
+    let (status, decided) = call(
+        harness.address,
+        "POST",
+        &decision_path,
+        Some(json!({ "requestId": "decision-1", "decision": "approved", "comment": "要求能力を確認済み" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{decided}");
+    assert_eq!(decided["state"], "approved");
+    assert_eq!(decided["reviewerId"], "local-user");
+    assert_eq!(decided["comment"], "要求能力を確認済み");
+    assert!(decided["decidedAt"].is_string());
+
+    let (status, resent) = call(
+        harness.address,
+        "POST",
+        &decision_path,
+        Some(json!({ "requestId": "decision-1", "decision": "approved", "comment": "要求能力を確認済み" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["id"], decided["id"]);
+
+    let (status, again) = call(
+        harness.address,
+        "POST",
+        &decision_path,
+        Some(json!({ "requestId": "decision-2", "decision": "returned", "comment": "差し戻し" })),
+    )
+    .await;
+    assert_eq!(status, 422, "{again}");
+    assert_eq!(again["code"], "invalid_transition");
+
+    let (status, invalid) = call(
+        harness.address,
+        "POST",
+        &decision_path,
+        Some(json!({ "requestId": "decision-3", "decision": "published" })),
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    let (status, catalog) = call(
+        harness.address,
+        "GET",
+        &format!("/api/market/releases?category={category}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let releases = catalog.as_array().expect("array");
+    assert_eq!(releases.len(), 1, "{catalog}");
+    let release = &releases[0];
+    assert_eq!(release["packageId"], package_id);
+    assert_eq!(release["releaseNo"], 1);
+    assert_eq!(release["contentHash"].as_str().expect("hash").len(), 64);
+    assert_eq!(release["content"]["name"], "受付調査パック");
+    assert_eq!(release["content"]["semver"], "1.0.0");
+    assert_eq!(
+        release["content"]["draft"]["summary"],
+        "受付番号の任意化を調べるプラグイン"
+    );
+    assert_eq!(release["assetVersionIds"], json!([asset_release_id]));
+    assert!(release["publishedAt"].is_string());
+
+    let (status, found) = call(
+        harness.address,
+        "GET",
+        "/api/market/releases?q=%E5%8F%97%E4%BB%98%E8%AA%BF%E6%9F%BB",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        found
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|item| item["packageId"] == json!(package_id)),
+        "{found}"
+    );
+    let (status, missed) = call(
+        harness.address,
+        "GET",
+        "/api/market/releases?q=%E5%AD%98%E5%9C%A8%E3%81%97%E3%81%AA%E3%81%84%E5%90%8D%E5%89%8D",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        !missed
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|item| item["packageId"] == json!(package_id)),
+        "{missed}"
+    );
+    let (status, invalid) = call(
+        harness.address,
+        "GET",
+        &format!("/api/market/releases?q={}", "x".repeat(121)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{invalid}");
+    assert_eq!(invalid["code"], "invalid_input");
+
+    // 差し戻しは配布版を作らない。同じ revision・同じ内容での再申請はできない。
+    let (status, second) = call(
+        harness.address,
+        "POST",
+        &packages_path,
+        Some(json!({
+            "requestId": "package-6",
+            "name": "受付調査パック",
+            "category": category,
+            "semver": "1.1.0",
+            "draft": package_draft(asset_id, 1)
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{second}");
+    let second_id = second["id"].as_i64().expect("package id");
+    let second_submissions = format!("{packages_path}/{second_id}/submissions");
+    let (status, second_submission) = call(
+        harness.address,
+        "POST",
+        &second_submissions,
+        Some(json!({ "requestId": "submission-5", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 201, "{second_submission}");
+    let second_submission_id = second_submission["id"].as_i64().expect("submission id");
+    let (status, returned) = call(
+        harness.address,
+        "POST",
+        &format!("/api/projects/{project_id}/market/submissions/{second_submission_id}/decision"),
+        Some(json!({ "requestId": "decision-4", "decision": "returned", "comment": "要求能力を絞ってください" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{returned}");
+    assert_eq!(returned["state"], "returned");
+    let (status, resubmitted) = call(
+        harness.address,
+        "POST",
+        &second_submissions,
+        Some(json!({ "requestId": "submission-6", "revision": 1 })),
+    )
+    .await;
+    assert_eq!(status, 409, "{resubmitted}");
+    assert_eq!(resubmitted["code"], "request_conflict");
+
+    let (status, catalog) = call(
+        harness.address,
+        "GET",
+        &format!("/api/market/releases?category={category}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(catalog.as_array().expect("array").len(), 1, "{catalog}");
 
     cleanup(&harness, &project_id).await;
     cleanup(&harness, &other_project).await;
