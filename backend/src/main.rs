@@ -40,6 +40,7 @@ async fn main() -> io::Result<()> {
     let adapter = runtime::adapter_from_env(store.clone());
     let state = runs::AppState { store, adapter };
     runs::spawn_worker(state.clone());
+    evals::spawn_worker(state.clone());
     let listener = TcpListener::bind(LOCAL_API_ADDR).await?;
     let api = Router::new()
         .route("/api/health", get(health))

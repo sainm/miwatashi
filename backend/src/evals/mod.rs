@@ -1,7 +1,11 @@
 mod error;
+mod expectation;
 mod hash;
 mod models;
 mod store;
+mod worker;
+
+pub use worker::spawn_worker;
 
 use axum::{
     Json, Router,
@@ -81,6 +85,19 @@ async fn create_case_version(
     let case_id = support::parse_id(&case_id, "caseId")?;
     support::validate_required_text(&request.objective, 4000, "objective")?;
     support::validate_object(&request.expected, "expected")?;
+    // 判定できないケース版を作らない。未知の条件は拒否し、条件ゼロ件は 422 にする。
+    match expectation::parse(&request.expected) {
+        Ok(_) => {}
+        Err(expectation::ExpectationError::Empty) => {
+            return Err(support::invalid_transition(
+                "判定条件を 1 件以上指定してください（requiredTaskKinds、requiredTargetRefs、minVerifiedEvidence、allowedImpactStates）。",
+            )
+            .into());
+        }
+        Err(expectation::ExpectationError::Invalid(message)) => {
+            return Err(support::invalid_input(message).into());
+        }
+    }
     authorize(&state, &project_id, &support::AUTHOR_ROLES).await?;
     let request_hash = support::content_hash(&json!({
         "objective": request.objective,

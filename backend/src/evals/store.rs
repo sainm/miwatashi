@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 use super::hash;
+use crate::runtime::{EngineSpec, MAX_SOURCES_PER_EXECUTION};
 
 pub const OPERATION_CREATE_CASE: &str = "evals.cases.create";
 pub const OPERATION_CREATE_CASE_VERSION: &str = "evals.cases.versions.create";
@@ -57,6 +58,25 @@ pub struct ResultRecord {
     pub status: String,
     pub detail: Value,
     pub created_at: DateTime<Utc>,
+}
+
+/// Worker が引き受けた評価実行。
+pub struct ClaimedEvalRun {
+    pub id: i64,
+    pub project_id: String,
+    pub baseline_release_id: i64,
+    pub comparison_release_id: i64,
+    pub runtime_profile: String,
+}
+
+/// 実行対象の case×side 1 件。
+pub struct EvalCaseWork {
+    pub case_version_id: i64,
+    pub side: String,
+    pub key: String,
+    pub version_no: i32,
+    pub objective: String,
+    pub expected: Value,
 }
 
 pub enum CaseOutcome {
@@ -360,6 +380,120 @@ pub async fn create_run(
     .await?;
     transaction.commit().await?;
     Ok(RunOutcome::Created(record))
+}
+
+/// 前回の Worker が終端させなかった実行を、失敗として確定する。
+pub async fn recover_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE eval_runs SET state = 'failed', failure_code = 'engine_interrupted', finished_at = now() WHERE state = 'running'",
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+/// `queued` の実行を 1 件だけ引き受ける。行ロックで同時に 2 件取らないようにする。
+pub async fn claim_run(pool: &PgPool) -> Result<Option<ClaimedEvalRun>, sqlx::Error> {
+    let row = sqlx::query(
+        "UPDATE eval_runs SET state = 'running' WHERE id = (SELECT id FROM eval_runs WHERE state = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, project_id, baseline_release_id, comparison_release_id, runtime_profile",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| ClaimedEvalRun {
+        id: row.get("id"),
+        project_id: row.get("project_id"),
+        baseline_release_id: row.get("baseline_release_id"),
+        comparison_release_id: row.get("comparison_release_id"),
+        runtime_profile: row.get("runtime_profile"),
+    }))
+}
+
+pub async fn run_cases(pool: &PgPool, eval_run_id: i64) -> Result<Vec<EvalCaseWork>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT rc.case_version_id, rc.side, c.key, v.version_no, v.objective, v.expected_json FROM eval_run_cases rc JOIN eval_case_versions v ON v.id = rc.case_version_id JOIN eval_cases c ON c.id = v.case_id WHERE rc.eval_run_id = $1 ORDER BY rc.case_version_id, rc.side",
+    )
+    .bind(eval_run_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| EvalCaseWork {
+            case_version_id: row.get("case_version_id"),
+            side: row.get("side"),
+            key: row.get("key"),
+            version_no: row.get("version_no"),
+            objective: row.get("objective"),
+            expected: row.get("expected_json"),
+        })
+        .collect())
+}
+
+/// 実行に使う Engine 版。project 外の版は見つからない扱いにする。
+pub async fn engine_spec(pool: &PgPool, project_id: &str, release_id: i64) -> Result<Option<EngineSpec>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT r.id, r.content_json, r.budget_json FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE r.id = $1 AND e.project_id = $2",
+    )
+    .bind(release_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| EngineSpec {
+        release_id: row.get("id"),
+        content: row.get("content_json"),
+        budget: row.get("budget_json"),
+    }))
+}
+
+/// 両 side で同じ資料版・同じ範囲を使うため、資料名ごとの最新版を固定する。
+pub async fn pinned_source_ids(pool: &PgPool, project_id: &str) -> Result<Vec<i64>, sqlx::Error> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM (SELECT DISTINCT ON (name) id FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest ORDER BY id LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(MAX_SOURCES_PER_EXECUTION as i64)
+    .fetch_all(pool)
+    .await?;
+    Ok(ids)
+}
+
+pub async fn insert_result(
+    pool: &PgPool,
+    eval_run_id: i64,
+    case_version_id: i64,
+    side: &str,
+    status: &str,
+    detail: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO eval_results (eval_run_id, case_version_id, side, status, detail_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (eval_run_id, case_version_id, side) DO NOTHING",
+    )
+    .bind(eval_run_id)
+    .bind(case_version_id)
+    .bind(side)
+    .bind(status)
+    .bind(detail)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 実行を終端させる。`state` は `succeeded` か `failed` のみ受け付ける。
+pub async fn settle_run(
+    pool: &PgPool,
+    eval_run_id: i64,
+    state: &str,
+    failure_code: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    debug_assert!(matches!(state, "succeeded" | "failed"));
+    let done = sqlx::query(
+        "UPDATE eval_runs SET state = $2, failure_code = $3, finished_at = now() WHERE id = $1 AND state = 'running'",
+    )
+    .bind(eval_run_id)
+    .bind(state)
+    .bind(failure_code)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
 }
 
 async fn case_record(

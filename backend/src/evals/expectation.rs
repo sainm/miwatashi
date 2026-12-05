@@ -1,0 +1,436 @@
+//! Evals の判定条件。`expected` の解釈と、実行出力に対する判定を行う。
+//!
+//! 受け付ける条件は `requiredTaskKinds`、`requiredTargetRefs`、`minVerifiedEvidence`、
+//! `allowedImpactStates` の 4 種類。指定された条件を AND で評価する。
+//! 未知のキーは黙って無視せず、ケース版の公開時に拒否する。
+
+use serde_json::{Value, json};
+
+use crate::runtime::{ExecutionOutput, LocalEvidenceRef, scope_covers};
+
+const IMPACT_STATES: [&str; 4] = ["impact", "no_impact", "unknown", "not_examined"];
+const MAX_CONDITION_ITEMS: usize = 20;
+const MAX_CONDITION_CHARS: usize = 100;
+
+pub const SUPPORTED_KEYS: [&str; 4] = [
+    "requiredTaskKinds",
+    "requiredTargetRefs",
+    "minVerifiedEvidence",
+    "allowedImpactStates",
+];
+
+#[derive(Debug, Default)]
+pub struct Expectation {
+    pub required_task_kinds: Vec<String>,
+    pub required_target_refs: Vec<String>,
+    pub min_verified_evidence: Option<usize>,
+    pub allowed_impact_states: Option<Vec<String>>,
+}
+
+#[derive(Debug)]
+pub enum ExpectationError {
+    /// 形式不正。400 で返す。
+    Invalid(String),
+    /// 条件が 1 件もない。422 で返す。
+    Empty,
+}
+
+impl Expectation {
+    pub fn condition_count(&self) -> usize {
+        usize::from(!self.required_task_kinds.is_empty())
+            + usize::from(!self.required_target_refs.is_empty())
+            + usize::from(self.min_verified_evidence.is_some())
+            + usize::from(self.allowed_impact_states.is_some())
+    }
+}
+
+pub fn parse(value: &Value) -> Result<Expectation, ExpectationError> {
+    let Some(object) = value.as_object() else {
+        return Err(ExpectationError::Invalid("expected はオブジェクトで指定してください。".to_owned()));
+    };
+    for key in object.keys() {
+        if !SUPPORTED_KEYS.contains(&key.as_str()) {
+            return Err(ExpectationError::Invalid(format!(
+                "未対応の判定条件です: {key}（指定できる条件: {}）",
+                SUPPORTED_KEYS.join("、")
+            )));
+        }
+    }
+    let expectation = Expectation {
+        required_task_kinds: string_list(object.get("requiredTaskKinds"), "requiredTaskKinds")?,
+        required_target_refs: string_list(object.get("requiredTargetRefs"), "requiredTargetRefs")?,
+        min_verified_evidence: match object.get("minVerifiedEvidence") {
+            None => None,
+            Some(Value::Null) => None,
+            Some(value) => {
+                let Some(count) = value.as_i64() else {
+                    return Err(ExpectationError::Invalid(
+                        "minVerifiedEvidence は 0 以上の整数で指定してください。".to_owned(),
+                    ));
+                };
+                if count < 0 || count > i64::from(u16::MAX) {
+                    return Err(ExpectationError::Invalid(
+                        "minVerifiedEvidence は 0～65535 の整数で指定してください。".to_owned(),
+                    ));
+                }
+                // 0 件は条件を課していないので、指定なしと同じ扱いにする。
+                if count == 0 { None } else { Some(count as usize) }
+            }
+        },
+        allowed_impact_states: match object.get("allowedImpactStates") {
+            None => None,
+            Some(Value::Null) => None,
+            Some(_) => {
+                let states = string_list(object.get("allowedImpactStates"), "allowedImpactStates")?;
+                if states.is_empty() {
+                    None
+                } else {
+                    for state in &states {
+                        if !IMPACT_STATES.contains(&state.as_str()) {
+                            return Err(ExpectationError::Invalid(format!(
+                                "allowedImpactStates は {} のいずれかで指定してください。",
+                                IMPACT_STATES.join("、")
+                            )));
+                        }
+                    }
+                    Some(states)
+                }
+            }
+        },
+    };
+    if expectation.condition_count() == 0 {
+        return Err(ExpectationError::Empty);
+    }
+    Ok(expectation)
+}
+
+fn string_list(value: Option<&Value>, label: &str) -> Result<Vec<String>, ExpectationError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(items) = value.as_array() else {
+        return Err(ExpectationError::Invalid(format!("{label} は文字列の配列で指定してください。")));
+    };
+    if items.len() > MAX_CONDITION_ITEMS {
+        return Err(ExpectationError::Invalid(format!(
+            "{label} は {MAX_CONDITION_ITEMS} 件以内で指定してください。"
+        )));
+    }
+    let mut list = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(ExpectationError::Invalid(format!("{label} は文字列の配列で指定してください。")));
+        };
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > MAX_CONDITION_CHARS {
+            return Err(ExpectationError::Invalid(format!(
+                "{label} の各項目は 1～{MAX_CONDITION_CHARS} 文字で指定してください。"
+            )));
+        }
+        if !list.iter().any(|existing| existing == text) {
+            list.push(text.to_owned());
+        }
+    }
+    Ok(list)
+}
+
+/// 判定結果。`status` は `eval_results.status` にそのまま使う。
+pub struct Judgement {
+    pub status: &'static str,
+    pub detail: Value,
+}
+
+pub fn judge(
+    expectation: &Expectation,
+    output: &ExecutionOutput,
+    task_kinds: &[String],
+    pinned_source_ids: &[i64],
+) -> Judgement {
+    // 実行先が資料版を読めなかった場合は、判定条件を満たすかを判定できない。
+    if output.result_kind == "source_unavailable" {
+        return Judgement {
+            status: "not_evaluated",
+            detail: json!({
+                "reason": "sources_unavailable",
+                "message": "利用できる資料版がないため評価できません。",
+                "resultKind": output.result_kind,
+            }),
+        };
+    }
+
+    let verified = verified_evidence(output, pinned_source_ids);
+    let target_refs = target_refs(output);
+    let impact_states = impact_states(output);
+    let mut checks = Vec::new();
+    let mut passed = true;
+
+    if !expectation.required_task_kinds.is_empty() {
+        let missing = expectation
+            .required_task_kinds
+            .iter()
+            .filter(|kind| !task_kinds.iter().any(|observed| observed == *kind))
+            .cloned()
+            .collect::<Vec<_>>();
+        let ok = missing.is_empty();
+        passed &= ok;
+        checks.push(json!({
+            "condition": "requiredTaskKinds",
+            "status": if ok { "passed" } else { "failed" },
+            "required": expectation.required_task_kinds,
+            "observed": task_kinds,
+            "missing": missing,
+        }));
+    }
+
+    if !expectation.required_target_refs.is_empty() {
+        let missing = expectation
+            .required_target_refs
+            .iter()
+            .filter(|reference| !target_refs.iter().any(|observed| observed == *reference))
+            .cloned()
+            .collect::<Vec<_>>();
+        let ok = missing.is_empty();
+        passed &= ok;
+        checks.push(json!({
+            "condition": "requiredTargetRefs",
+            "status": if ok { "passed" } else { "failed" },
+            "required": expectation.required_target_refs,
+            "observed": target_refs,
+            "missing": missing,
+        }));
+    }
+
+    if let Some(required) = expectation.min_verified_evidence {
+        let ok = verified.len() >= required;
+        passed &= ok;
+        checks.push(json!({
+            "condition": "minVerifiedEvidence",
+            "status": if ok { "passed" } else { "failed" },
+            "required": required,
+            "observed": verified.len(),
+        }));
+    }
+
+    if let Some(allowed) = &expectation.allowed_impact_states {
+        // 所見がない場合は、保存済みの所見から評価する条件を満たせない。
+        let ok = !impact_states.is_empty() && impact_states.iter().all(|state| allowed.contains(state));
+        passed &= ok;
+        checks.push(json!({
+            "condition": "allowedImpactStates",
+            "status": if ok { "passed" } else { "failed" },
+            "required": allowed,
+            "observed": impact_states,
+            "reason": if impact_states.is_empty() { "所見がありません。" } else { "" },
+        }));
+    }
+
+    Judgement {
+        status: if passed { "passed" } else { "failed" },
+        detail: json!({
+            "resultKind": output.result_kind,
+            "taskKinds": task_kinds,
+            "targetRefs": target_refs,
+            "verifiedEvidence": verified
+                .iter()
+                .map(|(source_id, line)| json!({ "sourceId": source_id, "line": line }))
+                .collect::<Vec<_>>(),
+            "impactStates": impact_states,
+            "findingCount": output.findings.len(),
+            "openQuestions": output.open_questions,
+            "checks": checks,
+        }),
+    }
+}
+
+/// 資料版と照合できた出典参照。実行時と同じ規則で重複を除き、範囲外と固定外を除く。
+fn verified_evidence(output: &ExecutionOutput, pinned_source_ids: &[i64]) -> Vec<(i64, i64)> {
+    let mut references = output
+        .evidence_refs
+        .iter()
+        .chain(output.findings.iter().flat_map(|draft| draft.evidence_refs.iter()))
+        .copied()
+        .collect::<Vec<LocalEvidenceRef>>();
+    references.sort_by_key(|reference| (reference.source_id, reference.line));
+    references.dedup_by_key(|reference| (reference.source_id, reference.line));
+    references
+        .into_iter()
+        .filter(|reference| scope_covers(&output.evidence_scopes, reference))
+        .filter(|reference| pinned_source_ids.contains(&reference.source_id))
+        .map(|reference| (reference.source_id, reference.line))
+        .collect()
+}
+
+/// 所見の対象参照。資産・工程・領域・役割の ID を対象とする。
+fn target_refs(output: &ExecutionOutput) -> Vec<String> {
+    let mut refs = Vec::new();
+    for finding in &output.findings {
+        let target = &finding.target;
+        for value in [target.asset_ref.clone(), target.process_id.clone(), target.domain_id.clone()]
+            .into_iter()
+            .flatten()
+        {
+            refs.push(value);
+        }
+        for role in target.role_ids.iter().flatten() {
+            refs.push(role.clone());
+        }
+    }
+    refs.sort();
+    refs.dedup();
+    refs
+}
+
+fn impact_states(output: &ExecutionOutput) -> Vec<String> {
+    let mut states = output
+        .findings
+        .iter()
+        .map(|finding| finding.impact_state.clone())
+        .collect::<Vec<_>>();
+    states.sort();
+    states.dedup();
+    states
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{ExaminedScope, FindingDraft, Target};
+
+    fn output(findings: Vec<FindingDraft>, evidence_refs: Vec<LocalEvidenceRef>, scopes: Vec<ExaminedScope>) -> ExecutionOutput {
+        ExecutionOutput {
+            result_kind: "findings_proposed".to_owned(),
+            findings,
+            evidence_refs,
+            examined_scopes: Vec::new(),
+            evidence_scopes: scopes,
+            open_questions: Vec::new(),
+        }
+    }
+
+    fn finding(impact_state: &str, asset_ref: Option<&str>, refs: Vec<LocalEvidenceRef>) -> FindingDraft {
+        FindingDraft {
+            target: Target {
+                kind: "business_process".to_owned(),
+                label: "受付内容の入力".to_owned(),
+                domain_id: None,
+                process_id: None,
+                role_ids: None,
+                asset_ref: asset_ref.map(str::to_owned),
+            },
+            impact_state: impact_state.to_owned(),
+            rationale: "確認できた出典に基づく。".to_owned(),
+            open_questions: Vec::new(),
+            evidence_refs: refs,
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_and_empty_conditions() {
+        assert!(matches!(parse(&json!({ "unknown": 1 })), Err(ExpectationError::Invalid(_))));
+        assert!(matches!(parse(&json!({})), Err(ExpectationError::Empty)));
+        assert!(matches!(parse(&json!({ "minVerifiedEvidence": 0 })), Err(ExpectationError::Empty)));
+        assert!(matches!(parse(&json!({ "requiredTaskKinds": [] })), Err(ExpectationError::Empty)));
+        assert!(matches!(
+            parse(&json!({ "minVerifiedEvidence": -1 })),
+            Err(ExpectationError::Invalid(_))
+        ));
+        assert!(matches!(
+            parse(&json!({ "allowedImpactStates": ["other"] })),
+            Err(ExpectationError::Invalid(_))
+        ));
+        assert!(matches!(
+            parse(&json!({ "requiredTaskKinds": "search" })),
+            Err(ExpectationError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn accepts_supported_conditions() {
+        let expectation = parse(&json!({
+            "requiredTaskKinds": ["search", "verify"],
+            "requiredTargetRefs": ["skill:receipt"],
+            "minVerifiedEvidence": 2,
+            "allowedImpactStates": ["impact", "unknown"],
+        }))
+        .expect("parse");
+        assert_eq!(expectation.condition_count(), 4);
+        assert_eq!(expectation.required_task_kinds, vec!["search", "verify"]);
+        assert_eq!(expectation.min_verified_evidence, Some(2));
+    }
+
+    #[test]
+    fn all_conditions_satisfied_passes() {
+        let expectation = parse(&json!({
+            "requiredTaskKinds": ["search"],
+            "requiredTargetRefs": ["skill:receipt"],
+            "minVerifiedEvidence": 1,
+            "allowedImpactStates": ["impact"],
+        }))
+        .expect("parse");
+        let reference = LocalEvidenceRef { source_id: 7, line: 2 };
+        let judged = judge(
+            &expectation,
+            &output(
+                vec![finding("impact", Some("skill:receipt"), vec![reference])],
+                vec![reference],
+                vec![ExaminedScope { source_id: 7, lines: 10 }],
+            ),
+            &["plan".to_owned(), "search".to_owned()],
+            &[7],
+        );
+        assert_eq!(judged.status, "passed");
+    }
+
+    #[test]
+    fn unmet_condition_fails_with_reason() {
+        let expectation = parse(&json!({ "minVerifiedEvidence": 2, "allowedImpactStates": ["impact"] })).expect("parse");
+        let reference = LocalEvidenceRef { source_id: 7, line: 2 };
+        let judged = judge(
+            &expectation,
+            &output(
+                vec![finding("unknown", None, vec![reference])],
+                vec![reference],
+                vec![ExaminedScope { source_id: 7, lines: 10 }],
+            ),
+            &[],
+            &[7],
+        );
+        assert_eq!(judged.status, "failed");
+        let checks = judged.detail["checks"].as_array().expect("checks");
+        assert_eq!(checks.len(), 2);
+        assert!(checks.iter().all(|check| check["status"] == "failed"));
+    }
+
+    #[test]
+    fn evidence_outside_scope_or_pinned_sources_is_not_verified() {
+        let expectation = parse(&json!({ "minVerifiedEvidence": 2 })).expect("parse");
+        let in_scope = LocalEvidenceRef { source_id: 7, line: 2 };
+        let out_of_scope = LocalEvidenceRef { source_id: 7, line: 99 };
+        let not_pinned = LocalEvidenceRef { source_id: 8, line: 1 };
+        let judged = judge(
+            &expectation,
+            &output(
+                Vec::new(),
+                vec![in_scope, out_of_scope, not_pinned],
+                vec![ExaminedScope { source_id: 7, lines: 10 }, ExaminedScope { source_id: 8, lines: 10 }],
+            ),
+            &[],
+            &[7],
+        );
+        assert_eq!(judged.status, "failed");
+        assert_eq!(judged.detail["verifiedEvidence"].as_array().expect("refs").len(), 1);
+    }
+
+    #[test]
+    fn missing_sources_is_not_evaluated() {
+        let expectation = parse(&json!({ "minVerifiedEvidence": 1 })).expect("parse");
+        let mut value = output(Vec::new(), Vec::new(), Vec::new());
+        value.result_kind = "source_unavailable".to_owned();
+        let judged = judge(&expectation, &value, &[], &[]);
+        assert_eq!(judged.status, "not_evaluated");
+        assert_eq!(judged.detail["reason"], "sources_unavailable");
+    }
+}

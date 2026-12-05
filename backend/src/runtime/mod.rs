@@ -2,7 +2,7 @@ pub mod codex;
 pub mod fixture;
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -154,39 +154,95 @@ impl CancellationSignal {
     }
 }
 
+/// 実行レコードを持たない呼び出し（Evals）で、報告されたタスク種別を後から読むための記録。
+#[derive(Clone, Default)]
+pub struct StageLog(Arc<Mutex<Vec<String>>>);
+
+impl StageLog {
+    fn push(&self, stage: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(stage.to_owned());
+    }
+
+    /// 報告されたタスク種別を報告順に重複を除いて返す。
+    pub fn kinds(&self) -> Vec<String> {
+        let mut kinds = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        kinds.dedup();
+        kinds
+    }
+}
+
+enum Sink {
+    Execution {
+        store: Store,
+        run_id: i64,
+        execution_id: i64,
+    },
+    Recording {
+        stages: StageLog,
+    },
+}
+
 pub struct ProgressSink {
-    store: Store,
-    run_id: i64,
-    execution_id: i64,
+    sink: Sink,
     cancellation: CancellationSignal,
 }
 
 impl ProgressSink {
     pub fn new(store: Store, input: &ExecutionInput, cancellation: CancellationSignal) -> Self {
         Self {
-            store,
-            run_id: input.run_id,
-            execution_id: input.execution_id,
+            sink: Sink::Execution {
+                store,
+                run_id: input.run_id,
+                execution_id: input.execution_id,
+            },
             cancellation,
         }
+    }
+
+    /// 実行レコードを作らない呼び出し用。進捗は保存せず、停止要求だけを見る。
+    pub fn recording(cancellation: CancellationSignal) -> (Self, StageLog) {
+        let stages = StageLog::default();
+        (
+            Self {
+                sink: Sink::Recording {
+                    stages: stages.clone(),
+                },
+                cancellation,
+            },
+            stages,
+        )
     }
 
     pub async fn report(&self, stage: &str, message: &str) -> Result<(), ExecutionFailure> {
         if self.cancellation.is_cancelled() {
             return Err(ExecutionFailure::Interrupted);
         }
-        let status = self
-            .store
-            .execution_status(self.execution_id)
-            .await
-            .map_err(|_| ExecutionFailure::StorageFailed)?;
-        if status.as_deref() != Some("running") {
-            return Err(ExecutionFailure::Interrupted);
+        match &self.sink {
+            Sink::Execution {
+                store,
+                run_id,
+                execution_id,
+            } => {
+                let status = store
+                    .execution_status(*execution_id)
+                    .await
+                    .map_err(|_| ExecutionFailure::StorageFailed)?;
+                if status.as_deref() != Some("running") {
+                    return Err(ExecutionFailure::Interrupted);
+                }
+                store
+                    .append_execution_progress(*run_id, *execution_id, stage, message)
+                    .await
+                    .map_err(|_| ExecutionFailure::StorageFailed)
+            }
+            Sink::Recording { stages } => {
+                stages.push(stage);
+                Ok(())
+            }
         }
-        self.store
-            .append_execution_progress(self.run_id, self.execution_id, stage, message)
-            .await
-            .map_err(|_| ExecutionFailure::StorageFailed)
     }
 }
 

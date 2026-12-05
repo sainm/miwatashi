@@ -287,7 +287,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 設定からの参照 | 合格。公開した版を `PUT /api/projects/{projectId}/settings` の `profileVersionId` に指定でき、設定に保存される |
 | 権限 | 公開は author 以上、一覧は reader 以上 |
 | 画面 | 接続済み。製品モードの `#/profiles` で版の一覧・公開・設定への反映まで接続した（詳細は「メンバー・プロファイルの画面実機確認」） |
-| 残件 | 契約上の未実装は 0。画面接続は制作資産・市場・利用許可・メンバー・プロファイル・アーカイブと審査まで完了し、残り未接続は Dashboard・Chat・影響調査・探索・Evals・設定。隔離試行ワーカー、草案生成ランタイム、Evals 実行ワーカー、報告の Markdown 出力、正式 KB 反映は未実装 |
+| 残件 | 契約上の未実装は 0。画面接続は制作資産・市場・利用許可・メンバー・プロファイル・アーカイブと審査まで完了し、残り未接続は Dashboard・Chat・影響調査・探索・Evals・設定。隔離試行ワーカー、草案生成ランタイム、報告の Markdown 出力、正式 KB 反映は未実装（Evals 実行ワーカーは実装済み） |
 
 
 ## 制作資産スタジオの画面実機確認（2026-12-05）
@@ -367,3 +367,22 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 差し戻し | 合格。2 件目のアーカイブを申請して差し戻すと `returned` になり、「差戻し」と審査コメントが表示される |
 | 実行時エラー | 合格。ページエラー、想定外の API 失敗、想定外のコンソールエラーは 0 件（確認した 409／422 は負の経路で意図した応答） |
 | 残件 | 承認を記録しても正式なナレッジベースへの反映は行わない（契約外で、画面で明示）。報告の Markdown 出力は未実装。契約に申請の一覧を Run 単位で取得する操作がないため、申請はプロジェクト単位の一覧で参照する。検証では実行ランタイムが未接続のため、確認済みの所見を `run_executions`／`run_findings` へ直接投入した |
+
+## Evals 実行ワーカーの実装と実機確認（2026-12-05）
+
+`backend/src/evals/worker.rs`（実行ループと case×side の実行）と `backend/src/evals/expectation.rs`（`expected` の解釈と判定）を追加し、`main.rs` で起動時にワーカーを立ち上げた。実行レコードを持たない呼び出しのため、`runtime::ProgressSink` に進捗を保存せずタスク種別だけを記録する `recording` を追加した。スキーマ変更はない。`cargo check --all-targets` は警告 0、`cargo test` は 91 件合格（既存 80 件＋新規 11 件）、`python docs/verify_contracts.py` は 55 件合格。実 API（`cargo run`、`MIWATASHI_EXECUTION_ADAPTER=fixture`）で 22 項目を確認した。
+
+| 検証項目 | 結果 |
+|---|---|
+| 実行の引き受け | 合格。`queued` の実行を `FOR UPDATE SKIP LOCKED` で 1 件だけ `running` にする |
+| 実行先が未設定 | 合格。`MIWATASHI_EXECUTION_ADAPTER` 未設定では結果を書かず `failed`＋`engine_unavailable` で終端する。`queued` のまま残さない |
+| case×side の実行 | 合格。baseline／comparison それぞれの Engine 版で、資料名ごとの最新版を固定して同じ範囲を実行し、結果を 1 件ずつ `eval_results` に保存する |
+| 判定条件 | 合格。`requiredTaskKinds`（報告されたタスク種別）、`requiredTargetRefs`（所見の対象参照）、`minVerifiedEvidence`（資料版と照合できた出典数）、`allowedImpactStates`（所見の影響状態）を AND で評価する |
+| 結果の分類 | 合格。条件不一致は `failed`、実行先障害は `error`、資料版がなく実行できないケースは `not_evaluated` |
+| 実行の終端 | 合格。全ケースが `error` の実行は `failed`＋`execution_failed`、それ以外は `succeeded`。ケースが 0 件の実行は `failed`＋`no_cases` |
+| 中断時の回復 | 合格。起動時に `running` のまま残った実行を `failed`＋`engine_interrupted` で確定する。終端済みの実行は上書きしない |
+| 判定条件の検証 | 合格。条件ゼロ件は 422 `invalid_transition`、未知の条件と不正な値（配列でない・0 未満・未知の影響状態）は 400 `invalid_input` |
+| 判定理由の保存 | 合格。`getEvalRun` から adapter・adapterVersion・engineReleaseId・runtimeProfile・固定した資料版・観測値・条件ごとの判定が再読込できる |
+| 実測（合致） | 合格。`requiredTaskKinds: ["search"]`・`minVerifiedEvidence: 2`・`allowedImpactStates: ["impact"]` で baseline／comparison とも `passed`。照合済み出典 2 件、タスク種別は `plan`／`search`／`verify`／`findings` |
+| 実測（不一致） | 合格。`requiredTaskKinds: ["replan"]`・`minVerifiedEvidence: 5` では両 side が `failed` になり、実行自体は `succeeded` で終端する |
+| 残件 | `runtimeProfile` は実行時に検証せず、構成済みの adapter との不一致は `detail.runtimeMismatch` に記録する。判定条件が未対応または空の既存ケース版は `not_evaluated` になる。隔離試行ワーカーと草案生成ランタイムは未実装。Evals の画面は未接続 |
