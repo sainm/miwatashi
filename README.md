@@ -36,7 +36,7 @@ miwatashi/
 | 調査画面の改善 | `frontend/src/features/investigation/` |
 | ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
 | エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
-| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 84 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
+| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 86 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
 | Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
 
 npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。
@@ -49,7 +49,9 @@ CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、�
 
 - Chat の通常送信は会話を保存し、Codex App Server が設定されている場合に応答を生成します。「調査を開始」は同じ会話に PostgreSQL の Run を作成し、影響調査の同一 Run を開きます。差分ファイルの取り込みは影響調査の新規作成画面で行います。
 - ダッシュボード、影響調査、プロジェクトと個人設定、ローカル資料探索は製品 API を使用します。探索から同じプロジェクトの調査へ根拠を追加できます。OpenUI Inspect は開発モードでも表示しません。
-- Engine の設定から公開済み資産版を参照できます。AI 草案と Skill／Agent の試行にはサーバーの Codex 設定が必要です。Agent の依存ツール実行、外部ナレッジの検索、配布資産の実行時許可検査は今後の実装範囲です。
+- OpenUI の Steps、Accordion、Tag、Table、TextCallout を、製品の調査計画、Chat の Run 要約、影響所見と根拠に使用します。
+- 新規 Run は登録済みの Engine と業務プロファイルの版を固定します。Profile の `domains[].processes[]` と公開済み Engine の観点から、質問に関連する工程を優先した計画を表示し、実行入力へ渡します。Dashboard では最新の完了済み実行の領域・工程を集計します。
+- 市場で許可された公開版を Engine に参照し、検証・公開・実行受付・実行開始時に許可を確認できます。公開 Skill の指示は Codex の調査入力に反映します。AI 草案と Skill／Agent の試行にはサーバーの Codex 設定が必要です。Agent の依存ツール実行と外部ナレッジの検索は今後の実装範囲です。
 - MCP author の試行は Linux の Bubblewrap と名前空間、およびシステムの Node.js または Python を使用します。隔離を開始できない環境では試行がブロックされます。既存の企業環境への接続は既定で行いません。
 - Evals は同一ランタイム上で二つの Engine 版を比較します。要求したプロファイルと実際のアダプターが異なる場合は実行を失敗として記録します。
 

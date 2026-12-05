@@ -92,6 +92,8 @@ impl FixtureAdapter {
             Some((process, role)) => (process.to_owned(), Some(vec![role.to_owned()])),
             None => (input.title.clone(), None),
         };
+        let process = input.plan.tasks.iter().find(|task| task.kind == "business_process"
+            && matched.iter().any(|item| item.text.contains(&task.label)));
         let quotes = matched
             .iter()
             .map(|item| format!("「{}」（{} {} 行目）", item.text, item.name, item.line))
@@ -107,8 +109,8 @@ impl FixtureAdapter {
                 target: Target {
                     kind: "business_process".to_owned(),
                     label,
-                    domain_id: None,
-                    process_id: None,
+                    domain_id: process.and_then(|task| task.domain_id.clone()),
+                    process_id: process.and_then(|task| task.process_id.clone()),
                     role_ids,
                     asset_ref: None,
                 },

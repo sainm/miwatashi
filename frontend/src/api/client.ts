@@ -18,6 +18,8 @@ import {
   executionSchema,
   findingSchema,
   healthSchema,
+  investigationPlanSchema,
+  investigationDashboardSchema,
   knowledgeConnectionSchema,
   knowledgeSnapshotSchema,
   messageSchema,
@@ -806,4 +808,16 @@ export async function updateProject(projectId: string, body: { revision: number;
 
 export async function getRunReport(projectId: string, runId: number, signal?: AbortSignal) {
   return (await send(`/api/runs/${runId}/report`, { query: { projectId }, schema: runReportSchema, signal })).data
+}
+
+
+export async function getInvestigationPlan(projectId: string, runId: number, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/plan`, { query: { projectId }, schema: investigationPlanSchema, signal })).data
+}
+
+
+export async function getInvestigationDashboard(projectId: string, signal?: AbortSignal) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/investigation-dashboard`, {
+    schema: investigationDashboardSchema, signal,
+  })).data
 }

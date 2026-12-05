@@ -40,6 +40,8 @@ pub struct EngineSpec {
 }
 
 pub struct ExecutionInput {
+    pub(crate) skills: Vec<crate::runs::engine_assets::PublishedSkill>,
+    pub(crate) plan: crate::runs::plan::InvestigationPlan,
     pub run_id: i64,
     pub execution_id: i64,
     pub project_id: String,

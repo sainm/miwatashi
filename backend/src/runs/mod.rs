@@ -1,7 +1,10 @@
+pub(crate) mod engine_assets;
+mod dashboard;
 mod error;
 mod execution;
 mod execution_store;
 mod findings;
+pub(crate) mod plan;
 mod review;
 mod review_store;
 mod sources;
@@ -385,6 +388,8 @@ pub fn router(state: AppState) -> Router {
             "/api/runs/{id}/findings/{finding_id}/confirm",
             post(findings::confirm_finding),
         )
+        .route("/api/projects/{projectId}/investigation-dashboard", get(dashboard::get_dashboard))
+        .route("/api/runs/{id}/plan", get(plan::get_plan))
         .route("/api/local-sources", get(list_sources).post(import_source))
         .route("/api/local-sources/search", get(search_sources))
         .merge(workflow::routes())

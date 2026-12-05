@@ -162,7 +162,7 @@ pub async fn create_execution(
         mode: adapter.mode().to_owned(),
     };
     let engine_release_id = if adapter.mode() == "connected" {
-        match state.store.active_engine_release(&query.project_id).await? {
+        match state.store.engine_release_for_run(&query.project_id, run_id).await? {
             Some(release_id) => Some(release_id),
             None => {
                 return Err(
@@ -191,6 +191,9 @@ pub async fn create_execution(
             Err(ApiError::conflict("同じ requestId で異なる内容が送信されました。").with_code("request_conflict"))
         }
         EnqueueOutcome::Missing => Err(ApiError::not_found("Run または資料が見つかりません。")),
+        EnqueueOutcome::PluginUnauthorized => Err(ApiError::unprocessable(
+            "エンジンが参照する市場資産の利用許可が無効です。",
+        ).with_code("invalid_transition")),
         EnqueueOutcome::Active => {
             Err(ApiError::conflict("この Run には未終端の実行があります。").with_code("execution_active"))
         }
@@ -307,7 +310,43 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
             }
         })
     };
+    let plan = match super::plan::read(
+        state.store.pool(), &claimed.project_id, claimed.run_id, claimed.engine.as_ref().map(|engine| engine.release_id),
+    ).await {
+        Ok(plan) => plan.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("execution plan load failure: {error}");
+            watcher.abort();
+            let _ = state.store.settle_execution(claimed.run_id, claimed.id, Some("storage_failed")).await;
+            return;
+        }
+    };
+    let skills = if let Some(release) = &claimed.engine {
+        use super::engine_assets::{ReleaseAssets, load};
+        let result = load(state.store.pool(), &claimed.project_id, release.release_id).await;
+        let failure = match result {
+            Ok(ReleaseAssets::Ready(skills)) => Ok(skills),
+            Ok(ReleaseAssets::PluginUnauthorized) => Err("plugin_unauthorized"),
+            Ok(ReleaseAssets::UnsupportedAsset) => Err("engine_asset_unsupported"),
+            Err(error) => {
+                eprintln!("execution asset load failure: {error}");
+                Err("storage_failed")
+            }
+        };
+        match failure {
+            Ok(skills) => skills,
+            Err(code) => {
+                watcher.abort();
+                let _ = state.store.settle_execution(claimed.run_id, claimed.id, Some(code)).await;
+                return;
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let input = ExecutionInput {
+        skills,
+        plan,
         run_id: claimed.run_id,
         execution_id: claimed.id,
         project_id: claimed.project_id,

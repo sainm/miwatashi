@@ -3,13 +3,13 @@ import { ArrowLeft, BookOpen, Check, ClipboardList, FileText, History, Layers3, 
 import { newRequestId } from '../../api/config'
 import {
   addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun, importLocalSource,
-  getRunReport, listExecutions, listLocalSources, listRuns, patchFinding, searchLocalSources,
+  getInvestigationPlan, getRunReport, listExecutions, listLocalSources, listRuns, patchFinding, searchLocalSources,
 } from '../../api/client'
 import { describeApiError, errorCodeOf } from '../../api/errors'
 import { subscribeRunEvents } from '../../api/events'
 import type { EventStreamState } from '../../api/events'
 import { executionEventPayloadSchema } from '../../api/schemas'
-import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, LocalSource, Run, RunEvent, SearchHit, Target } from '../../api/schemas'
+import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, InvestigationPlan, LocalSource, Run, RunEvent, SearchHit, Target } from '../../api/schemas'
 import { ModeGate } from '../../app/mode-gate'
 import { isProductMode } from '../../app/mode'
 import { go, href, useRoute, useStore } from '../../app/store'
@@ -18,6 +18,8 @@ import {
   impactLabels, localRunsText, reviewStateLabels, targetKindLabels,
 } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, SearchBox, Tabs } from '../../ui/components'
+
+import { RunPresentation } from './run-presentation'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
 const activeStatuses: ExecutionStatus[] = ['queued', 'running', 'cancel_requested']
@@ -189,6 +191,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const listTitle = investigation ? '影響調査' : localRunsText.listTitle
   const runId = Number.parseInt(id, 10)
   const valid = Number.isInteger(runId) && runId > 0 && String(runId) === id
+  const [plan, setPlan] = useState<InvestigationPlan>()
+  const [planError, setPlanError] = useState('')
   const [run, setRun] = useState<Run | null>(null)
   const [events, setEvents] = useState<RunEvent[]>([])
   const [sources, setSources] = useState<LocalSource[]>([])
@@ -203,7 +207,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [token, setToken] = useState(0)
-  const [tab, setTab] = useState('overview')
+  const [tab, setTab] = useState(routeQuery.get('tab') === 'execution' ? 'execution' : 'overview')
   const [streamState, setStreamState] = useState<EventStreamState>('connecting')
   const [streamError, setStreamError] = useState('')
   const [noteText, setNoteText] = useState('')
@@ -240,6 +244,15 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     if (!signal?.aborted) setDetail(result)
     return result
   }, [project.id, runId])
+
+  useEffect(() => {
+    if (!valid || !isProductMode) return
+    const controller = new AbortController()
+    getInvestigationPlan(project.id, runId, controller.signal)
+      .then(result => { if (!controller.signal.aborted) { setPlan(result); setPlanError('') } })
+      .catch(cause => { if (!controller.signal.aborted) setPlanError(describeApiError(cause)) })
+    return () => controller.abort()
+  }, [project.id, runId, token, valid])
 
   const selectExecution = useCallback(async (executionId: number | null, signal?: AbortSignal) => {
     selectedRef.current = executionId
@@ -533,6 +546,9 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     ]}/>
     {tab === 'overview' && <div className="page-grid">
       <div className="side-stack">
+        <Panel title="調査計画" icon={ClipboardList}>
+          <div className="panel-body">{planError ? <Notice tone="red">{planError}</Notice> : <RunPresentation section="plan" plan={plan}/>}</div>
+        </Panel>
         <Panel title={localRunsText.notes.title} icon={FileText} action={<Badge tone="blue">{noteEvents.length} {localRunsText.count}</Badge>}>
           <div className="panel-body">
             <Field label={localRunsText.notes.label}><textarea rows={3} value={noteText} placeholder={localRunsText.notes.placeholder} onChange={event => setNoteText(event.target.value)}/></Field>
@@ -556,8 +572,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
           </table></div> : <Empty title={localRunsText.sources.noHits}/>)}
           {truncated && <div className="panel-footer"><Notice>{localRunsText.sources.truncated}</Notice></div>}
           <div className="panel-body"><h3>{localRunsText.sources.evidence}（{evidenceEvents.length} {localRunsText.count}）</h3>
-            {evidenceEvents.length ? evidenceEvents.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{event.source?.name} {event.source?.line} {localRunsText.line}</strong><small>{event.text}</small></span></div>)
-              : <p className="muted">{localRunsText.sources.evidenceEmpty}</p>}
+            <RunPresentation section="evidence" evidence={evidenceEvents}/>
           </div>
         </Panel>
       </div>
@@ -588,8 +603,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       </div>
       <div className="side-stack">
         <Panel title={localRunsText.findings.title} icon={Layers3}>
-          {detail && detail.findings.length ? detail.findings.map(finding => <FindingCard key={finding.id} finding={finding} events={events} onEdit={() => setDraft(draftFrom(finding))} onConfirm={() => setConfirming(finding)}/>)
-            : <Empty title={localRunsText.findings.empty}/>}
+          <div className="panel-body"><RunPresentation section="findings" findings={detail?.findings} plan={plan}
+            renderFinding={finding => <FindingCard finding={finding} events={events} onEdit={() => setDraft(draftFrom(finding))} onConfirm={() => setConfirming(finding)}/>}/></div>
         </Panel>
       </div>
     </div>}

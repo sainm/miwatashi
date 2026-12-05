@@ -111,6 +111,8 @@ export const executionFailureLabels: Record<ExecutionFailureCode, string> = {
   engine_unavailable: '実行先を利用できません',
   engine_timeout: '実行が時間内に完了しませんでした',
   engine_interrupted: '実行が中断されました',
+  plugin_unauthorized: '市場資産の利用許可が無効です',
+  engine_asset_unsupported: '公開資産をこのランタイムで実行できません',
   engine_invalid_output: '実行結果が不正です',
   storage_failed: '保存処理に失敗しました',
 }

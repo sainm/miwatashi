@@ -9,6 +9,8 @@ import {
   listAssets,
   listEngineReleases,
   listEngines,
+  listMarketReleases,
+  listPluginGrants,
   patchEngine,
   publishEngineRelease,
   updateProjectSettings,
@@ -34,7 +36,8 @@ const text = (value: unknown) => (typeof value === 'string' ? value : '')
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 1)
 const texts = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
 const numbers = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is number => typeof item === 'number') : [])
-type AssetOption = { id: number; version: number; label: string }
+type AssetOption = { id: number; releaseId: number; version: number; label: string }
+type MarketOption = { grantId: number; assetVersionId: number; label: string }
 const problemsOf = (validation: EngineValidation | null) => texts(validation?.detail.problems)
 
 export function EngineStudioProduct({ id, compare }: { id?: string; compare: boolean }) {
@@ -43,6 +46,8 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
   const [assetOptions, setAssetOptions] = useState<AssetOption[]>([])
   const [assetError, setAssetError] = useState('')
   const [assetRef, setAssetRef] = useState('')
+  const [marketOptions, setMarketOptions] = useState<MarketOption[]>([])
+  const [marketRef, setMarketRef] = useState('')
   const [engines, setEngines] = useState<Engine[]>([])
   const [engine, setEngine] = useState<Engine | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
@@ -107,7 +112,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
         const assets = await listAssets(projectId, undefined, controller.signal)
         const releases = await Promise.all(assets.map(async asset =>
           (await listAssetReleases(projectId, asset.id, controller.signal)).map(release => ({
-            id: asset.id, version: release.releaseNo, label: `${asset.name} (${asset.kind}) / release ${release.releaseNo}`,
+            id: asset.id, releaseId: release.id, version: release.releaseNo, label: `${asset.name} (${asset.kind}) / release ${release.releaseNo}`,
           }))))
         if (!controller.signal.aborted) setAssetOptions(releases.flat())
       } catch (cause) {
@@ -117,8 +122,31 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
     return () => controller.abort()
   }, [projectId, token])
 
+  useEffect(() => {
+    if (!projectId) return
+    const controller = new AbortController()
+    setMarketOptions([])
+    setMarketRef('')
+    Promise.all([listPluginGrants(projectId, controller.signal), listMarketReleases({}, controller.signal)])
+      .then(([grants, releases]) => {
+        if (controller.signal.aborted) return
+        setMarketOptions(grants.filter(grant => grant.state === 'enabled').flatMap(grant => {
+          const release = releases.find(item => item.id === grant.marketReleaseId)
+          return release ? release.assetVersionIds.map(assetVersionId => ({
+            grantId: grant.id, assetVersionId, label: `${release.content.name ?? '市場の配布版'} / 資産版 ${assetVersionId}`,
+          })) : []
+        }))
+      })
+      .catch(cause => { if (!controller.signal.aborted) setAssetError(describeApiError(cause)) })
+    return () => controller.abort()
+  }, [projectId, token])
+
   const refs = Array.isArray(draft.refs) ? draft.refs as { id: number | string; version: number | string }[] : []
-  const availableAssets = assetOptions.filter(asset => !refs.some(ref => Number(ref?.id) === asset.id && Number(ref?.version) === asset.version))
+  const marketRefs = Array.isArray(draft.marketRefs) ? draft.marketRefs as { grantId: number; assetVersionId: number }[] : []
+  const localRefIds = assetOptions.filter(asset => refs.some(ref => Number(ref?.id) === asset.id && Number(ref?.version) === asset.version)).map(asset => asset.releaseId)
+  const availableAssets = assetOptions.filter(asset => !localRefIds.includes(asset.releaseId) && !marketRefs.some(ref => ref?.assetVersionId === asset.releaseId))
+  const availableMarket = marketOptions.filter(asset => !localRefIds.includes(asset.assetVersionId) && !marketRefs.some(ref => ref?.assetVersionId === asset.assetVersionId))
+  const selectedMarket = availableMarket.find(asset => `${asset.grantId}:${asset.assetVersionId}` === marketRef)
   const selectedAsset = availableAssets.find(asset => `${asset.id}:${asset.version}` === assetRef)
 
   // 対象が変わったときだけ操作結果の通知を捨てる。再読み込みでは保持する。
@@ -303,7 +331,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
                     <option value="">参照する版を選択</option>
                     {availableAssets.map(asset => <option key={`${asset.id}:${asset.version}`} value={`${asset.id}:${asset.version}`}>{asset.label}</option>)}
                   </select>
-                  <Button disabled={!selectedAsset || refs.length >= 100} icon={Plus} onClick={() => {
+                  <Button disabled={!selectedAsset || refs.length + marketRefs.length >= 100} icon={Plus} onClick={() => {
                     if (!selectedAsset) return
                     edit({ refs: [...refs, { id: selectedAsset.id, version: selectedAsset.version }] })
                     setAssetRef('')
@@ -313,6 +341,23 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
               {refs.map((ref, index) => <div className="editable-row" key={index}>
                 <span>{assetOptions.find(asset => asset.id === Number(ref?.id) && asset.version === Number(ref?.version))?.label ?? `資産 ${ref?.id ?? '—'} / release ${ref?.version ?? '—'}`}</span>
                 <Button icon={Trash2} aria-label={`資産参照 ${index + 1} を削除`} onClick={() => edit({ refs: refs.filter((_, position) => index !== position) })}/>
+              </div>)}
+              <Field label="市場の利用許可がある資産版">
+                <div className="editable-row">
+                  <select aria-label="市場の資産版" value={marketRef} onChange={event => setMarketRef(event.target.value)}>
+                    <option value="">参照する版を選択</option>
+                    {availableMarket.map(asset => <option key={`${asset.grantId}:${asset.assetVersionId}`} value={`${asset.grantId}:${asset.assetVersionId}`}>{asset.label}</option>)}
+                  </select>
+                  <Button disabled={!selectedMarket || refs.length + marketRefs.length >= 100} icon={Plus} onClick={() => {
+                    if (!selectedMarket) return
+                    edit({ marketRefs: [...marketRefs, { grantId: selectedMarket.grantId, assetVersionId: selectedMarket.assetVersionId }] })
+                    setMarketRef('')
+                  }}>市場の資産版を追加</Button>
+                </div>
+              </Field>
+              {marketRefs.map((ref, index) => <div className="editable-row" key={index}>
+                <span>{marketOptions.find(asset => asset.grantId === ref?.grantId && asset.assetVersionId === ref?.assetVersionId)?.label ?? `利用許可のない参照（資産版 ${ref?.assetVersionId ?? '—'}）`}</span>
+                <Button icon={Trash2} aria-label={`市場資産参照 ${index + 1} を削除`} onClick={() => edit({ marketRefs: marketRefs.filter((_, position) => index !== position) })}/>
               </div>)}
             </>}
             {tab === 'viewpoints' && <>

@@ -49,6 +49,7 @@ pub async fn run_events(
                     return;
                 }
             };
+            let has_more = events.len() == BATCH_LIMIT as usize;
             for event in events {
                 cursor = event.sequence;
                 let Ok(payload) = serde_json::to_string(&EventBody::from(event)) else {
@@ -61,6 +62,9 @@ pub async fn run_events(
                 if sender.send(Ok(frame)).await.is_err() {
                     return;
                 }
+            }
+            if has_more {
+                continue;
             }
             tokio::select! {
                 _ = &mut notified => {}

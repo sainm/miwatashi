@@ -18,7 +18,15 @@ import { Badge, Button, Empty, Field, Modal, Notice, PageHeader, Panel } from '.
 
 const title = '業務プロファイル'
 const description = '調査で参照する業務上の知識を版として積み上げ、プロジェクト設定から使う版を指定します。'
-const starter = '{\n  "summary": "",\n  "businessAreas": [],\n  "glossary": []\n}'
+const starter = JSON.stringify({
+  summary: '',
+  domains: [
+    { id: 'intake', name: '受付', processes: [
+      { id: 'validate', name: '受付内容の確認', keywords: ['入力チェック'] },
+    ] },
+  ],
+  glossary: [],
+}, null, 2)
 
 /** JSON を解析し、オブジェクトでなければ理由を返す。サーバーは content がオブジェクトでなければ 400 を返す。 */
 function parseContent(text: string): { content?: Record<string, unknown>; problem?: string } {

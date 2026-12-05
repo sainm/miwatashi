@@ -2054,7 +2054,7 @@ async fn plugin_grants_follow_approved_releases() {
     create_project(&harness, &other_project).await;
     let grants_path = format!("/api/projects/{project_id}/grants");
 
-    let (asset_id, _) = publish_skill(&harness, &project_id, "grant").await;
+    let (asset_id, asset_version_id) = publish_skill(&harness, &project_id, "grant").await;
     let release_id = publish_market_release(&harness, &project_id, "grant", asset_id).await;
 
     let (status, listed) = call(harness.address, "GET", &grants_path, None).await;
@@ -2103,6 +2103,32 @@ async fn plugin_grants_follow_approved_releases() {
     assert_eq!(grant["revision"], 1);
     assert_eq!(grant["consent"]["note"], "確認済み");
     let grant_id = grant["id"].as_i64().expect("grant id");
+
+    // A published Engine pins the exact grant and the market's immutable asset version.
+    let engines = format!("/api/projects/{project_id}/engines");
+    let (status, engine) = call(harness.address, "POST", &engines, Some(json!({
+        "name": "市場の Skill", "requestId": "market-engine",
+        "draft": {
+            "objective": "業務影響を調査する", "layers": "業務", "relations": "uses",
+            "steps": 5, "depth": 2, "viewpoints": ["根拠を確認"], "evidence": "出典あり", "completion": "確認済み",
+            "marketRefs": [{"grantId":grant_id, "assetVersionId":asset_version_id}]
+        }
+    }))).await;
+    assert_eq!(status, 201, "{engine}");
+    let engine_id = engine["id"].as_i64().expect("engine id");
+    let (status, validation) = call(harness.address, "POST", &format!("{engines}/{engine_id}/validations"), Some(json!({
+        "revision": 1
+    }))).await;
+    assert_eq!(status, 200, "{validation}");
+    assert_eq!(validation["detail"]["assetVersionIds"], json!([asset_version_id]));
+    let (status, release) = call(harness.address, "POST", &format!("{engines}/{engine_id}/releases"), Some(json!({
+        "revision": 1, "requestId": "market-engine-v1", "assetVersionIds": [asset_version_id]
+    }))).await;
+    assert_eq!(status, 201, "{release}");
+    let engine_release = release["id"].as_i64().expect("release id");
+    let resolved = crate::runs::engine_assets::load(harness.store.pool(), &project_id, engine_release).await.unwrap();
+    assert!(matches!(resolved, crate::runs::engine_assets::ReleaseAssets::Ready(skills)
+        if skills.len() == 1 && skills[0].release_id == asset_version_id));
 
     let (status, resent) = call(harness.address, "POST", &grants_path, Some(body)).await;
     assert_eq!(status, 200, "{resent}");
@@ -2214,6 +2240,11 @@ async fn plugin_grants_follow_approved_releases() {
     assert_eq!(status, 200, "{revoked}");
     assert_eq!(revoked["state"], "revoked");
     assert_eq!(revoked["revision"], 4);
+
+    assert!(matches!(
+        crate::runs::engine_assets::load(harness.store.pool(), &project_id, engine_release).await.unwrap(),
+        crate::runs::engine_assets::ReleaseAssets::PluginUnauthorized
+    ));
 
     // 撤回は終端で、戻せない。
     let (status, terminal) = call(
@@ -2501,7 +2532,10 @@ async fn profile_versions_are_published_and_referenced() {
     assert_eq!(status, 200);
     assert_eq!(listed.as_array().expect("array").len(), 0);
 
-    let content = json!({ "endpoint": "https://cis.example.test", "scopes": ["read"] });
+    let content = json!({
+        "endpoint": "https://cis.example.test", "scopes": ["read"],
+        "domains": [{ "id": "intake", "name": "受付", "processes": [{ "id": "validate", "name": "受付を確認" }] }]
+    });
     let body = json!({ "requestId": "version-1", "content": content });
     let (status, version) = call(harness.address, "POST", &versions_path, Some(body.clone())).await;
     assert_eq!(status, 201, "{version}");
@@ -2580,6 +2614,22 @@ async fn profile_versions_are_published_and_referenced() {
     .await;
     assert_eq!(status, 200, "{updated}");
     assert_eq!(updated["profileVersionId"], version_id);
+
+    let old = create_run(&harness, &project_id, "profile-plan-old").await;
+    let first = format!("/api/runs/{old}/plan?projectId={project_id}");
+    let (status, plan) = call(harness.address, "GET", &first, None).await;
+    assert_eq!(status, 200, "{plan}");
+    assert_eq!(plan["profileVersionId"], version_id);
+    assert_eq!(plan["tasks"][0]["processId"], "validate");
+    let revision = updated["revision"].as_i64().expect("settings revision");
+    let (status, cleared) = call(harness.address, "PUT", &format!("/api/projects/{project_id}/settings"),
+        Some(json!({"revision":revision, "profileVersionId":null}))).await;
+    assert_eq!(status, 200, "{cleared}");
+    let (_, old_plan) = call(harness.address, "GET", &first, None).await;
+    assert_eq!(old_plan, plan);
+    let new_run = create_run(&harness, &project_id, "profile-plan-new").await;
+    let (_, new_plan) = call(harness.address, "GET", &format!("/api/runs/{new_run}/plan?projectId={project_id}"), None).await;
+    assert_eq!(new_plan["profileVersionId"], Value::Null);
 
     // 未知のプロファイルと他プロジェクトは 404。
     let (status, missing) = call(

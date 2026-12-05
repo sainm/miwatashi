@@ -812,6 +812,26 @@ pub async fn patch_engine(
     Ok(EnginePatchOutcome::Updated(record))
 }
 
+struct MarketReference {
+    grant_id: i64,
+    market_release_id: i64,
+    asset_version_id: i64,
+}
+
+async fn resolve_market_reference(
+    connection: &mut PgConnection,
+    project_id: &str,
+    grant_id: i64,
+    asset_version_id: i64,
+) -> Result<Option<MarketReference>, sqlx::Error> {
+    let market_release_id = sqlx::query_scalar(
+        "SELECT g.market_release_id FROM plugin_grants g JOIN market_release_assets a
+         ON a.market_release_id = g.market_release_id WHERE g.project_id = $1 AND g.id = $2
+         AND g.state = 'enabled' AND a.asset_version_id = $3 FOR SHARE OF g",
+    ).bind(project_id).bind(grant_id).bind(asset_version_id).fetch_optional(connection).await?;
+    Ok(market_release_id.map(|market_release_id| MarketReference { grant_id, market_release_id, asset_version_id }))
+}
+
 pub async fn create_validation(
     pool: &PgPool,
     project_id: &str,
@@ -850,6 +870,18 @@ pub async fn create_validation(
         match resolved {
             Some(version_id) => asset_version_ids.push(version_id),
             None => check.problems.push("存在する公開版の Skill／MCP／Agent を選択してください。".to_owned()),
+        }
+    }
+    let mut market_refs = check.market_refs;
+    market_refs.sort_unstable();
+    for (grant_id, asset_version_id) in market_refs {
+        if resolve_market_reference(&mut transaction, project_id, grant_id, asset_version_id).await?.is_some() {
+            if asset_version_ids.contains(&asset_version_id) {
+                check.problems.push("同じ公開資産版が複数回参照されています。".to_owned());
+            }
+            asset_version_ids.push(asset_version_id);
+        } else {
+            check.problems.push("資産版に有効な市場利用許可がありません。".to_owned());
         }
     }
     asset_version_ids.sort_unstable();
@@ -948,33 +980,36 @@ pub async fn create_release(
         return Ok(ReleaseOutcome::RevisionConflict);
     }
     let content_hash = hash::content_hash(&engine.draft);
-    let passed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM engine_validations WHERE engine_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed')",
+    let validation: Option<Value> = sqlx::query_scalar(
+        "SELECT detail_json FROM engine_validations WHERE engine_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed'",
     )
     .bind(engine_id)
     .bind(revision)
     .bind(&content_hash)
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await?;
-    if !passed {
+    let Some(validation) = validation else {
         transaction.rollback().await?;
         return Ok(ReleaseOutcome::Stale);
-    }
+    };
     let mut ids = asset_version_ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
-    if !ids.is_empty() {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1 AND r.id = ANY($2)",
-        )
-        .bind(project_id)
-        .bind(ids.clone())
-        .fetch_one(&mut *transaction)
-        .await?;
-        if count as usize != ids.len() {
+    let validated: Vec<i64> = validation.get("assetVersionIds").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_i64).collect();
+    if ids != validated {
+        transaction.rollback().await?;
+        return Ok(ReleaseOutcome::UnknownAssetVersion);
+    }
+    let mut market = Vec::new();
+    let mut market_refs = validate::inspect(&engine.draft).market_refs;
+    market_refs.sort_unstable();
+    for (grant_id, asset_version_id) in market_refs {
+        let Some(reference) = resolve_market_reference(&mut transaction, project_id, grant_id, asset_version_id).await? else {
             transaction.rollback().await?;
             return Ok(ReleaseOutcome::UnknownAssetVersion);
-        }
+        };
+        market.push(reference);
     }
     let release_no: i32 = sqlx::query_scalar("SELECT COALESCE(MAX(release_no), 0) + 1 FROM engine_releases WHERE engine_id = $1")
         .bind(engine_id)
@@ -998,12 +1033,19 @@ pub async fn create_release(
     .fetch_one(&mut *transaction)
     .await?;
     let mut record = release_from_row(row);
-    for asset_version_id in &ids {
+    for asset_version_id in ids.iter().filter(|id| !market.iter().any(|reference| reference.asset_version_id == **id)) {
         sqlx::query("INSERT INTO engine_release_assets (release_id, asset_version_id) VALUES ($1, $2)")
             .bind(record.id)
             .bind(asset_version_id)
             .execute(&mut *transaction)
             .await?;
+    }
+    for reference in market {
+        sqlx::query(
+            "INSERT INTO engine_release_market_assets (release_id, project_id, grant_id, market_release_id, asset_version_id)
+             VALUES ($1, $2, $3, $4, $5)",
+        ).bind(record.id).bind(project_id).bind(reference.grant_id).bind(reference.market_release_id)
+         .bind(reference.asset_version_id).execute(&mut *transaction).await?;
     }
     record.asset_version_ids = ids;
     record_request(
@@ -1125,7 +1167,9 @@ async fn release_asset_ids(
         return Ok(HashMap::new());
     }
     let rows = sqlx::query(
-        "SELECT release_id, asset_version_id FROM engine_release_assets WHERE release_id = ANY($1) ORDER BY release_id, asset_version_id",
+        "SELECT release_id, asset_version_id FROM engine_release_assets WHERE release_id = ANY($1)
+         UNION SELECT release_id, asset_version_id FROM engine_release_market_assets WHERE release_id = ANY($1)
+         ORDER BY release_id, asset_version_id",
     )
     .bind(release_ids.to_vec())
     .fetch_all(&mut *connection)

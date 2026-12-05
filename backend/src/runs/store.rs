@@ -172,6 +172,25 @@ impl Store {
         if let Some(row) = row {
             let run = run_from_row(row);
             append_event(transaction, run.id, "run.created", None, Some(request_id), None, None).await?;
+            let context = sqlx::query(
+                "INSERT INTO run_contexts (run_id, project_id, engine_release_id, profile_version_id, knowledge_connection_id)
+                 SELECT $1, project_id, engine_release_id, profile_version_id, knowledge_connection_id
+                 FROM project_settings WHERE project_id = $2
+                 AND (engine_release_id IS NOT NULL OR profile_version_id IS NOT NULL OR knowledge_connection_id IS NOT NULL)
+                 RETURNING engine_release_id, profile_version_id, knowledge_connection_id",
+            )
+            .bind(run.id)
+            .bind(project_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+            if let Some(context) = context {
+                append_event(transaction, run.id, "run.context_registered", None, None, None, Some(&serde_json::json!({
+                    "runId": run.id,
+                    "engineReleaseId": context.get::<Option<i64>, _>("engine_release_id"),
+                    "profileVersionId": context.get::<Option<i64>, _>("profile_version_id"),
+                    "knowledgeConnectionId": context.get::<Option<i64>, _>("knowledge_connection_id"),
+                }))).await?;
+            }
             return Ok(WriteOutcome::Created(run));
         }
         let row = sqlx::query(

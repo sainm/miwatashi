@@ -112,6 +112,16 @@ async fn evaluate(
             return ("error", with_reason(base, "storage_failed", "Engine 版の取得に失敗しました。"));
         }
     };
+    use crate::runs::engine_assets::{ReleaseAssets, load};
+    let skills = match load(pool, &claimed.project_id, release_id).await {
+        Ok(ReleaseAssets::Ready(skills)) => skills,
+        Ok(ReleaseAssets::PluginUnauthorized) => return ("error", with_reason(base, "plugin_unauthorized", "市場資産の利用許可が無効です。")),
+        Ok(ReleaseAssets::UnsupportedAsset) => return ("error", with_reason(base, "engine_asset_unsupported", "この実行先では利用できない資産です。")),
+        Err(error) => {
+            eprintln!("eval asset load failure: {error}");
+            return ("error", with_reason(base, "storage_failed", "参照資産の取得に失敗しました。"));
+        }
+    };
     let expectation = match expectation::parse(&case.expected) {
         Ok(expectation) => expectation,
         Err(ExpectationError::Empty) => {
@@ -128,6 +138,8 @@ async fn evaluate(
     let cancellation = CancellationSignal::new();
     let (progress, stages) = ProgressSink::recording(cancellation.clone());
     let input = ExecutionInput {
+        skills,
+        plan: Default::default(),
         run_id: 0,
         execution_id: 0,
         project_id: claimed.project_id.clone(),

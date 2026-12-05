@@ -462,3 +462,9 @@ small, .muted { color: var(--muted); }
   .dashboard-metrics a:nth-child(3) { border-left: 0; }
   .dashboard-metrics a:nth-child(n+3) { border-top: 1px solid var(--soft-line); }
 }
+
+.investigation-presentation { min-width: 0; }
+.investigation-tags, .investigation-finding-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.investigation-tags:not(:empty) { margin-bottom: 0.75rem; }
+.investigation-finding-title { text-align: left; }
+.investigation-finding-title small { color: var(--muted); }

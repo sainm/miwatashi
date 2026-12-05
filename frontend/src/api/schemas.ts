@@ -94,6 +94,8 @@ export const executionFailureCodeSchema = z.enum([
   'engine_timeout',
   'engine_interrupted',
   'engine_invalid_output',
+  'plugin_unauthorized',
+  'engine_asset_unsupported',
   'storage_failed',
 ])
 
@@ -502,3 +504,29 @@ export const runReportSchema = z.object({
 })
 
 export type RunReport = z.infer<typeof runReportSchema>
+
+export const investigationPlanSchema = z.object({
+  engineReleaseId: positiveInteger.nullable(),
+  profileVersionId: positiveInteger.nullable(),
+  knowledgeConnectionId: positiveInteger.nullable(),
+  tasks: z.array(z.object({
+    kind: z.enum(['business_process', 'engine_viewpoint']),
+    label: z.string(),
+    domainId: z.string().optional(),
+    domainName: z.string().optional(),
+    processId: z.string().optional(),
+  })),
+})
+export type InvestigationPlan = z.infer<typeof investigationPlanSchema>
+
+
+export const investigationDashboardSchema = z.object({
+  awaitingReview: z.number().int().nonnegative(),
+  outstandingQuestions: z.number().int().nonnegative(),
+  areas: z.array(z.object({
+    domainId: z.string().nullable(), processId: z.string().nullable(),
+    findings: z.number().int().positive(), awaitingReview: z.number().int().nonnegative(),
+    runIds: z.array(positiveInteger),
+  })),
+})
+export type InvestigationDashboard = z.infer<typeof investigationDashboardSchema>

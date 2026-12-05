@@ -151,7 +151,9 @@ impl Store {
                 None => ContextOutcome::Conflict,
             });
         }
-        if context_record(&mut transaction, run_id).await?.is_some() {
+        let started: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM run_executions WHERE run_id = $1)")
+            .bind(run_id).fetch_one(&mut *transaction).await?;
+        if started || context_record(&mut transaction, run_id).await?.is_some() {
             transaction.rollback().await?;
             return Ok(ContextOutcome::Conflict);
         }

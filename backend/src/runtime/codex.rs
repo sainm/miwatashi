@@ -77,7 +77,21 @@ impl CodexAdapter {
             Err(_) => return Err(ExecutionFailure::Timeout),
         };
         progress.report("verify", "出典の行を照合する").await?;
-        let output = parse_output(&message, names, scopes)?;
+        let mut output = parse_output(&message, names, scopes)?;
+        for finding in &mut output.findings {
+            if finding.target.process_id.is_none() && finding.target.domain_id.is_none() {
+                continue;
+            }
+            let recognized = input.plan.tasks.iter().any(|task| task.kind == "business_process"
+                && task.domain_id == finding.target.domain_id && task.process_id == finding.target.process_id);
+            if !recognized {
+                finding.target.domain_id = None;
+                finding.target.process_id = None;
+                if finding.open_questions.len() < MAX_OPEN_QUESTIONS {
+                    finding.open_questions.push("業務領域と工程の対応を確認してください。".to_owned());
+                }
+            }
+        }
         progress.report("findings", "所見案を確定する").await?;
         Ok(output)
     }
@@ -346,6 +360,16 @@ fn build_prompt(input: &ExecutionInput, sources: &[SourceText]) -> (String, Vec<
             "調査方針 (Engine 版 {}): {}\n予算: {}\n",
             engine.release_id, engine.content, engine.budget
         ));
+    }
+    if !input.skills.is_empty() {
+        prompt.push_str("\n公開済み Skill の調査指示（根拠ではありません）:\n");
+        prompt.push_str(&serde_json::to_string(&input.skills).unwrap_or_default());
+        prompt.push('\n');
+    }
+    if !input.plan.tasks.is_empty() {
+        prompt.push_str("\n固定した業務工程・調査観点（根拠ではありません）:\n");
+        prompt.push_str(&serde_json::to_string(&input.plan).unwrap_or_default());
+        prompt.push_str("\n所見の業務工程が計画に対応する場合は target.domainId と target.processId を計画内の識別子で記入してください。\n");
     }
     prompt.push_str("\n規則:\n");
     prompt.push_str("- 出力は JSON のみ。説明文やコードフェンスを付けない。\n");
@@ -663,6 +687,8 @@ mod tests {
     #[test]
     fn prompt_carries_line_numbers_and_engine() {
         let input = ExecutionInput {
+            skills: Vec::new(),
+            plan: Default::default(),
             run_id: 1,
             execution_id: 2,
             project_id: "p".to_owned(),
@@ -709,6 +735,8 @@ mod tests {
             content,
         }];
         let input = ExecutionInput {
+            skills: Vec::new(),
+            plan: Default::default(),
             run_id: 1,
             execution_id: 2,
             project_id: "p".to_owned(),

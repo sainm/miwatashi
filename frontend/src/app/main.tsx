@@ -13,7 +13,6 @@ import { modeLabels } from './strings'
 import { Badge, Empty, IconButton, LinkButton, Modal, Notice, PageHeader } from '../ui/components'
 const Chat = lazy(async () => ({ default: (await import('../features/chat')).Chat }))
 import { Investigations, Investigation, Reviews } from '../features/investigation/workbench'
-import { LocalRunDetail, LocalRuns } from '../features/investigation/local-runs'
 import { LocalKnowledge } from '../features/investigation/local-knowledge'
 import { Explorer, SourceDetail } from '../features/knowledge-explorer'
 import { EngineStudio } from '../features/studio/engine'
@@ -36,6 +35,8 @@ import { getPreferences } from '../api/client'
 import { ProductDashboard } from '../features/investigation/dashboard-product'
 import { ProductProjects, ProductSettings } from '../features/management/workspace-settings'
 
+const LocalRuns = lazy(() => import('../features/investigation/local-runs').then(module => ({ default: module.LocalRuns })))
+const LocalRunDetail = lazy(() => import('../features/investigation/local-runs').then(module => ({ default: module.LocalRunDetail })))
 const ChatProduct = lazy(() => import('../features/chat-product').then(module => ({ default: module.ChatProduct })))
 
 const groups = [

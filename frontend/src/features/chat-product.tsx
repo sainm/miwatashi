@@ -4,10 +4,12 @@ import { createLibrary, defineComponent, Renderer } from '@openuidev/react-lang'
 import { TextContent } from '@openuidev/react-ui/TextContent'
 import '@openuidev/react-ui/styles/index.css'
 import { z } from 'zod/v4'
-import { createMessage, createThread, getRun, listMessages, listThreads } from '../api/client'
+import { createMessage, createThread, getExecution, getInvestigationPlan, getRun, listExecutions, listMessages, listThreads } from '../api/client'
 import { newRequestId } from '../api/config'
 import { describeApiError } from '../api/errors'
-import type { Message, Run, Thread } from '../api/schemas'
+import type { ExecutionDetail, InvestigationPlan, Message, Run, RunEvent, Thread } from '../api/schemas'
+import { subscribeRunEvents } from '../api/events'
+import { RunPresentation } from './investigation/run-presentation'
 import { go, useRoute } from '../app/store'
 import { Badge, Button, Empty, LinkButton, Notice, PageHeader, Panel } from '../ui/components'
 
@@ -17,18 +19,51 @@ const RunSummary = defineComponent({
   props: z.object({ projectId: z.string(), runId: z.number().int().positive(), threadId: z.number().int().positive() }),
   component: ({ props: { projectId, runId, threadId } }) => {
     const [run, setRun] = useState<Run | null>(null)
+    const [plan, setPlan] = useState<InvestigationPlan>()
+    const [detail, setDetail] = useState<ExecutionDetail>()
+    const [evidence, setEvidence] = useState<RunEvent[]>([])
     const [error, setError] = useState('')
     useEffect(() => {
       const controller = new AbortController()
-      getRun(projectId, runId, controller.signal)
-        .then(setRun)
-        .catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
-      return () => controller.abort()
+      let timer: number | undefined
+      let request = 0
+      function refresh() {
+        const sequence = ++request
+        Promise.all([
+          getRun(projectId, runId, controller.signal),
+          getInvestigationPlan(projectId, runId, controller.signal),
+          listExecutions(projectId, runId, controller.signal),
+        ]).then(async ([record, nextPlan, executions]) => {
+          const latest = executions[0]
+          const next = latest && await getExecution(projectId, runId, latest.id, controller.signal)
+          if (!controller.signal.aborted && sequence === request) {
+            setRun(record)
+            setPlan(nextPlan)
+            setDetail(next)
+            setError('')
+          }
+        }).catch(cause => { if (!controller.signal.aborted && sequence === request) setError(describeApiError(cause)) })
+      }
+      refresh()
+      const stop = subscribeRunEvents({ projectId, runId, onState: () => {}, onEvent: event => {
+        if (event.kind === 'run.evidence_added' && event.source) {
+          setEvidence(current => [event, ...current.filter(item => item.sequence !== event.sequence)].slice(0, 15))
+        }
+        if (!['run.context_registered', 'execution.queued', 'execution.started', 'execution.finished', 'finding.updated', 'finding.confirmed'].includes(event.kind)) return
+        window.clearTimeout(timer)
+        timer = window.setTimeout(refresh, 300)
+      } })
+      return () => {
+        controller.abort()
+        window.clearTimeout(timer)
+        stop()
+      }
     }, [projectId, runId])
     return <section className="embedded-run">
       <div className="summary-band"><div className="summary-name"><ClipboardList size={18}/><strong>{run?.title ?? '影響調査'}</strong></div><code>Run #{runId}</code></div>
       {error && <Notice tone="red">{error}</Notice>}
       {run && <TextContent>{run.objective}</TextContent>}
+      {run && <RunPresentation section="briefing" plan={plan} findings={detail?.findings} execution={detail?.execution} evidence={evidence}/>}
       <div className="transcript-actions"><LinkButton to={`/investigations/${runId}?thread=${threadId}`} icon={ScanSearch}>調査ワークスペースを開く</LinkButton></div>
     </section>
   },

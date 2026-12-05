@@ -84,6 +84,7 @@ pub enum EnqueueOutcome {
     Conflict,
     Missing,
     Active,
+    PluginUnauthorized,
 }
 
 pub enum CancelOutcome {
@@ -299,9 +300,14 @@ impl Store {
                 transaction.rollback().await?;
                 return Ok(EnqueueOutcome::Missing);
             }
+            if !super::engine_assets::permits_market_assets(&mut transaction, project_id, release_id, true).await? {
+                transaction.rollback().await?;
+                return Ok(EnqueueOutcome::PluginUnauthorized);
+            }
         }
         let inserted = sqlx::query(&format!(
-            "INSERT INTO run_executions (run_id, request_id, request_spec_json, status, mode, adapter, adapter_version, engine_release_id) VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7) RETURNING {EXECUTION_RETURN}"
+            "INSERT INTO run_executions (run_id, request_id, request_spec_json, status, mode, adapter, adapter_version, engine_release_id, profile_version_id)
+             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, (SELECT profile_version_id FROM run_contexts WHERE run_id = $1)) RETURNING {EXECUTION_RETURN}"
         ))
         .bind(run_id)
         .bind(request_id)
@@ -536,6 +542,20 @@ impl Store {
             source_ids,
             engine,
         }))
+    }
+
+    pub async fn engine_release_for_run(&self, project_id: &str, run_id: i64) -> Result<Option<i64>, sqlx::Error> {
+        let bound: Option<i64> = sqlx::query_scalar(
+            "SELECT COALESCE(c.engine_release_id, (
+                 SELECT x.engine_release_id FROM run_executions x WHERE x.run_id = r.id AND x.engine_release_id IS NOT NULL
+                 ORDER BY x.id ASC LIMIT 1
+             )) FROM runs r LEFT JOIN run_contexts c ON c.run_id = r.id WHERE r.project_id = $1 AND r.id = $2",
+        ).bind(project_id).bind(run_id).fetch_optional(self.pool()).await?.flatten();
+        if bound.is_some() {
+            Ok(bound)
+        } else {
+            self.active_engine_release(project_id).await
+        }
     }
 
     pub async fn active_engine_release(&self, project_id: &str) -> Result<Option<i64>, sqlx::Error> {
@@ -1149,6 +1169,8 @@ mod tests {
         };
         let claimed = store.claim_execution().await.expect("claim").expect("claimed");
         let input = ExecutionInput {
+            skills: Vec::new(),
+            plan: Default::default(),
             run_id,
             execution_id: claimed.id,
             project_id: project.to_owned(),

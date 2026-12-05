@@ -250,6 +250,9 @@ paths:
           $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/Unavailable'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
   /api/runs/{runId}/executions/{executionId}:
     get:
       tags: [executions]
@@ -1363,6 +1366,43 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/investigation-dashboard:
+    get:
+      tags: [runs]
+      operationId: getInvestigationDashboard
+      summary: 最新の完了済み調査実行から業務領域・工程別の件数を集計
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      responses:
+        '200':
+          description: 業務影響の集計
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationDashboard'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/plan:
+    get:
+      tags: [runs]
+      operationId: getRunPlan
+      summary: Run に固定した業務工程とエンジン観点を取得
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: 調査計画
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvestigationPlan'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/runs/{runId}/report:
     get:
       tags: [runs]
@@ -2538,6 +2578,59 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    InvestigationDashboard:
+      type: object
+      required: [awaitingReview, outstandingQuestions, areas]
+      properties:
+        awaitingReview:
+          type: integer
+        outstandingQuestions:
+          type: integer
+        areas:
+          type: array
+          items:
+            type: object
+            required: [domainId, processId, findings, awaitingReview, runIds]
+            properties:
+              domainId:
+                type: [string, 'null']
+              processId:
+                type: [string, 'null']
+              findings:
+                type: integer
+              awaitingReview:
+                type: integer
+              runIds:
+                type: array
+                items:
+                  type: integer
+    InvestigationPlan:
+      type: object
+      required: [engineReleaseId, profileVersionId, knowledgeConnectionId, tasks]
+      properties:
+        engineReleaseId:
+          type: [integer, 'null']
+        profileVersionId:
+          type: [integer, 'null']
+        knowledgeConnectionId:
+          type: [integer, 'null']
+        tasks:
+          type: array
+          items:
+            type: object
+            required: [kind, label]
+            properties:
+              kind:
+                type: string
+                enum: [business_process, engine_viewpoint]
+              label:
+                type: string
+              domainId:
+                type: string
+              domainName:
+                type: string
+              processId:
+                type: string
     ProjectId:
       type: string
       minLength: 1
@@ -2789,6 +2882,8 @@ components:
             - engine_timeout
             - engine_interrupted
             - engine_invalid_output
+            - plugin_unauthorized
+            - engine_asset_unsupported
             - storage_failed
             - null
         queuedAt:

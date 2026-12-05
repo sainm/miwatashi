@@ -8,14 +8,16 @@ const MAX_REFS: usize = 100;
 pub struct DraftCheck {
     pub problems: Vec<String>,
     pub refs: Vec<(i64, i64)>,
+    pub market_refs: Vec<(i64, i64)>,
 }
 
 pub fn inspect(draft: &Value) -> DraftCheck {
     let mut problems = Vec::new();
     let mut refs = Vec::new();
+    let mut market_refs = Vec::new();
     if !draft.is_object() {
         problems.push("草案はオブジェクトで指定してください。".to_owned());
-        return DraftCheck { problems, refs };
+        return DraftCheck { problems, refs, market_refs };
     }
     if !text_present(draft.get("objective")) {
         problems.push("調査目的を入力してください。".to_owned());
@@ -52,7 +54,22 @@ pub fn inspect(draft: &Value) -> DraftCheck {
         }
         Some(_) => problems.push("参照する資産版の形式が不正です。".to_owned()),
     }
-    DraftCheck { problems, refs }
+    if let Some(value) = draft.get("marketRefs") {
+        if let Some(items) = value.as_array().filter(|items| items.len() + refs.len() <= MAX_REFS) {
+            for item in items {
+                let grant = item.get("grantId").and_then(Value::as_i64).filter(|id| *id > 0);
+                let asset = item.get("assetVersionId").and_then(Value::as_i64).filter(|id| *id > 0);
+                if let (Some(grant), Some(asset)) = (grant, asset) {
+                    market_refs.push((grant, asset));
+                } else {
+                    problems.push("市場の許可と資産版の指定が不正です。".to_owned());
+                }
+            }
+        } else {
+            problems.push("市場の参照は資産版と合わせて 100 件以内で指定してください。".to_owned());
+        }
+    }
+    DraftCheck { problems, refs, market_refs }
 }
 
 fn text_present(value: Option<&Value>) -> bool {
