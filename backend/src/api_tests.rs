@@ -2363,3 +2363,102 @@ async fn project_members_are_listed_and_added() {
         .await
         .expect("subject cleanup");
 }
+
+#[tokio::test]
+async fn profiles_are_listed_and_created() {
+    let harness = harness().await;
+    let project_id = unique_id("profile");
+    let other_project = unique_id("profile-other");
+    create_project(&harness, &project_id).await;
+    create_project(&harness, &other_project).await;
+    let profiles_path = format!("/api/projects/{project_id}/profiles");
+
+    let (status, listed) = call(harness.address, "GET", &profiles_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed.as_array().expect("array").len(), 0);
+
+    let body = json!({ "requestId": "profile-1", "key": "cis", "name": "CIS 接続" });
+    let (status, profile) = call(harness.address, "POST", &profiles_path, Some(body.clone())).await;
+    assert_eq!(status, 201, "{profile}");
+    assert_eq!(profile["projectId"], project_id.as_str());
+    assert_eq!(profile["key"], "cis");
+    assert_eq!(profile["name"], "CIS 接続");
+    assert_eq!(profile["latestVersionId"], Value::Null);
+    let profile_id = profile["id"].as_i64().expect("profile id");
+
+    let (status, resent) = call(harness.address, "POST", &profiles_path, Some(body)).await;
+    assert_eq!(status, 200, "{resent}");
+    assert_eq!(resent["id"], profile["id"]);
+
+    let (status, changed) = call(
+        harness.address,
+        "POST",
+        &profiles_path,
+        Some(json!({ "requestId": "profile-1", "key": "cis", "name": "別の名前" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{changed}");
+    assert_eq!(changed["code"], "request_conflict");
+
+    let (status, duplicate) = call(
+        harness.address,
+        "POST",
+        &profiles_path,
+        Some(json!({ "requestId": "profile-2", "key": "cis", "name": "CIS 接続" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{duplicate}");
+    assert_eq!(duplicate["code"], "request_conflict");
+
+    let (status, blank) = call(
+        harness.address,
+        "POST",
+        &profiles_path,
+        Some(json!({ "requestId": "profile-3", "key": "  ", "name": "空の key" })),
+    )
+    .await;
+    assert_eq!(status, 400, "{blank}");
+    assert_eq!(blank["code"], "invalid_input");
+
+    let (status, too_long) = call(
+        harness.address,
+        "POST",
+        &profiles_path,
+        Some(json!({ "requestId": "profile-4", "key": "k".repeat(101), "name": "長い key" })),
+    )
+    .await;
+    assert_eq!(status, 400, "{too_long}");
+    assert_eq!(too_long["code"], "invalid_input");
+
+    let (status, second) = call(
+        harness.address,
+        "POST",
+        &profiles_path,
+        Some(json!({ "requestId": "profile-5", "key": "crm", "name": "CRM 接続" })),
+    )
+    .await;
+    assert_eq!(status, 201, "{second}");
+
+    let (status, listed) = call(harness.address, "GET", &profiles_path, None).await;
+    assert_eq!(status, 200);
+    let profiles = listed.as_array().expect("array");
+    assert_eq!(profiles.len(), 2, "{listed}");
+    assert!(
+        profiles.iter().any(|item| item["id"] == json!(profile_id)),
+        "{listed}"
+    );
+
+    // 他プロジェクトには見えない。
+    let (status, other_listed) = call(
+        harness.address,
+        "GET",
+        &format!("/api/projects/{other_project}/profiles"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(other_listed.as_array().expect("array").len(), 0);
+
+    cleanup(&harness, &other_project).await;
+    cleanup(&harness, &project_id).await;
+}

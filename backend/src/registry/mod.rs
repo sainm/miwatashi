@@ -17,17 +17,18 @@ use serde_json::{Value, json};
 use crate::runs::{ApiError, AppState};
 use error::RegistryError;
 use models::{
-    AddProjectMemberRequest, CreateEngineRequest, CreateProjectRequest, CreateReleaseRequest, EngineBody,
-    ProjectBody, ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest, UpdateSettingsRequest,
-    ValidateRevisionRequest, ValidationBody,
+    AddProjectMemberRequest, CreateEngineRequest, CreateProfileRequest, CreateProjectRequest, CreateReleaseRequest,
+    EngineBody, ProfileBody, ProjectBody, ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest,
+    UpdateSettingsRequest, ValidateRevisionRequest, ValidationBody,
 };
 use store::{
-    EngineOutcome, EnginePatchOutcome, MemberOutcome, ProjectOutcome, ReleaseOutcome, SettingsOutcome, SettingsPatch,
-    ValidationOutcome,
+    EngineOutcome, EnginePatchOutcome, MemberOutcome, ProfileOutcome, ProjectOutcome, ReleaseOutcome,
+    SettingsOutcome, SettingsPatch, ValidationOutcome,
 };
 
 const SUBJECT_ID: &str = "local-user";
 const MAX_NAME_CHARS: usize = 160;
+const MAX_KEY_CHARS: usize = 100;
 const MAX_SUBJECT_CHARS: usize = 100;
 const MAX_DRAFT_BYTES: usize = 262_144;
 const MAX_ASSET_VERSIONS: usize = 100;
@@ -123,6 +124,16 @@ fn validate_subject(value: &str) -> Result<(), RegistryError> {
         return Err(invalid_input(format!(
             "subjectId は {MAX_SUBJECT_CHARS} 文字以内で指定してください。"
         )));
+    }
+    Ok(())
+}
+
+fn validate_key(value: &str) -> Result<(), RegistryError> {
+    if value.trim().is_empty() {
+        return Err(invalid_input("key を指定してください。"));
+    }
+    if value.chars().count() > MAX_KEY_CHARS {
+        return Err(invalid_input(format!("key は {MAX_KEY_CHARS} 文字以内で指定してください。")));
     }
     Ok(())
 }
@@ -253,6 +264,51 @@ async fn add_member(
         .into()),
         MemberOutcome::MissingProject => Err(not_found("プロジェクトが見つかりません。")),
         MemberOutcome::UnknownSubject => Err(not_found("対象の利用者が見つかりません。")),
+    }
+}
+
+async fn list_profiles(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<ProfileBody>>, RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    authorize(&state, &project_id, &READ_ROLES).await?;
+    let profiles = store::list_profiles(state.store.pool(), &project_id).await?;
+    Ok(Json(profiles.into_iter().map(ProfileBody::from).collect()))
+}
+
+async fn create_profile(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    JsonBody(request): JsonBody<CreateProfileRequest>,
+) -> Result<(StatusCode, Json<ProfileBody>), RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    validate_identifier(&request.request_id, "requestId")?;
+    validate_key(&request.key)?;
+    validate_name(&request.name)?;
+    authorize(&state, &project_id, &AUTHOR_ROLES).await?;
+    let request_hash = hash::content_hash(&json!({
+        "key": request.key,
+        "name": request.name,
+    }));
+    match store::create_profile(
+        state.store.pool(),
+        SUBJECT_ID,
+        &project_id,
+        &request.request_id,
+        &request_hash,
+        &request.key,
+        &request.name,
+    )
+    .await?
+    {
+        ProfileOutcome::Created(record) => Ok((StatusCode::CREATED, Json(ProfileBody::from(record)))),
+        ProfileOutcome::Existing(record) => Ok((StatusCode::OK, Json(ProfileBody::from(record)))),
+        ProfileOutcome::Conflict => Err(ApiError::conflict(
+            "同じ key のプロファイルが既に存在するか、同じ requestId で異なる内容が送信されました。",
+        )
+        .with_code("request_conflict")
+        .into()),
     }
 }
 
@@ -452,6 +508,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{projectId}/members",
             get(list_members).post(add_member),
+        )
+        .route(
+            "/api/projects/{projectId}/profiles",
+            get(list_profiles).post(create_profile),
         )
         .route(
             "/api/projects/{projectId}/settings",

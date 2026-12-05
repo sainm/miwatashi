@@ -259,3 +259,17 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 画面 | 未接続 |
 | 残件 | プロフィールの 4 操作が未実装。利用者の招待・作成は契約にない |
 
+## プロファイル API（2026-12-05）
+
+`backend/src/registry` に `listProfiles`／`createProfile` の 2 操作を追加した。実 API は 80 操作から 82 操作になった。`cargo check --all-targets` は警告 0、`cargo test` は 78 件合格（既存 76 件＋`registry::models` 1 件＋API 統合 1 件）。
+
+| 検証項目 | 結果 |
+|---|---|
+| 一覧 | 合格。プロジェクト単位で 2 件（`id`／`projectId`／`key`／`name`／`latestVersionId`）。他プロジェクトのプロファイルは見えない |
+| 作成と冪等性 | 合格。201／同一 requestId・同一内容再送 200／同一 requestId で名前を変えると 409 `request_conflict`／同じ `key` の別作成は 409（`profiles_project_id_key_key`） |
+| 入力検証 | 合格。空の `key` と 101 文字の `key` は 400 `invalid_input`、`name` は 160 文字以内 |
+| 最新版 | 作成直後は `latestVersionId` が null。版の一覧と公開は次段階 |
+| 権限 | 作成は author 以上、一覧は reader 以上 |
+| 画面 | 未接続 |
+| 残件 | プロファイル版の 2 操作（`listProfileVersions`／`createProfileVersion`）が未実装 |
+

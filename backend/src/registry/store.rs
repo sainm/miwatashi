@@ -10,10 +10,13 @@ pub const OPERATION_CREATE_PROJECT: &str = "projects.create";
 pub const OPERATION_CREATE_ENGINE: &str = "engines.create";
 pub const OPERATION_CREATE_RELEASE: &str = "engines.releases.create";
 pub const OPERATION_ADD_MEMBER: &str = "projects.members.add";
+pub const OPERATION_CREATE_PROFILE: &str = "profiles.create";
 
 const PROJECT_COLUMNS: &str = "p.id, p.display_name, p.revision, p.created_at, p.updated_at";
 const PROJECT_ROLES: &str = "COALESCE((SELECT array_agg(m.role ORDER BY m.role) FROM project_members m WHERE m.project_id = p.id AND m.subject_id = $1), ARRAY[]::text[]) AS roles";
 const MEMBER_COLUMNS: &str = "m.project_id, m.subject_id, m.role, s.display_name";
+const PROFILE_COLUMNS: &str = "p.id, p.project_id, p.\"key\", p.name, (SELECT v.id FROM profile_versions v WHERE v.profile_id = p.id ORDER BY v.version_no DESC LIMIT 1) AS latest_version_id";
+const PROFILE_RETURN: &str = "id, project_id, \"key\", name";
 const ENGINE_COLUMNS: &str = "e.id, e.project_id, e.name, e.draft_json, e.revision, e.created_at, e.updated_at";
 const ENGINE_RETURN: &str = "id, project_id, name, draft_json, revision, created_at, updated_at";
 const VALIDATION_COLUMNS: &str =
@@ -40,6 +43,14 @@ pub struct ProjectMemberRecord {
     pub subject_id: String,
     pub role: String,
     pub display_name: String,
+}
+
+pub struct ProfileRecord {
+    pub id: i64,
+    pub project_id: String,
+    pub key: String,
+    pub name: String,
+    pub latest_version_id: Option<i64>,
 }
 
 pub struct SettingsRecord {
@@ -104,6 +115,12 @@ pub enum MemberOutcome {
     Conflict,
     MissingProject,
     UnknownSubject,
+}
+
+pub enum ProfileOutcome {
+    Created(ProfileRecord),
+    Existing(ProfileRecord),
+    Conflict,
 }
 
 pub enum SettingsOutcome {
@@ -257,6 +274,73 @@ pub async fn add_member(
         Some(record) => MemberOutcome::Created(record),
         None => MemberOutcome::Conflict,
     })
+}
+
+pub async fn list_profiles(pool: &PgPool, project_id: &str) -> Result<Vec<ProfileRecord>, sqlx::Error> {
+    let rows = sqlx::query(&format!(
+        "SELECT {PROFILE_COLUMNS} FROM profiles p WHERE p.project_id = $1 ORDER BY p.created_at DESC, p.id DESC"
+    ))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(profile_from_row).collect())
+}
+
+pub async fn create_profile(
+    pool: &PgPool,
+    subject: &str,
+    project_id: &str,
+    request_id: &str,
+    request_hash: &str,
+    key: &str,
+    name: &str,
+) -> Result<ProfileOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    if let Some((stored_hash, resource_id)) =
+        journal_entry(&mut transaction, subject, project_id, OPERATION_CREATE_PROFILE, request_id).await?
+    {
+        transaction.rollback().await?;
+        if stored_hash != request_hash {
+            return Ok(ProfileOutcome::Conflict);
+        }
+        let Some(profile_id) = resource_id else {
+            return Ok(ProfileOutcome::Conflict);
+        };
+        let mut connection = pool.acquire().await?;
+        return Ok(match profile_record(&mut connection, project_id, profile_id).await? {
+            Some(record) => ProfileOutcome::Existing(record),
+            None => ProfileOutcome::Conflict,
+        });
+    }
+    let inserted = sqlx::query(&format!(
+        "INSERT INTO profiles (project_id, \"key\", name) VALUES ($1, $2, $3) RETURNING {PROFILE_RETURN}"
+    ))
+    .bind(project_id)
+    .bind(key)
+    .bind(name)
+    .fetch_one(&mut *transaction)
+    .await;
+    let row = match inserted {
+        Ok(row) => row,
+        Err(sqlx::Error::Database(error)) if error.constraint() == Some("profiles_project_id_key_key") => {
+            transaction.rollback().await?;
+            return Ok(ProfileOutcome::Conflict);
+        }
+        Err(error) => return Err(error),
+    };
+    let record = profile_from_row(row);
+    record_request(
+        &mut transaction,
+        subject,
+        project_id,
+        OPERATION_CREATE_PROFILE,
+        request_id,
+        request_hash,
+        Some(record.id),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(ProfileOutcome::Created(record))
 }
 
 pub async fn create_project(
@@ -1001,12 +1085,38 @@ fn project_from_row(row: PgRow) -> ProjectRecord {
     }
 }
 
+async fn profile_record(
+    connection: &mut PgConnection,
+    project_id: &str,
+    profile_id: i64,
+) -> Result<Option<ProfileRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "SELECT {PROFILE_COLUMNS} FROM profiles p WHERE p.id = $1 AND p.project_id = $2"
+    ))
+    .bind(profile_id)
+    .bind(project_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(row.map(profile_from_row))
+}
+
 fn member_from_row(row: PgRow) -> ProjectMemberRecord {
     ProjectMemberRecord {
         project_id: row.get("project_id"),
         subject_id: row.get("subject_id"),
         role: row.get("role"),
         display_name: row.get("display_name"),
+    }
+}
+
+fn profile_from_row(row: PgRow) -> ProfileRecord {
+    ProfileRecord {
+        id: row.get("id"),
+        project_id: row.get("project_id"),
+        key: row.get("key"),
+        name: row.get("name"),
+        // 作成直後の行には最新版の列がないため、無い場合は null として扱う。
+        latest_version_id: row.try_get::<Option<i64>, _>("latest_version_id").ok().flatten(),
     }
 }
 

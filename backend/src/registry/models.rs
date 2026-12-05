@@ -2,7 +2,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use super::store::{EngineRecord, ProjectMemberRecord, ProjectRecord, ReleaseRecord, SettingsRecord, ValidationRecord};
+use super::store::{
+    EngineRecord, ProfileRecord, ProjectMemberRecord, ProjectRecord, ReleaseRecord, SettingsRecord, ValidationRecord,
+};
 
 pub fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -180,6 +182,29 @@ impl From<ProjectMemberRecord> for ProjectMemberBody {
     }
 }
 
+#[derive(Serialize)]
+pub struct ProfileBody {
+    pub id: i64,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    pub key: String,
+    pub name: String,
+    #[serde(rename = "latestVersionId")]
+    pub latest_version_id: Option<i64>,
+}
+
+impl From<ProfileRecord> for ProfileBody {
+    fn from(record: ProfileRecord) -> Self {
+        Self {
+            id: record.id,
+            project_id: record.project_id,
+            key: record.key,
+            name: record.name,
+            latest_version_id: record.latest_version_id,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct CreateProjectRequest {
     #[serde(rename = "projectId")]
@@ -238,6 +263,14 @@ pub struct AddProjectMemberRequest {
     pub role: String,
 }
 
+#[derive(Deserialize)]
+pub struct CreateProfileRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub key: String,
+    pub name: String,
+}
+
 fn nullable_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
@@ -280,5 +313,13 @@ mod tests {
         assert_eq!(request.request_id, "r-1");
         assert_eq!(request.subject_id, "local-user");
         assert_eq!(request.role, "reviewer");
+    }
+
+    #[test]
+    fn profile_request_reads_key_and_name() {
+        let request: CreateProfileRequest =
+            serde_json::from_str(r#"{"requestId":"r-1","key":"cis","name":"CIS 接続"}"#).expect("body");
+        assert_eq!(request.key, "cis");
+        assert_eq!(request.name, "CIS 接続");
     }
 }
