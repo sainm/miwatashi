@@ -1256,6 +1256,7 @@ mod tests {
         let input = ExecutionInput {
             assets: Default::default(),
             mcp_hint: None,
+            model_only: false,
             plan: Default::default(),
             run_id,
             execution_id: claimed.id,

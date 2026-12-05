@@ -34,6 +34,10 @@ pub fn spawn_worker(state: AppState) -> tokio::task::JoinHandle<()> {
 
 pub(crate) async fn run_eval(state: &AppState, claimed: ClaimedEvalRun) {
     let pool = state.store.pool();
+    if claimed.source_mode == "legacy_unpinned" {
+        settle(pool, claimed.id, "failed", Some("eval_sources_not_pinned")).await;
+        return;
+    }
     let Some(adapter) = state.adapter.clone() else {
         // 実行先がないまま queued を残さない。結果は書かず、実行自体を失敗にする。
         settle(pool, claimed.id, "failed", Some("engine_unavailable")).await;
@@ -55,14 +59,6 @@ pub(crate) async fn run_eval(state: &AppState, claimed: ClaimedEvalRun) {
         settle(pool, claimed.id, "failed", Some("no_cases")).await;
         return;
     }
-    let source_ids = match store::pinned_source_ids(pool, &claimed.project_id).await {
-        Ok(ids) => ids,
-        Err(error) => {
-            eprintln!("eval source pin failure: {error}");
-            settle(pool, claimed.id, "failed", Some("storage_failed")).await;
-            return;
-        }
-    };
     let mut errored = 0usize;
     for case in &cases {
         let release_id = if case.side == "baseline" {
@@ -70,7 +66,7 @@ pub(crate) async fn run_eval(state: &AppState, claimed: ClaimedEvalRun) {
         } else {
             claimed.comparison_release_id
         };
-        let (status, detail) = evaluate(state, &adapter, &claimed, case, release_id, &source_ids).await;
+        let (status, detail) = evaluate(state, &adapter, &claimed, case, release_id, &claimed.source_ids).await;
         if status == "error" {
             errored += 1;
         }
@@ -141,6 +137,7 @@ async fn evaluate(
     let input = ExecutionInput {
         assets,
         mcp_hint: None,
+        model_only: true,
         plan: Default::default(),
         run_id: 0,
         execution_id: 0,
@@ -153,7 +150,7 @@ async fn evaluate(
     };
     match adapter.execute(&input, &progress, &cancellation).await {
         Ok(output) => {
-            let judgement = expectation::judge(&expectation, &output, &stages.kinds(), source_ids);
+            let judgement = expectation::judge_with_mode(&expectation, &output, &stages.kinds(), source_ids, claimed.source_mode == "agent_only");
             (judgement.status, merge(base, judgement.detail))
         }
         Err(failure) => (
@@ -179,6 +176,7 @@ fn base_detail(
         "adapter": adapter.name(),
         "adapterVersion": adapter.version(),
         "runtimeMismatch": adapter.name() != claimed.runtime_profile,
+        "sourceMode": claimed.source_mode,
         "sourceIds": source_ids,
     })
 }
@@ -313,27 +311,11 @@ mod tests {
         comparison: i64,
         case_version_ids: &[i64],
     ) -> i64 {
-        let run_id: i64 = sqlx::query_scalar(
-            "INSERT INTO eval_runs (project_id, baseline_release_id, comparison_release_id, runtime_profile, state) VALUES ($1, $2, $3, 'fixture', 'queued') RETURNING id",
-        )
-        .bind(project_id)
-        .bind(baseline)
-        .bind(comparison)
-        .fetch_one(store.pool())
-        .await
-        .expect("run");
-        for case_version_id in case_version_ids {
-            for side in ["baseline", "comparison"] {
-                sqlx::query("INSERT INTO eval_run_cases (eval_run_id, case_version_id, side) VALUES ($1, $2, $3)")
-                    .bind(run_id)
-                    .bind(case_version_id)
-                    .bind(side)
-                    .execute(store.pool())
-                    .await
-                    .expect("run case");
-            }
-        }
-        run_id
+        let store::RunOutcome::Created(record) = store::create_run(
+            store.pool(), crate::support::SUBJECT_ID, project_id, "worker-test-run", "worker-test-run",
+            baseline, comparison, "fixture", case_version_ids, "local_sources", None,
+        ).await.expect("create run") else { panic!("expected created run") };
+        record.id
     }
 
     async fn run_state(store: &Store, run_id: i64) -> (String, Option<String>, bool) {
@@ -407,6 +389,11 @@ mod tests {
         .await;
         let run_id = create_run(&fixture.store, &fixture.project_id, baseline, comparison, &[version_id]).await;
 
+        let pins = store::get_run_detail(fixture.store.pool(), &fixture.project_id, run_id).await.unwrap().unwrap().0.source_ids;
+        assert_eq!(pins.len(), 1);
+        let replacement = fixture.store.import_source(&fixture.project_id, "受付.md", "改訂版に根拠なし。").await.unwrap();
+        assert!(matches!(replacement, crate::runs::WriteOutcome::Created(_)));
+
         let claimed = store::claim_run(fixture.store.pool()).await.expect("claim").expect("claimed");
         let adapter = Adapter::Fixture(FixtureAdapter::new(fixture.store.clone()));
         run_eval(&state_with(&fixture.store, Some(adapter)), claimed).await;
@@ -422,8 +409,36 @@ mod tests {
             assert_eq!(status, "passed", "{detail}");
             assert_eq!(detail["adapter"], "fixture");
             assert_eq!(detail["runtimeMismatch"], false);
+            assert_eq!(detail["sourceIds"], json!(pins));
+            assert_eq!(detail["unverifiedEvidenceCount"], 0);
             assert_eq!(detail["verifiedEvidence"].as_array().expect("refs").len(), 2);
             assert_eq!(detail["checks"].as_array().expect("checks").len(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_only_passes_abstention_without_sending_existing_project_sources() {
+        let fixture = prepare().await;
+        let (baseline, comparison) = publish_releases(&fixture.store, &fixture.project_id).await;
+        fixture.store.import_source(&fixture.project_id, "受付.md", DOCUMENT).await.unwrap();
+        let version = create_case_version(&fixture.store, &fixture.project_id, json!({
+            "requiredTaskKinds": ["plan"], "expectedResultKind": "source_unavailable", "maxUnverifiedEvidence": 0,
+        })).await;
+        let store::RunOutcome::Created(run) = store::create_run(
+            fixture.store.pool(), crate::support::SUBJECT_ID, &fixture.project_id, "agent-only", "agent-only",
+            baseline, comparison, "fixture", &[version], "agent_only", None,
+        ).await.unwrap() else { panic!("expected created run") };
+        assert!(run.source_ids.is_empty());
+        let claimed = store::claim_run(fixture.store.pool()).await.unwrap().unwrap();
+        assert!(claimed.source_ids.is_empty());
+        run_eval(&state_with(&fixture.store, Some(Adapter::Fixture(FixtureAdapter::new(fixture.store.clone())))), claimed).await;
+        let rows = results(&fixture.store, run.id).await;
+        assert_eq!(rows.len(), 2);
+        for (_, status, detail) in rows {
+            assert_eq!(status, "passed", "{detail}");
+            assert_eq!(detail["sourceMode"], "agent_only");
+            assert_eq!(detail["sourceIds"], json!([]));
+            assert_eq!(detail["verifiedEvidenceCount"], 0);
         }
     }
 

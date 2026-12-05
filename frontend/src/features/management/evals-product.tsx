@@ -17,7 +17,15 @@ import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, Modal, Notice, PageHeader, Panel } from '../../ui/components'
 
 const title = '調査品質評価'
-const description = 'ケース版と Engine 版を固定して実行し、baseline と comparison の判定を並べて確認します。'
+const description = 'ケース・Engine・資料の版を固定して実行し、baseline と comparison の判定を並べて確認します。'
+
+const sourceModeLabel: Record<EvalRun['sourceMode'], string> = {
+  agent_only: 'Agent 単体（資料なし）', local_sources: 'ローカル資料あり', legacy_unpinned: '資料未固定（旧実行）',
+}
+const resultKindLabels: Record<string, string> = {
+  findings_proposed: '所見案あり', no_match: '検索完了・該当なし',
+  source_unavailable: '利用できる資料なし', insufficient_evidence: '根拠不足',
+}
 
 const stateLabel: Record<EvalRunState, string> = { queued: '待機中', running: '実行中', succeeded: '完了', failed: '失敗' }
 const stateTone: Record<EvalRunState, string> = { queued: 'neutral', running: 'blue', succeeded: 'green', failed: 'red' }
@@ -94,13 +102,26 @@ export function EvalsProduct() {
   const [taskKinds, setTaskKinds] = useState('')
   const [targetRefs, setTargetRefs] = useState('')
   const [minEvidence, setMinEvidence] = useState('')
+  const [maxUnverified, setMaxUnverified] = useState('')
+  const [expectedResultKind, setExpectedResultKind] = useState('')
   const [allowedStates, setAllowedStates] = useState<string[]>([])
   const [versionLabels, setVersionLabels] = useState<Record<number, string>>({})
 
   const [baselineId, setBaselineId] = useState<number | null>(null)
   const [comparisonId, setComparisonId] = useState<number | null>(null)
   const [runtimeProfile, setRuntimeProfile] = useState('codex-app-server')
+  const [sourceMode, setSourceMode] = useState<'agent_only' | 'local_sources'>('local_sources')
+  const [sourceVersions, setSourceVersions] = useState('')
   const [selectedVersions, setSelectedVersions] = useState<number[]>([])
+
+  useEffect(() => {
+    setDetail(null)
+    setSourceMode('local_sources')
+    setSourceVersions('')
+    setSelectedVersions([])
+    setBaselineId(null)
+    setComparisonId(null)
+  }, [projectId])
 
   useEffect(() => {
     if (!projectId) { setLoading(false); return }
@@ -218,6 +239,8 @@ export function EvalsProduct() {
     if (refs.length) expected.requiredTargetRefs = refs
     if (minEvidence.trim()) expected.minVerifiedEvidence = Number(minEvidence.trim())
     if (allowedStates.length) expected.allowedImpactStates = allowedStates
+    if (expectedResultKind) expected.expectedResultKind = expectedResultKind
+    if (maxUnverified.trim()) expected.maxUnverifiedEvidence = Number(maxUnverified)
     void run('version', async () => {
       const result = await createEvalCaseVersion(projectId!, versionFor!.id, { objective: objective.trim(), expected })
       setVersionLabels(current => ({ ...current, [result.data.id]: `${versionFor!.key} v${result.data.versionNo}` }))
@@ -226,6 +249,8 @@ export function EvalsProduct() {
       setTaskKinds('')
       setTargetRefs('')
       setMinEvidence('')
+      setMaxUnverified('')
+      setExpectedResultKind('')
       setAllowedStates([])
       setNotice(`ケース「${versionFor!.key}」の v${result.data.versionNo} を公開しました。`)
       setToken(current => current + 1)
@@ -240,6 +265,8 @@ export function EvalsProduct() {
         comparisonReleaseId: comparisonId,
         runtimeProfile: runtimeProfile.trim(),
         caseVersionIds: selectedVersions,
+        sourceMode,
+        sourceIds: sourceMode === 'local_sources' && sourceVersions.trim() ? explicitVersions : undefined,
       })
       setSelectedRunId(result.data.id)
       setNotice(result.created ? `評価実行 #${result.data.id} を登録しました。` : `評価実行 #${result.data.id} は既に登録されています。`)
@@ -253,10 +280,13 @@ export function EvalsProduct() {
     .map(item => item.latestVersionId)
     .filter((id): id is number => id !== null)
   const sameRelease = baselineId !== null && baselineId === comparisonId
-  const canStart = baselineId !== null && comparisonId !== null && !sameRelease
+  const explicitVersions = sourceVersions.trim().split(/[、,\s]+/).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN)
+  const validSources = sourceMode !== 'local_sources' || (explicitVersions.length <= 32
+    && explicitVersions.every(id => Number.isSafeInteger(id) && id > 0))
+  const canStart = validSources && baselineId !== null && comparisonId !== null && !sameRelease
     && runtimeProfile.trim() !== '' && selectedVersions.length > 0
   const conditionCount = (taskKinds.trim() ? 1 : 0) + (targetRefs.trim() ? 1 : 0)
-    + (minEvidence.trim() ? 1 : 0) + allowedStates.length
+    + (minEvidence.trim() ? 1 : 0) + Number(allowedStates.length > 0) + Number(!!expectedResultKind) + Number(!!maxUnverified.trim())
   const result = detail ? tally(detail.results) : null
 
   return <>
@@ -280,7 +310,7 @@ export function EvalsProduct() {
         <Panel title={`評価実行（${runs.length} 件）`} icon={FlaskConical}>
           {runs.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>実行</th><th>状態</th><th>版</th><th>操作</th></tr></thead><tbody>
             {runs.map(item => <tr key={item.id}>
-              <td><strong>#{item.id}</strong><small className="block muted">{item.runtimeProfile} ／ {formatDateTime(item.createdAt)}</small></td>
+              <td><strong>#{item.id}</strong><small className="block muted">{item.runtimeProfile} ／ {sourceModeLabel[item.sourceMode]} ／ {formatDateTime(item.createdAt)}</small></td>
               <td>
                 <Badge tone={stateTone[item.state]}>{stateLabel[item.state]}</Badge>
                 {item.failureCode && <small className="block muted">{item.failureCode}</small>}
@@ -300,6 +330,15 @@ export function EvalsProduct() {
               合格 {result.passed} ／ 評価可能 {result.evaluable}
             </Badge>}
           </div>
+          <div className="panel-body">
+            <strong>{sourceModeLabel[detail.evalRun.sourceMode]}</strong>
+            {detail.evalRun.sourceMode === 'local_sources' && <p>固定資料版 ID：{detail.evalRun.sourceIds.join('、') || 'なし'}</p>}
+            {detail.evalRun.sourceMode === 'legacy_unpinned' && <Notice tone="gold">この実行の資料構成は再現できません。</Notice>}
+            {(['baseline', 'comparison'] as const).map(side => {
+              const sideResult = tally(detail.results.filter(item => item.side === side))
+              return <p key={side}>{side}：合格 {sideResult.passed}/{sideResult.evaluable}、実行エラー {sideResult.error}、評価不能 {sideResult.notEvaluated}</p>
+            })}
+          </div>
           {result && <div className="panel-body"><Notice>
             分母は評価できたケースだけです（実行エラー {result.error} 件・評価不能 {result.notEvaluated} 件は含みません）。
           </Notice></div>}
@@ -311,6 +350,9 @@ export function EvalsProduct() {
                 <td>{item.side === 'baseline' ? 'baseline' : 'comparison'}</td>
                 <td><Badge tone={statusTone[item.status]}>{statusLabel[item.status]}</Badge></td>
                 <td>
+                  {typeof item.detail.verifiedEvidenceCount === 'number' && <small className="block muted">
+                    照合済み出典 {item.detail.verifiedEvidenceCount} 件 ／ 照合できない出典 {Number(item.detail.unverifiedEvidenceCount ?? 0)} 件
+                  </small>}
                   {textOf(item.detail.message) && <small className="block">{textOf(item.detail.message)}</small>}
                   {checks.map(check => <small className="block muted" key={check.condition}>
                     {check.condition}：{check.status === 'passed' ? '一致' : '不一致'}
@@ -344,6 +386,16 @@ export function EvalsProduct() {
             <Field label="実行プロファイル" hint="サーバー側の実行先と一致しない場合は結果に runtimeMismatch として記録されます。">
               <input value={runtimeProfile} onChange={event => setRuntimeProfile(event.target.value)}/>
             </Field>
+            <Field label="資料条件">
+              <select value={sourceMode} onChange={event => setSourceMode(event.target.value === 'agent_only' ? 'agent_only' : 'local_sources')}>
+                <option value="agent_only">Agent 単体（資料なし）</option>
+                <option value="local_sources">ローカル資料あり（同一版に固定）</option>
+              </select>
+            </Field>
+            {sourceMode === 'local_sources' && <Field label="固定する資料版 ID（任意）" hint="空欄なら受付時点の最新版。再試行では結果の ID を区切って指定できます。">
+              <input value={sourceVersions} onChange={event => setSourceVersions(event.target.value)} placeholder="12, 34"/>
+            </Field>}
+            {!validSources && <Notice tone="red">資料版 ID は正の整数で 32 件まで指定してください。</Notice>}
             <Field label="対象のケース版" hint="最新の版から選びます。">
               {runnableVersions.length ? <div className="form-rows">
                 {runnableVersions.map(id => <label className="filter-row" key={id}>
@@ -388,6 +440,15 @@ export function EvalsProduct() {
       </Field>
       <Field label="minVerifiedEvidence" hint="資料版と照合できた出典の件数">
         <input type="number" min={1} value={minEvidence} onChange={event => setMinEvidence(event.target.value)}/>
+      </Field>
+      <Field label="expectedResultKind" hint="例：資料なし評価で適切に判断を保留できるか">
+        <select value={expectedResultKind} onChange={event => setExpectedResultKind(event.target.value)}>
+          <option value="">指定なし</option>
+          {Object.entries(resultKindLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </Field>
+      <Field label="maxUnverifiedEvidence" hint="0 を指定すると、照合できない出典を 1 件でも出した場合に不一致">
+        <input type="number" min={0} max={65535} value={maxUnverified} onChange={event => setMaxUnverified(event.target.value)}/>
       </Field>
       <Field label="allowedImpactStates" hint="保存済みの所見に含まれてよい影響状態">
         <div className="form-rows">

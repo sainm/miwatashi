@@ -152,12 +152,33 @@ async fn create_run(
         support::validate_positive(*case_version_id, "caseVersionIds")?;
     }
     authorize(&state, &project_id, &support::AUTHOR_ROLES).await?;
-    let request_hash = support::content_hash(&json!({
+    let source_mode = request.source_mode.as_deref().unwrap_or("local_sources");
+    support::validate_choice(source_mode, &["agent_only", "local_sources"], "sourceMode")?;
+    let mut source_ids = request.source_ids;
+    if let Some(ids) = &mut source_ids {
+        if source_mode != "local_sources" || ids.is_empty() || ids.len() > crate::runtime::MAX_SOURCES_PER_EXECUTION {
+            return Err(support::invalid_input("sourceIds は資料あり評価で 1〜32 件指定してください。").into());
+        }
+        for id in ids.iter() {
+            support::validate_positive(*id, "sourceIds")?;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    let mut canonical = json!({
         "baselineReleaseId": request.baseline_release_id,
         "comparisonReleaseId": request.comparison_release_id,
         "runtimeProfile": request.runtime_profile,
         "caseVersionIds": request.case_version_ids,
-    }));
+    });
+    // Keep historical request IDs replayable when using the same legacy defaults.
+    if source_mode == "agent_only" {
+        canonical["sourceMode"] = json!(source_mode);
+    }
+    if let Some(ids) = &source_ids {
+        canonical["sourceIds"] = json!(ids);
+    }
+    let request_hash = support::content_hash(&canonical);
     match store::create_run(
         state.store.pool(),
         support::SUBJECT_ID,
@@ -168,6 +189,8 @@ async fn create_run(
         request.comparison_release_id,
         &request.runtime_profile,
         &request.case_version_ids,
+        source_mode,
+        source_ids.as_deref(),
     )
     .await?
     {
@@ -178,6 +201,7 @@ async fn create_run(
         }
         RunOutcome::Missing => Err(support::not_found("プロジェクトが見つかりません。").into()),
         RunOutcome::UnknownRelease => Err(support::not_found("指定された Engine 版が見つかりません。").into()),
+        RunOutcome::UnknownSourceVersion => Err(support::not_found("指定された資料版が見つかりません。").into()),
         RunOutcome::UnknownCaseVersion => Err(support::not_found("指定されたケース版が見つかりません。").into()),
     }
 }

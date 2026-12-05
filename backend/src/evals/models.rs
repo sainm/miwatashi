@@ -63,6 +63,10 @@ impl From<CaseVersionRecord> for EvalCaseVersionBody {
 
 #[derive(Serialize)]
 pub struct EvalRunBody {
+    #[serde(rename = "sourceMode")]
+    pub source_mode: String,
+    #[serde(rename = "sourceIds")]
+    pub source_ids: Vec<i64>,
     pub id: i64,
     #[serde(rename = "projectId")]
     pub project_id: String,
@@ -84,6 +88,8 @@ pub struct EvalRunBody {
 impl From<EvalRunRecord> for EvalRunBody {
     fn from(record: EvalRunRecord) -> Self {
         Self {
+            source_mode: record.source_mode,
+            source_ids: record.source_ids,
             id: record.id,
             project_id: record.project_id,
             baseline_release_id: record.baseline_release_id,
@@ -149,6 +155,10 @@ pub struct CreateEvalCaseVersionRequest {
 
 #[derive(Deserialize)]
 pub struct CreateEvalRunRequest {
+    #[serde(rename = "sourceMode")]
+    pub source_mode: Option<String>,
+    #[serde(rename = "sourceIds")]
+    pub source_ids: Option<Vec<i64>>,
     #[serde(rename = "requestId")]
     pub request_id: String,
     #[serde(rename = "baselineReleaseId")]

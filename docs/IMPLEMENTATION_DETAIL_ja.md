@@ -145,11 +145,14 @@ flowchart TD
 
 ### P09 Evals
 
-- `publishEvalCase` は同じ case ID に新しい不変 version を保存。入力目的と判定条件を含める。 `createEvalRun` で baseline、comparison、runtimeProfile、ケース版の集合を固定。
+- `publishEvalCase` は同じ case ID に新しい不変 version を保存。入力目的と判定条件を含める。 `createEvalRun` で baseline、comparison、runtimeProfile、ケース版の集合、資料条件と資料版 ID を受付トランザクションで固定。
 - Worker は case×side の結果を一件ずつ貯める。正常結果の評価条件不一致は `failed`、Runtime／Tool の失敗は `error`、実行できなかったケースは `not_evaluated`。成功率は評価可能ケースの分母を併記する。
 - ケースの出典条件は同じ Snapshot の同じ範囲。時間、engine/version、model/ref、判定理由を保存し、`getEvalRun` から再読込。差し替えたケースや Engine の新版を過去の比較に適用しない。
 
-初期の `expected` は `requiredTaskKinds`、`requiredTargetRefs`、`minVerifiedEvidence`、`allowedImpactStates` を受け付ける。指定された条件を AND で評価し、Task kind は計画、Target ref は候補、出典数は照合済みの参照、Impact state は保存済みの所見から評価する。指定ゼロ件はケース公開時に 422。評価可能で不一致なら `failed`、実行先障害は `error`、評価条件に必要な資料接続がなければ `not_evaluated`。
+- `agent_only` はプロジェクトに資料があっても入力しない。「資料がないときに判断を保留する」などの挙動を判定できる。`local_sources` は明示 ID、または受付時点に各資料名の最新版を固定する。旧 Run は資料未固定と表示し、当時の入力を推測しない。接続モデルでの評価もテキスト専用で、外部ツールを起動しない。
+- 同じ資料版 ID を指定すると、後から同名資料を取り込んでも同じ版集合で再評価できる。出典の照合数は構造的な参照の確認で、主張の正しさや実資料の網羅率を示さない。実企業 KB は今回の評価対象外。
+
+`expected` は `requiredTaskKinds`、`requiredTargetRefs`、`minVerifiedEvidence`、`allowedImpactStates`、`expectedResultKind`、`maxUnverifiedEvidence` を受け付ける。指定された条件を AND で評価し、Task kind は計画、Target ref は候補、出典数は照合済みの参照、Impact state は保存済みの所見から評価する。指定ゼロ件はケース公開時に 422。評価可能で不一致なら `failed`、実行先障害は `error`、評価条件に必要な資料接続がなければ `not_evaluated`。
 
 ## 4. プロジェクト・市場・レビュー・設定
 

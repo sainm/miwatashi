@@ -1,7 +1,6 @@
 //! Evals の判定条件。`expected` の解釈と、実行出力に対する判定を行う。
 //!
-//! 受け付ける条件は `requiredTaskKinds`、`requiredTargetRefs`、`minVerifiedEvidence`、
-//! `allowedImpactStates` の 4 種類。指定された条件を AND で評価する。
+//! 指定された条件を AND で評価する。
 //! 未知のキーは黙って無視せず、ケース版の公開時に拒否する。
 
 use serde_json::{Value, json};
@@ -12,11 +11,13 @@ const IMPACT_STATES: [&str; 4] = ["impact", "no_impact", "unknown", "not_examine
 const MAX_CONDITION_ITEMS: usize = 20;
 const MAX_CONDITION_CHARS: usize = 100;
 
-pub const SUPPORTED_KEYS: [&str; 4] = [
+pub const SUPPORTED_KEYS: [&str; 6] = [
     "requiredTaskKinds",
     "requiredTargetRefs",
     "minVerifiedEvidence",
     "allowedImpactStates",
+    "expectedResultKind",
+    "maxUnverifiedEvidence",
 ];
 
 #[derive(Debug, Default)]
@@ -25,6 +26,8 @@ pub struct Expectation {
     pub required_target_refs: Vec<String>,
     pub min_verified_evidence: Option<usize>,
     pub allowed_impact_states: Option<Vec<String>>,
+    pub expected_result_kind: Option<String>,
+    pub max_unverified_evidence: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -41,6 +44,8 @@ impl Expectation {
             + usize::from(!self.required_target_refs.is_empty())
             + usize::from(self.min_verified_evidence.is_some())
             + usize::from(self.allowed_impact_states.is_some())
+            + usize::from(self.expected_result_kind.is_some())
+            + usize::from(self.max_unverified_evidence.is_some())
     }
 }
 
@@ -76,6 +81,17 @@ pub fn parse(value: &Value) -> Result<Expectation, ExpectationError> {
                 // 0 件は条件を課していないので、指定なしと同じ扱いにする。
                 if count == 0 { None } else { Some(count as usize) }
             }
+        },
+        expected_result_kind: match object.get("expectedResultKind") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str().filter(|kind| {
+                matches!(*kind, "findings_proposed" | "no_match" | "source_unavailable" | "insufficient_evidence")
+            }).ok_or_else(|| ExpectationError::Invalid("expectedResultKind は有効な実行結果を指定してください。".to_owned()))?.to_owned()),
+        },
+        max_unverified_evidence: match object.get("maxUnverifiedEvidence") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_u64().filter(|count| *count <= 65_535)
+                .ok_or_else(|| ExpectationError::Invalid("maxUnverifiedEvidence は 0～65535 の整数で指定してください。".to_owned()))? as usize),
         },
         allowed_impact_states: match object.get("allowedImpactStates") {
             None => None,
@@ -143,14 +159,20 @@ pub struct Judgement {
     pub detail: Value,
 }
 
-pub fn judge(
+#[cfg(test)]
+pub fn judge(expectation: &Expectation, output: &ExecutionOutput, task_kinds: &[String], pinned_source_ids: &[i64]) -> Judgement {
+    judge_with_mode(expectation, output, task_kinds, pinned_source_ids, false)
+}
+
+pub fn judge_with_mode(
     expectation: &Expectation,
     output: &ExecutionOutput,
     task_kinds: &[String],
     pinned_source_ids: &[i64],
+    agent_only: bool,
 ) -> Judgement {
     // 実行先が資料版を読めなかった場合は、判定条件を満たすかを判定できない。
-    if output.result_kind == "source_unavailable" {
+    if output.result_kind == "source_unavailable" && !agent_only {
         return Judgement {
             status: "not_evaluated",
             detail: json!({
@@ -161,11 +183,32 @@ pub fn judge(
         };
     }
 
-    let verified = verified_evidence(output, pinned_source_ids);
+    let references = evidence_references(output);
+    let verified = references.iter()
+        .filter(|reference| pinned_source_ids.contains(&reference.source_id) && scope_covers(&output.evidence_scopes, reference))
+        .map(|reference| (reference.source_id, reference.line)).collect::<Vec<_>>();
+    let unverified_count = references.len() - verified.len();
     let target_refs = target_refs(output);
     let impact_states = impact_states(output);
     let mut checks = Vec::new();
     let mut passed = true;
+
+    if let Some(required) = &expectation.expected_result_kind {
+        let ok = output.result_kind == *required;
+        passed &= ok;
+        checks.push(json!({
+            "condition": "expectedResultKind", "status": if ok { "passed" } else { "failed" },
+            "required": required, "observed": output.result_kind,
+        }));
+    }
+    if let Some(required) = expectation.max_unverified_evidence {
+        let ok = unverified_count <= required;
+        passed &= ok;
+        checks.push(json!({
+            "condition": "maxUnverifiedEvidence", "status": if ok { "passed" } else { "failed" },
+            "required": required, "observed": unverified_count,
+        }));
+    }
 
     if !expectation.required_task_kinds.is_empty() {
         let missing = expectation
@@ -233,6 +276,8 @@ pub fn judge(
             "resultKind": output.result_kind,
             "taskKinds": task_kinds,
             "targetRefs": target_refs,
+            "verifiedEvidenceCount": verified.len(),
+            "unverifiedEvidenceCount": unverified_count,
             "verifiedEvidence": verified
                 .iter()
                 .map(|(source_id, line)| json!({ "sourceId": source_id, "line": line }))
@@ -246,7 +291,7 @@ pub fn judge(
 }
 
 /// 資料版と照合できた出典参照。実行時と同じ規則で重複を除き、範囲外と固定外を除く。
-fn verified_evidence(output: &ExecutionOutput, pinned_source_ids: &[i64]) -> Vec<(i64, i64)> {
+fn evidence_references(output: &ExecutionOutput) -> Vec<EvidenceRef> {
     let mut references = output
         .evidence_refs
         .iter()
@@ -256,11 +301,6 @@ fn verified_evidence(output: &ExecutionOutput, pinned_source_ids: &[i64]) -> Vec
     references.sort_by_key(|reference| (reference.source_id, reference.line));
     references.dedup_by_key(|reference| (reference.source_id, reference.line));
     references
-        .into_iter()
-        .filter(|reference| scope_covers(&output.evidence_scopes, reference))
-        .filter(|reference| pinned_source_ids.contains(&reference.source_id))
-        .map(|reference| (reference.source_id, reference.line))
-        .collect()
 }
 
 /// 所見の対象参照。資産・工程・領域・役割の ID を対象とする。
@@ -406,7 +446,7 @@ mod tests {
 
     #[test]
     fn evidence_outside_scope_or_pinned_sources_is_not_verified() {
-        let expectation = parse(&json!({ "minVerifiedEvidence": 2 })).expect("parse");
+        let expectation = parse(&json!({ "minVerifiedEvidence": 1, "maxUnverifiedEvidence": 0 })).expect("parse");
         let in_scope = EvidenceRef { source_id: 7, line: 2 };
         let out_of_scope = EvidenceRef { source_id: 7, line: 99 };
         let not_pinned = EvidenceRef { source_id: 8, line: 1 };
@@ -414,7 +454,7 @@ mod tests {
             &expectation,
             &output(
                 Vec::new(),
-                vec![in_scope, out_of_scope, not_pinned],
+                vec![in_scope, out_of_scope, not_pinned, not_pinned],
                 vec![ExaminedScope { source_id: 7, lines: 10 }, ExaminedScope { source_id: 8, lines: 10 }],
             ),
             &[],
@@ -422,6 +462,10 @@ mod tests {
         );
         assert_eq!(judged.status, "failed");
         assert_eq!(judged.detail["verifiedEvidence"].as_array().expect("refs").len(), 1);
+        assert_eq!(judged.detail["unverifiedEvidenceCount"], 2);
+        let checks = judged.detail["checks"].as_array().unwrap();
+        assert!(checks.iter().any(|check| check["condition"] == "maxUnverifiedEvidence" && check["status"] == "failed"));
+
     }
 
     #[test]

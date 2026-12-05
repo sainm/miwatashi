@@ -16,8 +16,8 @@ const CASE_RETURN: &str = "id, project_id, key, created_at, NULL::bigint AS late
 const VERSION_COLUMNS: &str =
     "v.id, v.case_id, v.version_no, v.objective, v.expected_json, v.content_hash, v.published_at";
 const VERSION_RETURN: &str = "id, case_id, version_no, objective, expected_json, content_hash, published_at";
-const RUN_COLUMNS: &str = "r.id, r.project_id, r.baseline_release_id, r.comparison_release_id, r.runtime_profile, r.state, r.failure_code, r.created_at, r.finished_at";
-const RUN_RETURN: &str = "id, project_id, baseline_release_id, comparison_release_id, runtime_profile, state, failure_code, created_at, finished_at";
+const RUN_COLUMNS: &str = "r.id, r.project_id, r.baseline_release_id, r.comparison_release_id, r.runtime_profile, r.state, r.failure_code, r.created_at, r.finished_at, r.source_mode, ARRAY(SELECT source_id FROM eval_run_sources pin WHERE pin.eval_run_id = r.id ORDER BY source_id) AS source_ids";
+const RUN_RETURN: &str = "id, project_id, baseline_release_id, comparison_release_id, runtime_profile, state, failure_code, created_at, finished_at, source_mode, ARRAY[]::bigint[] AS source_ids";
 const RESULT_COLUMNS: &str = "id, eval_run_id, case_version_id, side, status, detail_json, created_at";
 
 pub struct CaseRecord {
@@ -39,6 +39,8 @@ pub struct CaseVersionRecord {
 }
 
 pub struct EvalRunRecord {
+    pub source_mode: String,
+    pub source_ids: Vec<i64>,
     pub id: i64,
     pub project_id: String,
     pub baseline_release_id: i64,
@@ -62,6 +64,8 @@ pub struct ResultRecord {
 
 /// Worker が引き受けた評価実行。
 pub struct ClaimedEvalRun {
+    pub source_mode: String,
+    pub source_ids: Vec<i64>,
     pub id: i64,
     pub project_id: String,
     pub baseline_release_id: i64,
@@ -100,6 +104,7 @@ pub enum RunOutcome {
     Missing,
     UnknownRelease,
     UnknownCaseVersion,
+    UnknownSourceVersion,
 }
 
 pub async fn member_roles(
@@ -303,6 +308,8 @@ pub async fn create_run(
     comparison_release_id: i64,
     runtime_profile: &str,
     case_version_ids: &[i64],
+    source_mode: &str,
+    requested_source_ids: Option<&[i64]>,
 ) -> Result<RunOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     if let Some((stored_hash, resource_id)) =
@@ -348,16 +355,36 @@ pub async fn create_run(
             return Ok(RunOutcome::UnknownCaseVersion);
         }
     }
+    let source_ids: Vec<i64> = if source_mode == "agent_only" {
+        Vec::new()
+    } else if let Some(requested) = requested_source_ids {
+        let selected = sqlx::query_scalar(
+            "SELECT id FROM local_sources WHERE project_id = $1 AND id = ANY($2) ORDER BY id",
+        ).bind(project_id).bind(requested).fetch_all(&mut *transaction).await?;
+        if selected.len() != requested.len() {
+            transaction.rollback().await?;
+            return Ok(RunOutcome::UnknownSourceVersion);
+        }
+        selected
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM (SELECT DISTINCT ON (name) id FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest ORDER BY id LIMIT $2",
+        ).bind(project_id).bind(MAX_SOURCES_PER_EXECUTION as i64).fetch_all(&mut *transaction).await?
+    };
     let row = sqlx::query(&format!(
-        "INSERT INTO eval_runs (project_id, baseline_release_id, comparison_release_id, runtime_profile, state) VALUES ($1, $2, $3, $4, 'queued') RETURNING {RUN_RETURN}"
+        "INSERT INTO eval_runs (project_id, baseline_release_id, comparison_release_id, runtime_profile, state, source_mode) VALUES ($1, $2, $3, $4, 'queued', $5) RETURNING {RUN_RETURN}"
     ))
     .bind(project_id)
     .bind(baseline_release_id)
     .bind(comparison_release_id)
     .bind(runtime_profile)
+    .bind(source_mode)
     .fetch_one(&mut *transaction)
     .await?;
-    let record = run_from_row(row);
+    let mut record = run_from_row(row);
+    sqlx::query("INSERT INTO eval_run_sources (eval_run_id, source_id) SELECT $1, unnest($2::bigint[])")
+        .bind(record.id).bind(&source_ids).execute(&mut *transaction).await?;
+    record.source_ids = source_ids;
     for case_version_id in &ids {
         for side in SIDES {
             sqlx::query("INSERT INTO eval_run_cases (eval_run_id, case_version_id, side) VALUES ($1, $2, $3)")
@@ -395,11 +422,14 @@ pub async fn recover_interrupted(pool: &PgPool) -> Result<u64, sqlx::Error> {
 /// `queued` の実行を 1 件だけ引き受ける。行ロックで同時に 2 件取らないようにする。
 pub async fn claim_run(pool: &PgPool) -> Result<Option<ClaimedEvalRun>, sqlx::Error> {
     let row = sqlx::query(
-        "UPDATE eval_runs SET state = 'running' WHERE id = (SELECT id FROM eval_runs WHERE state = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, project_id, baseline_release_id, comparison_release_id, runtime_profile",
+        "UPDATE eval_runs SET state = 'running' WHERE id = (SELECT id FROM eval_runs WHERE state = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, project_id, baseline_release_id, comparison_release_id, runtime_profile, source_mode,
+         ARRAY(SELECT source_id FROM eval_run_sources pin WHERE pin.eval_run_id = eval_runs.id ORDER BY source_id) AS source_ids",
     )
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|row| ClaimedEvalRun {
+        source_mode: row.get("source_mode"),
+        source_ids: row.get("source_ids"),
         id: row.get("id"),
         project_id: row.get("project_id"),
         baseline_release_id: row.get("baseline_release_id"),
@@ -442,18 +472,6 @@ pub async fn engine_spec(pool: &PgPool, project_id: &str, release_id: i64) -> Re
         content: row.get("content_json"),
         budget: row.get("budget_json"),
     }))
-}
-
-/// 両 side で同じ資料版・同じ範囲を使うため、資料名ごとの最新版を固定する。
-pub async fn pinned_source_ids(pool: &PgPool, project_id: &str) -> Result<Vec<i64>, sqlx::Error> {
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM (SELECT DISTINCT ON (name) id FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest ORDER BY id LIMIT $2",
-    )
-    .bind(project_id)
-    .bind(MAX_SOURCES_PER_EXECUTION as i64)
-    .fetch_all(pool)
-    .await?;
-    Ok(ids)
 }
 
 pub async fn insert_result(
@@ -612,6 +630,8 @@ fn version_from_row(row: PgRow) -> CaseVersionRecord {
 
 fn run_from_row(row: PgRow) -> EvalRunRecord {
     EvalRunRecord {
+        source_mode: row.get("source_mode"),
+        source_ids: row.get("source_ids"),
         id: row.get("id"),
         project_id: row.get("project_id"),
         baseline_release_id: row.get("baseline_release_id"),

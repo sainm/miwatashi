@@ -368,6 +368,7 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
     let mut input = ExecutionInput {
         assets,
         mcp_hint: None,
+        model_only: false,
         plan,
         run_id: claimed.run_id,
         execution_id: claimed.id,

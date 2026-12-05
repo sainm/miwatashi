@@ -737,7 +737,7 @@ export async function listEvalRuns(projectId: string, signal?: AbortSignal): Pro
 
 export async function createEvalRun(
   projectId: string,
-  input: { baselineReleaseId: number; comparisonReleaseId: number; runtimeProfile: string; caseVersionIds: number[]; requestId?: string },
+  input: { baselineReleaseId: number; comparisonReleaseId: number; runtimeProfile: string; caseVersionIds: number[]; sourceMode?: 'agent_only' | 'local_sources'; sourceIds?: number[]; requestId?: string },
   signal?: AbortSignal,
 ): Promise<WriteResult<EvalRun>> {
   const { status, data } = await send(`/api/projects/${projectId}/evals/runs`, {
@@ -749,6 +749,8 @@ export async function createEvalRun(
       comparisonReleaseId: input.comparisonReleaseId,
       runtimeProfile: input.runtimeProfile,
       caseVersionIds: input.caseVersionIds,
+      sourceMode: input.sourceMode,
+      sourceIds: input.sourceIds,
     },
     signal,
   })

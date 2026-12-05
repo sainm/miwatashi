@@ -373,6 +373,8 @@ export const evalCaseVersionSchema = z.object({
   publishedAt: timestamp,
 })
 
+export const evalSourceModeSchema = z.enum(['legacy_unpinned', 'agent_only', 'local_sources'])
+
 export const evalRunStateSchema = z.enum(['queued', 'running', 'succeeded', 'failed'])
 
 export const evalRunSchema = z.object({
@@ -381,6 +383,8 @@ export const evalRunSchema = z.object({
   baselineReleaseId: positiveInteger,
   comparisonReleaseId: positiveInteger,
   runtimeProfile: z.string(),
+  sourceMode: evalSourceModeSchema.default('legacy_unpinned'),
+  sourceIds: z.array(positiveInteger).default([]),
   state: evalRunStateSchema,
   failureCode: z.string().nullable(),
   createdAt: timestamp,

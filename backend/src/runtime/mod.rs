@@ -43,6 +43,7 @@ pub struct EngineSpec {
 pub struct ExecutionInput {
     pub(crate) assets: crate::runs::engine_assets::ResolvedAssets,
     pub(crate) mcp_hint: Option<crate::runs::readonly_mcp::Hint>,
+    pub(crate) model_only: bool,
     pub(crate) plan: crate::runs::plan::InvestigationPlan,
     pub run_id: i64,
     pub execution_id: i64,
