@@ -724,6 +724,8 @@ async fn eval_cases_versions_and_runs() {
     assert_eq!(status, 409, "{duplicate}");
 
     let version_path = format!("/api/projects/{project_id}/evals/cases/{case_id}/versions");
+    let (status, empty) = call(harness.address, "GET", &version_path, None).await;
+    assert_eq!((status, empty), (200, json!([])));
     let (status, first) = call(
         harness.address,
         "POST",
@@ -752,6 +754,12 @@ async fn eval_cases_versions_and_runs() {
     .await;
     assert_eq!(status, 201, "{second}");
     assert_eq!(second["versionNo"], 2);
+    let (status, history) = call(harness.address, "GET", &version_path, None).await;
+    assert_eq!((status, history), (200, json!([second, first])));
+    let other_project = unique_id("eval-isolated");
+    create_project(&harness, &other_project).await;
+    let (status, _) = call(harness.address, "GET", &format!("/api/projects/{other_project}/evals/cases/{case_id}/versions"), None).await;
+    assert_eq!(status, 404);
 
     let (status, invalid) = call(
         harness.address,
@@ -860,6 +868,7 @@ async fn eval_cases_versions_and_runs() {
     assert_eq!(status, 200, "{detail}");
     assert_eq!(detail["evalRun"]["state"], "queued");
     assert_eq!(detail["results"], json!([]));
+    assert_eq!(detail["evalRun"]["caseVersionIds"], json!([version_id]));
 
     let (status, runs) = call(
         harness.address,
@@ -870,8 +879,35 @@ async fn eval_cases_versions_and_runs() {
     .await;
     assert_eq!(status, 200);
     assert_eq!(runs.as_array().expect("array").len(), 1);
+    assert_eq!(runs[0]["caseVersionIds"], json!([version_id]));
+    assert_eq!(runs[0]["sourceIds"], json!([]));
+    let (status, _) = call(harness.address, "POST", "/api/local-sources",
+        Some(json!({"projectId": project_id, "name": "new.md", "content": "new version"}))).await;
+    assert_eq!(status, 201);
+
+    let replay_path = format!("/api/projects/{project_id}/evals/runs/{eval_run_id}/replays");
+    let body = json!({"requestId": "replay-1"});
+    let (one, two) = tokio::join!(
+        call(harness.address, "POST", &replay_path, Some(body.clone())),
+        call(harness.address, "POST", &replay_path, Some(body)),
+    );
+    assert!(matches!((one.0, two.0), (202, 200) | (200, 202)), "{one:?} {two:?}");
+    assert_eq!(one.1, two.1);
+    let replay = one.1;
+    assert_ne!(replay["id"], run["id"]);
+    for field in ["sourceMode", "sourceIds", "baselineReleaseId", "comparisonReleaseId", "runtimeProfile", "caseVersionIds"] {
+        assert_eq!(replay[field], run[field], "{field}");
+    }
+    let (status, _) = call(harness.address, "POST", &format!("/api/projects/{other_project}/evals/runs/{eval_run_id}/replays"),
+        Some(json!({"requestId": "replay-1"}))).await;
+    assert_eq!(status, 404);
+    sqlx::query("UPDATE eval_runs SET source_mode = 'legacy_unpinned' WHERE id = $1")
+        .bind(eval_run_id).execute(harness.store.pool()).await.expect("legacy run");
+    let (status, refused) = call(harness.address, "POST", &replay_path, Some(json!({"requestId": "replay-legacy"}))).await;
+    assert_eq!(status, 422, "{refused}");
 
     cleanup(&harness, &project_id).await;
+    cleanup(&harness, &other_project).await;
 }
 
 #[tokio::test]

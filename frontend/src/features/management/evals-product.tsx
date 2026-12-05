@@ -8,10 +8,12 @@ import {
   listEngineReleases,
   listEngines,
   listEvalCases,
+  listEvalCaseVersions,
   listEvalRuns,
+  replayEvalRun,
 } from '../../api/client'
 import { describeApiError } from '../../api/errors'
-import type { EvalCase, EvalResult, EvalRun, EvalRunDetail, EvalRunState, EvalResultStatus } from '../../api/schemas'
+import type { EvalCase, EvalCaseVersion, EvalResult, EvalRun, EvalRunDetail, EvalRunState, EvalResultStatus } from '../../api/schemas'
 import { useProductProjects } from '../../app/product-projects'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, Modal, Notice, PageHeader, Panel } from '../../ui/components'
@@ -106,6 +108,10 @@ export function EvalsProduct() {
   const [expectedResultKind, setExpectedResultKind] = useState('')
   const [allowedStates, setAllowedStates] = useState<string[]>([])
   const [versionLabels, setVersionLabels] = useState<Record<number, string>>({})
+  const [historyFor, setHistoryFor] = useState<EvalCase | null>(null)
+  const [history, setHistory] = useState<EvalCaseVersion[] | null>(null)
+  const [historyError, setHistoryError] = useState('')
+  const [replayOf, setReplayOf] = useState<EvalRun | null>(null)
 
   const [baselineId, setBaselineId] = useState<number | null>(null)
   const [comparisonId, setComparisonId] = useState<number | null>(null)
@@ -116,6 +122,10 @@ export function EvalsProduct() {
 
   useEffect(() => {
     setDetail(null)
+    setVersionFor(null)
+    setHistoryFor(null)
+    setReplayOf(null)
+    setVersionLabels({})
     setSourceMode('local_sources')
     setSourceVersions('')
     setSelectedVersions([])
@@ -181,6 +191,21 @@ export function EvalsProduct() {
     })()
     return () => controller.abort()
   }, [projectId, selectedRunId, token, runsToken])
+
+  useEffect(() => {
+    if (!projectId || !historyFor || historyFor.projectId !== projectId) return
+    const controller = new AbortController()
+    listEvalCaseVersions(projectId, historyFor.id, controller.signal).then(versions => {
+      if (controller.signal.aborted) return
+      setHistory(versions)
+      setVersionLabels(current => ({ ...current, ...Object.fromEntries(versions.map(
+        version => [version.id, `${historyFor.key} v${version.versionNo}`],
+      )) }))
+    }).catch(cause => {
+      if (!controller.signal.aborted) setHistoryError(describeApiError(cause))
+    })
+    return () => controller.abort()
+  }, [projectId, historyFor])
 
   // 待機中・実行中の実行がある間だけ、最新状態を自動で取り直す。
   const active = runs.some(item => item.state === 'queued' || item.state === 'running')
@@ -274,11 +299,30 @@ export function EvalsProduct() {
     })
   }
 
+  function openHistory(item: EvalCase) {
+    setHistory(null)
+    setHistoryError('')
+    setHistoryFor(item)
+  }
+
+  function confirmReplay() {
+    if (!projectId || !replayOf || replayOf.projectId !== projectId) return
+    const original = replayOf
+    setReplayOf(null)
+    void run('replay', async () => {
+      const result = await replayEvalRun(original.projectId, original.id)
+      setSelectedRunId(result.data.id)
+      setNotice(`実行 #${original.id} の固定条件で新しい評価実行 #${result.data.id} を登録しました。`)
+      setRunsToken(current => current + 1)
+    })
+  }
+
   const versionLabel = (id: number) =>
     versionLabels[id] ?? cases.find(item => item.latestVersionId === id)?.key ?? `版 ${id}`
-  const runnableVersions = cases
-    .map(item => item.latestVersionId)
-    .filter((id): id is number => id !== null)
+  const runnableVersions = [...new Set([
+    ...cases.map(item => item.latestVersionId).filter((id): id is number => id !== null),
+    ...selectedVersions,
+  ])]
   const sameRelease = baselineId !== null && baselineId === comparisonId
   const explicitVersions = sourceVersions.trim().split(/[、,\s]+/).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN)
   const validSources = sourceMode !== 'local_sources' || (explicitVersions.length <= 32
@@ -302,7 +346,8 @@ export function EvalsProduct() {
             {cases.map(item => <tr key={item.id}>
               <td><strong>{item.key}</strong><small className="block muted">ケース {item.id} ／ {formatDateTime(item.createdAt)}</small></td>
               <td>{item.latestVersionId === null ? <Badge tone="neutral">版なし</Badge> : <code className="mono">版 #{item.latestVersionId}</code>}</td>
-              <td><Button icon={Plus} disabled={pending !== ''} onClick={() => setVersionFor(item)}>版を公開</Button></td>
+              <td><Button disabled={pending !== ''} onClick={() => openHistory(item)}>版の履歴</Button>
+                <Button icon={Plus} disabled={pending !== ''} onClick={() => setVersionFor(item)}>版を公開</Button></td>
             </tr>)}
           </tbody></table></div> : <Empty title="ケースがありません">「ケースを追加」で key を決めてから、判定条件つきの版を公開してください。</Empty>}
         </Panel>
@@ -322,7 +367,12 @@ export function EvalsProduct() {
           </tbody></table></div> : <div className="panel-body"><Notice>まだ評価実行がありません。右側で版とケースを選んで実行してください。</Notice></div>}
         </Panel>
 
-        {detail && <Panel title={`実行 #${detail.evalRun.id} の結果`} icon={ClipboardCheck}>
+        {detail && detail.evalRun.projectId === projectId && <Panel title={`実行 #${detail.evalRun.id} の結果`} icon={ClipboardCheck} action={
+          detail.evalRun.sourceMode !== 'legacy_unpinned' && detail.evalRun.caseVersionIds.length > 0
+            ? <Button icon={Play} disabled={pending !== '' || detail.evalRun.id !== selectedRunId}
+              onClick={() => setReplayOf(detail.evalRun)}>同じ条件で再実行</Button>
+            : undefined
+        }>
           <div className="context-strip">
             <span><Layers3 size={16}/>{releaseLabel(detail.evalRun.baselineReleaseId)} → {releaseLabel(detail.evalRun.comparisonReleaseId)}</span>
             <Badge tone={stateTone[detail.evalRun.state]}>{stateLabel[detail.evalRun.state]}</Badge>
@@ -333,6 +383,7 @@ export function EvalsProduct() {
           <div className="panel-body">
             <strong>{sourceModeLabel[detail.evalRun.sourceMode]}</strong>
             {detail.evalRun.sourceMode === 'local_sources' && <p>固定資料版 ID：{detail.evalRun.sourceIds.join('、') || 'なし'}</p>}
+            <p>固定ケース版 ID：{detail.evalRun.caseVersionIds.join('、') || 'なし'}</p>
             {detail.evalRun.sourceMode === 'legacy_unpinned' && <Notice tone="gold">この実行の資料構成は再現できません。</Notice>}
             {(['baseline', 'comparison'] as const).map(side => {
               const sideResult = tally(detail.results.filter(item => item.side === side))
@@ -392,11 +443,12 @@ export function EvalsProduct() {
                 <option value="local_sources">ローカル資料あり（同一版に固定）</option>
               </select>
             </Field>
-            {sourceMode === 'local_sources' && <Field label="固定する資料版 ID（任意）" hint="空欄なら受付時点の最新版。再試行では結果の ID を区切って指定できます。">
+            {sourceMode === 'local_sources' && <Field label="固定する資料版 ID（任意）" hint="空欄なら受付時点の最新版。以前の固定条件を正確に使うには実行結果から再実行してください。">
               <input value={sourceVersions} onChange={event => setSourceVersions(event.target.value)} placeholder="12, 34"/>
             </Field>}
             {!validSources && <Notice tone="red">資料版 ID は正の整数で 32 件まで指定してください。</Notice>}
-            <Field label="対象のケース版" hint="最新の版から選びます。">
+            <div className="field" role="group" aria-label="対象のケース版">
+              <span>対象のケース版</span>
               {runnableVersions.length ? <div className="form-rows">
                 {runnableVersions.map(id => <label className="filter-row" key={id}>
                   <input type="checkbox" checked={selectedVersions.includes(id)}
@@ -404,7 +456,8 @@ export function EvalsProduct() {
                   <span>{versionLabel(id)}</span>
                 </label>)}
               </div> : <Notice>公開済みのケース版がありません。</Notice>}
-            </Field>
+              <small>最新の版を表示します。過去の版は「版の履歴」から追加できます。</small>
+            </div>
             <Button tone="primary" icon={Play} disabled={pending !== '' || !canStart} onClick={startRun}>評価を実行</Button>
             {!releases.length && <Notice tone="gold">Engine の公開版がありません。先にエンジン設計で版を公開してください。</Notice>}
           </div>
@@ -416,10 +469,35 @@ export function EvalsProduct() {
             <li>実行ワーカーが case×side を 1 件ずつ実行し、判定と理由を保存する。</li>
           </ol>
           <Notice>条件は AND で評価します。実行先障害は error、資料版がなく実行できないケースは not_evaluated になり、合否の分母に入りません。</Notice>
-          <Notice tone="gold">契約にケース版の一覧を取得する操作がないため、版のobjective や条件は公開時の入力内容だけを確認できます。実行結果は API から再読込できます。</Notice>
+          <Notice>公開済みの対象や判定条件は「版の履歴」で確認できます。同じ条件の再実行は新しい評価実行を作成します。</Notice>
         </div></Panel>
       </aside>
     </div>
+
+    {historyFor && historyFor.projectId === projectId && <Modal title={`「${historyFor.key}」の版の履歴`} close={() => setHistoryFor(null)}>
+      {historyError ? <Notice tone="red">{historyError}</Notice> : history === null
+        ? <div role="status">読み込み中…</div> : !history.length ? <Notice>公開済みの版がありません。</Notice>
+          : <div className="form-rows">{history.map(version => <section key={version.id}>
+            <strong>v{version.versionNo} ／ 版 #{version.id}</strong>
+            <small className="block muted">{formatDateTime(version.publishedAt)}</small>
+            <p>{version.objective}</p>
+            <dl>{Object.entries(version.expected).map(([key, value]) => <div key={key}>
+              <dt><code>{key}</code></dt><dd>{listText(value) || JSON.stringify(value)}</dd>
+            </div>)}</dl>
+            <Button disabled={pending !== '' || selectedVersions.includes(version.id)} onClick={() => {
+              setSelectedVersions(current => current.includes(version.id) ? current : [...current, version.id])
+            }}>{selectedVersions.includes(version.id) ? '選択済み' : 'この版で評価'}</Button>
+          </section>)}</div>}
+    </Modal>}
+
+    {replayOf && replayOf.projectId === projectId && <Modal title={`実行 #${replayOf.id} と同じ条件で再実行`}
+      close={() => setReplayOf(null)}
+      actions={<Button tone="primary" icon={Play} disabled={pending !== ''} onClick={confirmReplay}>再実行を登録</Button>}>
+      <p>{releaseLabel(replayOf.baselineReleaseId)} → {releaseLabel(replayOf.comparisonReleaseId)} ／ {replayOf.runtimeProfile}</p>
+      <p>固定ケース版 ID：{replayOf.caseVersionIds.join('、')}</p>
+      <p>{sourceModeLabel[replayOf.sourceMode]} ／ 固定資料版 ID：{replayOf.sourceIds.join('、') || 'なし'}</p>
+      <Notice>元の結果は残ります。固定するのは入力条件で、同じ出力になる保証はありません。</Notice>
+    </Modal>}
 
     {newCaseOpen && <Modal title="ケースを追加" close={() => setNewCaseOpen(false)} actions={
       <Button tone="primary" disabled={pending !== '' || !caseKey.trim()} onClick={addCase}>作成</Button>

@@ -16,8 +16,8 @@ const CASE_RETURN: &str = "id, project_id, key, created_at, NULL::bigint AS late
 const VERSION_COLUMNS: &str =
     "v.id, v.case_id, v.version_no, v.objective, v.expected_json, v.content_hash, v.published_at";
 const VERSION_RETURN: &str = "id, case_id, version_no, objective, expected_json, content_hash, published_at";
-const RUN_COLUMNS: &str = "r.id, r.project_id, r.baseline_release_id, r.comparison_release_id, r.runtime_profile, r.state, r.failure_code, r.created_at, r.finished_at, r.source_mode, ARRAY(SELECT source_id FROM eval_run_sources pin WHERE pin.eval_run_id = r.id ORDER BY source_id) AS source_ids";
-const RUN_RETURN: &str = "id, project_id, baseline_release_id, comparison_release_id, runtime_profile, state, failure_code, created_at, finished_at, source_mode, ARRAY[]::bigint[] AS source_ids";
+const RUN_COLUMNS: &str = "r.id, r.project_id, r.baseline_release_id, r.comparison_release_id, r.runtime_profile, r.state, r.failure_code, r.created_at, r.finished_at, r.source_mode, ARRAY(SELECT source_id FROM eval_run_sources pin WHERE pin.eval_run_id = r.id ORDER BY source_id) AS source_ids, ARRAY(SELECT DISTINCT case_version_id FROM eval_run_cases rc WHERE rc.eval_run_id = r.id ORDER BY case_version_id) AS case_version_ids";
+const RUN_RETURN: &str = "id, project_id, baseline_release_id, comparison_release_id, runtime_profile, state, failure_code, created_at, finished_at, source_mode, ARRAY[]::bigint[] AS source_ids, ARRAY[]::bigint[] AS case_version_ids";
 const RESULT_COLUMNS: &str = "id, eval_run_id, case_version_id, side, status, detail_json, created_at";
 
 pub struct CaseRecord {
@@ -41,6 +41,7 @@ pub struct CaseVersionRecord {
 pub struct EvalRunRecord {
     pub source_mode: String,
     pub source_ids: Vec<i64>,
+    pub case_version_ids: Vec<i64>,
     pub id: i64,
     pub project_id: String,
     pub baseline_release_id: i64,
@@ -197,6 +198,24 @@ pub async fn create_case(
     Ok(CaseOutcome::Created(record))
 }
 
+pub async fn list_case_versions(
+    pool: &PgPool,
+    project_id: &str,
+    case_id: i64,
+) -> Result<Option<Vec<CaseVersionRecord>>, sqlx::Error> {
+    let rows = sqlx::query(&format!(
+        "SELECT {VERSION_COLUMNS} FROM eval_cases c LEFT JOIN eval_case_versions v ON v.case_id = c.id WHERE c.id = $1 AND c.project_id = $2 ORDER BY v.version_no DESC"
+    ))
+    .bind(case_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(rows.into_iter().filter(|row| row.get::<Option<i64>, _>("id").is_some()).map(version_from_row).collect()))
+}
+
 pub async fn create_case_version(
     pool: &PgPool,
     subject: &str,
@@ -220,7 +239,8 @@ pub async fn create_case_version(
         };
         let mut connection = pool.acquire().await?;
         return Ok(match version_record(&mut connection, project_id, version_id).await? {
-            Some(record) => CaseVersionOutcome::Existing(record),
+            Some(record) if record.case_id == case_id => CaseVersionOutcome::Existing(record),
+            Some(_) => CaseVersionOutcome::Conflict,
             None => CaseVersionOutcome::Missing,
         });
     }
@@ -312,6 +332,12 @@ pub async fn create_run(
     requested_source_ids: Option<&[i64]>,
 ) -> Result<RunOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
+    // Serialize simultaneous submissions with the same journal key before reading it.
+    let lock_key = json!([subject, project_id, OPERATION_CREATE_RUN, request_id]).to_string();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key)
+        .execute(&mut *transaction)
+        .await?;
     if let Some((stored_hash, resource_id)) =
         journal_entry(&mut transaction, subject, project_id, OPERATION_CREATE_RUN, request_id).await?
     {
@@ -385,6 +411,7 @@ pub async fn create_run(
     sqlx::query("INSERT INTO eval_run_sources (eval_run_id, source_id) SELECT $1, unnest($2::bigint[])")
         .bind(record.id).bind(&source_ids).execute(&mut *transaction).await?;
     record.source_ids = source_ids;
+    record.case_version_ids = ids.clone();
     for case_version_id in &ids {
         for side in SIDES {
             sqlx::query("INSERT INTO eval_run_cases (eval_run_id, case_version_id, side) VALUES ($1, $2, $3)")
@@ -544,7 +571,7 @@ async fn version_record(
     Ok(row.map(version_from_row))
 }
 
-async fn run_record(
+pub(super) async fn run_record(
     connection: &mut PgConnection,
     project_id: &str,
     eval_run_id: i64,
@@ -630,6 +657,7 @@ fn version_from_row(row: PgRow) -> CaseVersionRecord {
 
 fn run_from_row(row: PgRow) -> EvalRunRecord {
     EvalRunRecord {
+        case_version_ids: row.get("case_version_ids"),
         source_mode: row.get("source_mode"),
         source_ids: row.get("source_ids"),
         id: row.get("id"),

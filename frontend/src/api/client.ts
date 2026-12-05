@@ -715,6 +715,13 @@ export async function createEvalCase(
   return { status, created: created(status), data }
 }
 
+export async function listEvalCaseVersions(projectId: string, caseId: number, signal?: AbortSignal): Promise<EvalCaseVersion[]> {
+  const { data } = await send(`/api/projects/${projectId}/evals/cases/${caseId}/versions`, {
+    schema: z.array(evalCaseVersionSchema), signal,
+  })
+  return data
+}
+
 export async function createEvalCaseVersion(
   projectId: string,
   caseId: number,
@@ -755,6 +762,13 @@ export async function createEvalRun(
     signal,
   })
   return { status, created: created(status), data }
+}
+
+export async function replayEvalRun(projectId: string, evalRunId: number, requestId = newRequestId()): Promise<WriteResult<EvalRun>> {
+  const { status, data } = await send(`/api/projects/${projectId}/evals/runs/${evalRunId}/replays`, {
+    method: 'POST', schema: evalRunSchema, body: { requestId },
+  })
+  return { status, created: status === 202, data }
 }
 
 export async function getEvalRun(projectId: string, evalRunId: number, signal?: AbortSignal): Promise<EvalRunDetail> {

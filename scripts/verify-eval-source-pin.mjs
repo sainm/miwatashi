@@ -69,13 +69,42 @@ try {
   assert.ok((await results(latest)).results.every(item => item.status === 'passed' && item.detail.resultKind === 'no_match'))
   await write(evals, { ...common, requestId: randomUUID(), caseVersionIds: [noMatch.id], sourceIds: [999999991] }, 404)
 
+  const revised = await write(`${root}/evals/cases/${supported.caseId}/versions`, {
+    objective: '改訂版では別の対象を評価する', expected: { expectedResultKind: 'no_match' }, requestId: randomUUID(),
+  })
+  assert.notEqual(revised.id, supported.id)
   await page.goto('/#/evals')
   await page.getByLabel('現在のプロジェクト').selectOption(project)
-  const line = page.getByRole('row').filter({ hasText: `#${pinned.id}` })
+  const caseRow = page.getByRole('row').filter({ hasText: 'fixed-old-source' })
+  await caseRow.getByRole('button', { name: '版の履歴' }).click()
+  const history = page.getByRole('dialog', { name: '「fixed-old-source」の版の履歴' })
+  await expect(history.getByText(revised.objective)).toBeVisible()
+  const originalVersion = history.locator('section').filter({ hasText: objective })
+  await expect(originalVersion.getByText('minVerifiedEvidence')).toBeVisible()
+  await originalVersion.getByRole('button', { name: 'この版で評価' }).click()
+  await history.getByRole('button', { name: '閉じる' }).click()
+  await expect(page.getByRole('checkbox', { name: 'fixed-old-source v1', exact: true })).toBeChecked()
+  const line = page.getByRole('row').filter({ has: page.getByText(`#${pinned.id}`, { exact: true }) })
   await line.getByRole('button', { name: /結果を見る|表示中/ }).click()
   await expect(page.getByText(`固定資料版 ID：${initial.id}`)).toBeVisible()
   await expect(page.getByText('baseline：合格 1/1、実行エラー 0、評価不能 0')).toBeVisible()
   await expect(page.getByText('照合済み出典 2 件 ／ 照合できない出典 0 件')).toHaveCount(2)
+  await page.getByRole('button', { name: '同じ条件で再実行' }).click()
+  const replayDialog = page.getByRole('dialog', { name: `実行 #${pinned.id} と同じ条件で再実行` })
+  await expect(replayDialog.getByText(`固定ケース版 ID：${supported.id}`)).toBeVisible()
+  const replayResponse = page.waitForResponse(response => response.url().endsWith(`${evals}/${pinned.id}/replays`))
+  await replayDialog.getByRole('button', { name: '再実行を登録' }).click()
+  const response = await replayResponse
+  assert.equal(response.status(), 202)
+  const replay = await response.json()
+  assert.notEqual(replay.id, pinned.id)
+  for (const field of ['sourceMode', 'sourceIds', 'baselineReleaseId', 'comparisonReleaseId', 'runtimeProfile', 'caseVersionIds']) {
+    assert.deepEqual(replay[field], pinned[field], field)
+  }
+  assert.ok((await results(replay)).results.every(item => item.status === 'passed' && item.caseVersionId === supported.id
+    && item.detail.sourceIds[0] === initial.id))
+  await expect(page.getByRole('heading', { name: `実行 #${replay.id} の結果` })).toBeVisible()
+  console.log('製品モード: ケース履歴から旧版を選択し、元のケース・資料・Engine 版で再実行')
   console.log('製品モード: 固定旧版・Agent 単体・成功ゼロ件を 3 組×両 side で確認。版と出典数を表示')
 } finally {
   await browser.close()

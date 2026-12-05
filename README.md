@@ -36,7 +36,7 @@ miwatashi/
 | 調査画面の改善 | `frontend/src/features/investigation/` |
 | ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
 | エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
-| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 89 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
+| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 91 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
 | Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
 
 npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。
@@ -56,6 +56,7 @@ CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、�
 - 製品の「ナレッジ探索」から、登録済み外部接続と固定 Snapshot を選び、読み取り専用 MCP で検索できます。検索成功の無命中と取得不可は区別します。見つかった資料を起点に同じ版の関係を探索でき、辺ごとの出典と未確認箇所が表示されます。設定・合成資料での確認手順は [外部ナレッジ検索](docs/EXTERNAL_KNOWLEDGE_MCP_ja.md) を参照してください。
 - MCP author の試行は Linux の Bubblewrap と名前空間、およびシステムの Node.js または Python を使用します。隔離を開始できない環境では試行がブロックされます。既存の企業環境への接続は既定で行いません。
 - Evals は同一ランタイム上で二つの Engine 版を比較します。要求したプロファイルと実際のアダプターが異なる場合は実行を失敗として記録します。
+- 「版の履歴」では目的と判定条件を確認し、過去のケース版も新規評価に選べます。「同じ条件で再実行」は、元の Engine 版・実行プロファイル・ケース版・資料条件と資料版を使って別の実行を作成します。資料を固定していない旧実行は再実行できません。実行先の状態やモデル出力の一致までは保証しません。
 
 ## UI 原型だけを起動
 

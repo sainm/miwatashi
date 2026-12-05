@@ -2411,6 +2411,30 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
   /api/projects/{projectId}/evals/cases/{caseId}/versions:
+    get:
+      tags: [evals]
+      operationId: listEvalCaseVersions
+      summary: 評価ケースの公開版履歴
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/CaseIdPath'
+      responses:
+        '200':
+          description: 新しい順の公開版。公開前のケースは空配列。
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalCaseVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags: [evals]
       operationId: createEvalCaseVersion
@@ -2521,6 +2545,52 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/projects/{projectId}/evals/runs/{evalRunId}/replays:
+    post:
+      tags: [evals]
+      operationId: replayEvalRun
+      summary: 元の固定条件で新しい評価実行を受付
+      description: Engine の両版、実行プロファイル、ケース版、資料条件・資料版を引き継ぐ。元の資料なし構成を現在の資料で補わない。同一出力は保証しない。
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+        - $ref: '#/components/parameters/EvalRunIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId]
+              properties:
+                requestId:
+                  $ref: '#/components/schemas/RequestId'
+      responses:
+        '202':
+          description: 受付
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRun'
+        '200':
+          description: 同一内容の再送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/preferences:
     get:
       tags: [preferences]
@@ -4437,7 +4507,7 @@ components:
           additionalProperties: true
     EvalRun:
       type: object
-      required: [id, projectId, baselineReleaseId, comparisonReleaseId, runtimeProfile, state, sourceMode, sourceIds]
+      required: [id, projectId, baselineReleaseId, comparisonReleaseId, runtimeProfile, state, sourceMode, sourceIds, caseVersionIds]
       properties:
         id:
           type: integer
@@ -4459,6 +4529,12 @@ components:
           type: array
           maxItems: 32
           description: 受付時に基準版と比較版の両方へ固定した資料版 ID。
+          items:
+            type: integer
+            minimum: 1
+        caseVersionIds:
+          type: array
+          description: 受付時に基準版と比較版の両方へ固定した重複なしのケース版 ID。
           items:
             type: integer
             minimum: 1

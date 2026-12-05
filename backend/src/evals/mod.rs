@@ -20,7 +20,7 @@ use crate::support;
 use error::EvalsError;
 use models::{
     CreateEvalCaseRequest, CreateEvalCaseVersionRequest, CreateEvalRunRequest, EvalCaseBody, EvalCaseVersionBody,
-    EvalRunBody, EvalRunDetailBody, EvalResultBody,
+    EvalRunBody, EvalRunDetailBody, EvalResultBody, ReplayEvalRunRequest,
 };
 use store::{CaseOutcome, CaseVersionOutcome, RunOutcome};
 
@@ -73,6 +73,19 @@ async fn create_case(
         .into()),
         CaseOutcome::Missing => Err(support::not_found("プロジェクトが見つかりません。").into()),
     }
+}
+
+async fn list_case_versions(
+    State(state): State<AppState>,
+    Path((project_id, case_id)): Path<(String, String)>,
+) -> Result<Json<Vec<EvalCaseVersionBody>>, EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    let case_id = support::parse_id(&case_id, "caseId")?;
+    authorize(&state, &project_id, &support::READ_ROLES).await?;
+    let Some(versions) = store::list_case_versions(state.store.pool(), &project_id, case_id).await? else {
+        return Err(support::not_found("ケースが見つかりません。").into());
+    };
+    Ok(Json(versions.into_iter().map(EvalCaseVersionBody::from).collect()))
 }
 
 async fn create_case_version(
@@ -179,7 +192,7 @@ async fn create_run(
         canonical["sourceIds"] = json!(ids);
     }
     let request_hash = support::content_hash(&canonical);
-    match store::create_run(
+    run_response(store::create_run(
         state.store.pool(),
         support::SUBJECT_ID,
         &project_id,
@@ -192,8 +205,46 @@ async fn create_run(
         source_mode,
         source_ids.as_deref(),
     )
-    .await?
-    {
+    .await?)
+}
+
+async fn replay_run(
+    State(state): State<AppState>,
+    Path((project_id, eval_run_id)): Path<(String, String)>,
+    support::JsonBody(request): support::JsonBody<ReplayEvalRunRequest>,
+) -> Result<(StatusCode, Json<EvalRunBody>), EvalsError> {
+    support::validate_identifier(&project_id, "projectId")?;
+    support::validate_identifier(&request.request_id, "requestId")?;
+    let eval_run_id = support::parse_id(&eval_run_id, "evalRunId")?;
+    authorize(&state, &project_id, &support::AUTHOR_ROLES).await?;
+    let mut connection = state.store.pool().acquire().await?;
+    let original = store::run_record(&mut connection, &project_id, eval_run_id).await?;
+    drop(connection);
+    let Some(original) = original else {
+        return Err(support::not_found("評価実行が見つかりません。").into());
+    };
+    if original.source_mode == "legacy_unpinned" || original.case_version_ids.is_empty() {
+        return Err(support::invalid_transition("元の実行の資料構成またはケース版が確定していないため、再実行できません。").into());
+    }
+    let request_hash = support::content_hash(&json!({ "replayEvalRunId": eval_run_id }));
+    // Some(empty) is intentional: do not look up current sources when the original had none.
+    run_response(store::create_run(
+        state.store.pool(),
+        support::SUBJECT_ID,
+        &project_id,
+        &request.request_id,
+        &request_hash,
+        original.baseline_release_id,
+        original.comparison_release_id,
+        &original.runtime_profile,
+        &original.case_version_ids,
+        &original.source_mode,
+        Some(&original.source_ids),
+    ).await?)
+}
+
+fn run_response(outcome: RunOutcome) -> Result<(StatusCode, Json<EvalRunBody>), EvalsError> {
+    match outcome {
         RunOutcome::Created(record) => Ok((StatusCode::ACCEPTED, Json(EvalRunBody::from(record)))),
         RunOutcome::Existing(record) => Ok((StatusCode::OK, Json(EvalRunBody::from(record)))),
         RunOutcome::Conflict => {
@@ -230,12 +281,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/projects/{projectId}/evals/cases/{caseId}/versions",
-            post(create_case_version),
+            get(list_case_versions).post(create_case_version),
         )
         .route(
             "/api/projects/{projectId}/evals/runs",
             get(list_runs).post(create_run),
         )
         .route("/api/projects/{projectId}/evals/runs/{evalRunId}", get(get_run))
+        .route("/api/projects/{projectId}/evals/runs/{evalRunId}/replays", post(replay_run))
         .with_state(state)
 }

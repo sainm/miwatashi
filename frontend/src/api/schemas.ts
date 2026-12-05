@@ -383,6 +383,7 @@ export const evalRunSchema = z.object({
   baselineReleaseId: positiveInteger,
   comparisonReleaseId: positiveInteger,
   runtimeProfile: z.string(),
+  caseVersionIds: z.array(positiveInteger).default([]),
   sourceMode: evalSourceModeSchema.default('legacy_unpinned'),
   sourceIds: z.array(positiveInteger).default([]),
   state: evalRunStateSchema,
