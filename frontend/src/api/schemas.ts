@@ -542,9 +542,21 @@ export const projectSchema = z.object({
   roles: z.array(z.string()),
 })
 
+export const runExternalEvidenceSchema = z.object({
+  id: positiveInteger,
+  runId: positiveInteger,
+  snapshotId: positiveInteger,
+  locator: z.string(),
+  excerpt: z.string(),
+  contentHash: z.string(),
+  verifiedSourceId: z.string().nullable(),
+})
+export type RunExternalEvidence = z.infer<typeof runExternalEvidenceSchema> & { snapshotKey: string }
+
 export const runReportSchema = z.object({
   runId: z.number().int().positive(),
   objective: z.string(),
+  externalEvidence: z.array(runExternalEvidenceSchema.extend({ snapshotKey: z.string() })),
   findings: z.array(findingSchema),
   assessments: z.array(z.object({ processKey: z.string(), state: z.string(), note: z.string() })),
 })

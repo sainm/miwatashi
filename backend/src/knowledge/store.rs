@@ -12,14 +12,13 @@ const CONNECTION_RETURN: &str = "id, project_id, kind, ref_key, display_name, st
 const SNAPSHOT_COLUMNS: &str = "s.id, s.connection_id, s.snapshot_key, s.captured_at";
 const SNAPSHOT_RETURN: &str = "id, connection_id, snapshot_key, captured_at";
 const EVIDENCE_COLUMNS: &str =
-    "e.id, e.run_id, e.snapshot_id, e.locator, e.excerpt, e.content_hash, e.created_at";
-const EVIDENCE_RETURN: &str = "id, run_id, snapshot_id, locator, excerpt, content_hash, created_at";
+    "e.id, e.run_id, e.snapshot_id, e.locator, e.excerpt, e.verified_source_id, e.content_hash, e.created_at";
+const EVIDENCE_RETURN: &str = "id, run_id, snapshot_id, locator, excerpt, verified_source_id, content_hash, created_at";
 const SUBMISSION_COLUMNS: &str =
     "s.id, s.project_id, s.run_id, s.state, s.reason, s.decision_comment, s.created_at, s.decided_at";
 const SUBMISSION_RETURN: &str = "id, project_id, run_id, state, reason, decision_comment, created_at, decided_at";
 const CONNECTION_UNIQUE: &str = "knowledge_connections_project_id_ref_key_key";
 const SNAPSHOT_UNIQUE: &str = "knowledge_snapshots_connection_id_snapshot_key_key";
-const EVIDENCE_UNIQUE: &str = "run_external_evidence_run_id_snapshot_id_locator_key";
 
 pub struct ConnectionRecord {
     pub id: i64,
@@ -45,6 +44,7 @@ pub struct EvidenceRecord {
     pub snapshot_id: i64,
     pub locator: String,
     pub excerpt: String,
+    pub verified_source_id: Option<String>,
     pub content_hash: String,
     pub created_at: DateTime<Utc>,
 }
@@ -78,6 +78,7 @@ pub enum EvidenceOutcome {
     Created(EvidenceRecord),
     Existing(EvidenceRecord),
     Conflict,
+    ScopeConflict,
     Missing,
 }
 
@@ -307,6 +308,12 @@ pub async fn create_snapshot(
     Ok(SnapshotOutcome::Created(record))
 }
 
+pub async fn can_verify_evidence(pool: &PgPool, project_id: &str, run_id: i64, connection_id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM run_contexts WHERE run_id = $1 AND project_id = $2 AND knowledge_connection_id = $3)",
+    ).bind(run_id).bind(project_id).bind(connection_id).fetch_one(pool).await
+}
+
 pub async fn add_external_evidence(
     pool: &PgPool,
     project_id: &str,
@@ -314,60 +321,46 @@ pub async fn add_external_evidence(
     snapshot_id: i64,
     locator: &str,
     excerpt: &str,
+    verified_source_id: Option<&str>,
 ) -> Result<EvidenceOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     let run = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
-        .bind(run_id)
-        .bind(project_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
+        .bind(run_id).bind(project_id).fetch_optional(&mut *transaction).await?;
     if run.is_none() {
-        transaction.rollback().await?;
         return Ok(EvidenceOutcome::Missing);
     }
-    let snapshot = sqlx::query(
-        "SELECT s.id FROM knowledge_snapshots s JOIN knowledge_connections c ON c.id = s.connection_id WHERE s.id = $1 AND c.project_id = $2",
-    )
-    .bind(snapshot_id)
-    .bind(project_id)
-    .fetch_optional(&mut *transaction)
-    .await?;
-    if snapshot.is_none() {
-        transaction.rollback().await?;
+    let scope: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT s.connection_id, ctx.knowledge_connection_id FROM knowledge_snapshots s
+         JOIN knowledge_connections c ON c.id = s.connection_id
+         LEFT JOIN run_contexts ctx ON ctx.run_id = $3 AND ctx.project_id = c.project_id
+         WHERE s.id = $1 AND c.project_id = $2",
+    ).bind(snapshot_id).bind(project_id).bind(run_id).fetch_optional(&mut *transaction).await?;
+    let Some((connection, pinned_connection)) = scope else {
         return Ok(EvidenceOutcome::Missing);
+    };
+    if (verified_source_id.is_some() || pinned_connection.is_some()) && Some(connection) != pinned_connection {
+        return Ok(EvidenceOutcome::ScopeConflict);
     }
-    let existing = evidence_by_locator(&mut transaction, run_id, snapshot_id, locator).await?;
-    if let Some(record) = existing {
-        transaction.rollback().await?;
-        return Ok(if record.excerpt == excerpt {
+    // The first explicitly attached citation pins the snapshot for both legacy and verified writers.
+    let mismatched: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM run_external_evidence WHERE run_id = $1 AND snapshot_id <> $2)",
+    ).bind(run_id).bind(snapshot_id).fetch_one(&mut *transaction).await?;
+    if mismatched {
+        return Ok(EvidenceOutcome::ScopeConflict);
+    }
+    if let Some(record) = evidence_by_locator(&mut transaction, run_id, snapshot_id, locator).await? {
+        return Ok(if record.excerpt == excerpt && (verified_source_id.is_none()
+            || record.verified_source_id.as_deref() == verified_source_id) {
             EvidenceOutcome::Existing(record)
         } else {
             EvidenceOutcome::Conflict
         });
     }
-    let inserted = sqlx::query(&format!(
-        "INSERT INTO run_external_evidence (run_id, snapshot_id, locator, excerpt, content_hash) VALUES ($1, $2, $3, $4, encode(sha256(convert_to($4, 'UTF8')), 'hex')) RETURNING {EVIDENCE_RETURN}"
-    ))
-    .bind(run_id)
-    .bind(snapshot_id)
-    .bind(locator)
-    .bind(excerpt)
-    .fetch_one(&mut *transaction)
-    .await;
-    let row = match inserted {
-        Ok(row) => row,
-        Err(sqlx::Error::Database(error)) if error.constraint() == Some(EVIDENCE_UNIQUE) => {
-            transaction.rollback().await?;
-            let mut connection = pool.acquire().await?;
-            let record = evidence_by_locator(&mut connection, run_id, snapshot_id, locator).await?;
-            return Ok(match record {
-                Some(record) if record.excerpt == excerpt => EvidenceOutcome::Existing(record),
-                Some(_) => EvidenceOutcome::Conflict,
-                None => EvidenceOutcome::Missing,
-            });
-        }
-        Err(error) => return Err(error),
-    };
+    let row = sqlx::query(&format!(
+        "INSERT INTO run_external_evidence (run_id, snapshot_id, locator, excerpt, verified_source_id, content_hash)
+         VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($4, 'UTF8')), 'hex')) RETURNING {EVIDENCE_RETURN}"
+    )).bind(run_id).bind(snapshot_id).bind(locator).bind(excerpt).bind(verified_source_id)
+        .fetch_one(&mut *transaction).await?;
     let record = evidence_from_row(row);
     transaction.commit().await?;
     Ok(EvidenceOutcome::Created(record))
@@ -701,6 +694,7 @@ fn evidence_from_row(row: PgRow) -> EvidenceRecord {
         snapshot_id: row.get("snapshot_id"),
         locator: row.get("locator"),
         excerpt: row.get("excerpt"),
+        verified_source_id: row.get("verified_source_id"),
         content_hash: row.get("content_hash"),
         created_at: row.get("created_at"),
     }

@@ -3,10 +3,11 @@ import { GitBranch } from 'lucide-react'
 import { traceExternalKnowledge } from '../../api/client'
 import { describeApiError } from '../../api/errors'
 import type { ExternalKnowledgeGraph, ExternalKnowledgeSearch, KnowledgeGraphDirection } from '../../api/schemas'
+import type { EvidenceAction } from './external-knowledge'
 import { Button, Field, Notice } from '../../ui/components'
 
-export function ExternalGraph({ projectId, connectionId, snapshotId, snapshotKey, sources }: {
-  projectId: string; connectionId: number; snapshotId: number; snapshotKey: string; sources: ExternalKnowledgeSearch['hits'];
+export function ExternalGraph({ projectId, connectionId, snapshotId, snapshotKey, sources, evidenceAction }: {
+  projectId: string; connectionId: number; snapshotId: number; snapshotKey: string; sources: ExternalKnowledgeSearch['hits']; evidenceAction: EvidenceAction;
 }) {
   const [start, setStart] = useState(sources[0]?.sourceId ?? '')
   const [direction, setDirection] = useState<KnowledgeGraphDirection>('outgoing')
@@ -74,10 +75,13 @@ export function ExternalGraph({ projectId, connectionId, snapshotId, snapshotKey
       {result.edges.length > 0 && <>
         <GraphPreview data={result}/>
         <div className="table-scroll"><table className="data-table mini">
-          <thead><tr><th>起点</th><th>関係</th><th>参照先</th><th>根拠</th></tr></thead>
+          <thead><tr><th>起点</th><th>関係</th><th>参照先</th><th>根拠</th><th>調査に保存</th></tr></thead>
           <tbody>{result.edges.map((edge, i) => <tr key={i}>
             <td>{edge.from}</td><td>{edge.relation}</td><td>{edge.to}</td>
             <td><details><summary>{edge.evidenceSourceId} ／ {edge.locator}</summary><p>{edge.excerpt}</p></details></td>
+            <td>{evidenceAction({ sourceId: edge.evidenceSourceId, locator: edge.locator, excerpt: edge.excerpt }, {
+              kind: 'graph', trace: { sourceId: result.sourceId, direction: result.direction, depth: result.depth },
+            })}</td>
           </tr>)}</tbody>
         </table></div>
       </>}

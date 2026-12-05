@@ -22,6 +22,7 @@ import {
   investigationDashboardSchema,
   externalKnowledgeSearchSchema,
   externalKnowledgeGraphSchema,
+  runExternalEvidenceSchema,
   knowledgeConnectionSchema,
   knowledgeSnapshotSchema,
   messageSchema,
@@ -813,6 +814,24 @@ export async function traceExternalKnowledge(
 ) {
   return (await send(`/api/projects/${encodeURIComponent(projectId)}/knowledge/connections/${connectionId}/snapshots/${snapshotId}/graph`, {
     method: 'POST', body, schema: externalKnowledgeGraphSchema, signal,
+  })).data
+}
+
+export async function listRunExternalEvidence(projectId: string, runId: number, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/external-evidence`, {
+    query: { projectId }, schema: z.array(runExternalEvidenceSchema.extend({ snapshotKey: z.string() })), signal,
+  })).data
+}
+
+export type ExternalEvidenceLookup = { kind: 'search'; query: string } | {
+  kind: 'graph'; trace: { sourceId: string; direction: import('./schemas').KnowledgeGraphDirection; depth: number }
+}
+export async function attachExternalEvidence(projectId: string, runId: number, body: {
+  snapshotId: number; locator: string; excerpt: string;
+  verification: { connectionId: number; sourceId: string; lookup: ExternalEvidenceLookup };
+}) {
+  return (await send(`/api/runs/${runId}/external-evidence`, {
+    method: 'POST', query: { projectId }, body, schema: runExternalEvidenceSchema,
   })).data
 }
 

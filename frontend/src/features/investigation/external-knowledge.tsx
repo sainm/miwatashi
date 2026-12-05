@@ -1,10 +1,12 @@
+import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { Database, Search } from 'lucide-react'
-import { listKnowledgeConnections, listKnowledgeSnapshots, searchExternalKnowledge } from '../../api/client'
+import { attachExternalEvidence, listKnowledgeConnections, listKnowledgeSnapshots, searchExternalKnowledge } from '../../api/client'
+import type { ExternalEvidenceLookup } from '../../api/client'
 import { describeApiError } from '../../api/errors'
-import type { ExternalKnowledgeSearch } from '../../api/schemas'
+import type { ExternalKnowledgeSearch, Run } from '../../api/schemas'
 import { ExternalGraph } from './external-graph'
-import { Badge, Button, Empty, Field, Notice, Panel } from '../../ui/components'
+import { Badge, Button, Empty, Field, LinkButton, Notice, Panel } from '../../ui/components'
 
 type Connections = Awaited<ReturnType<typeof listKnowledgeConnections>>
 type Snapshots = Awaited<ReturnType<typeof listKnowledgeSnapshots>>
@@ -17,7 +19,10 @@ const unavailable: Record<string, string> = {
   mcp_busy: '接続先が混み合っています。少し待ってから再検索してください。',
 }
 
-export function ExternalKnowledge({ projectId }: { projectId: string }) {
+type RunSelection = { runs: Run[]; runId: number; onRunChange: (id: number) => void }
+export type EvidenceAction = (quote: { sourceId: string; locator: string; excerpt: string }, lookup: ExternalEvidenceLookup) => ReactNode
+
+export function ExternalKnowledge({ projectId, runs, runId, onRunChange }: { projectId: string } & RunSelection) {
   const [connections, setConnections] = useState<Connections | null>(null)
   const [connectionId, setConnectionId] = useState(0)
   const [error, setError] = useState('')
@@ -28,7 +33,7 @@ export function ExternalKnowledge({ projectId }: { projectId: string }) {
       .catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
     return () => controller.abort()
   }, [projectId])
-  return <Panel title="外部ナレッジ検索" icon={Database} action={<Badge tone="blue">読み取り専用</Badge>}>
+  return <Panel title="外部ナレッジ検索" icon={Database} action={<Badge tone="blue">接続先は読み取り専用</Badge>}>
     <div className="panel-body">
       {error ? <Notice tone="red">{error}</Notice>
         : connections === null ? <p role="status">接続を読み込んでいます…</p>
@@ -37,18 +42,30 @@ export function ExternalKnowledge({ projectId }: { projectId: string }) {
             <option value="">接続を選択</option>
             {connections.map(item => <option value={item.id} key={item.id}>{item.displayName}</option>)}
           </select></Field>}
-      {!!connectionId && <SnapshotSearch key={connectionId} projectId={projectId} connectionId={connectionId}/>}
+      {!!connectionId && <>
+        <Field label="外部根拠を追加する調査" hint="調査に固定された接続を使用します。最初に追加した根拠の版が固定されます。接続先への書き込みは行いません。">
+          <select value={runs.some(run => run.id === runId) ? runId : ''} onChange={event => onRunChange(Number(event.target.value))}>
+            <option value="">追加先を選択（任意）</option>
+            {runs.map(run => <option value={run.id} key={run.id}>Run {run.id}：{run.title}</option>)}
+          </select>
+        </Field>
+        <SnapshotSearch key={connectionId} projectId={projectId} connectionId={connectionId} runId={runs.some(run => run.id === runId) ? runId : 0}/>
+      </>}
     </div>
   </Panel>
 }
 
-function SnapshotSearch({ projectId, connectionId }: { projectId: string; connectionId: number }) {
+function SnapshotSearch({ projectId, connectionId, runId }: { projectId: string; connectionId: number; runId: number }) {
   const [snapshots, setSnapshots] = useState<Snapshots | null>(null)
   const [snapshotId, setSnapshotId] = useState(0)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [searchError, setSearchError] = useState('')
+  const [saveStatus, setSaveStatus] = useState<{ runId: number; snapshotId: number; error?: string }>()
+  const [saved, setSaved] = useState<Set<string>>(() => new Set())
+  const [saving, setSaving] = useState(false)
+  const saveLock = useRef(false)
   const [result, setResult] = useState<{ query: string; response: ExternalKnowledgeSearch }>()
   const inFlight = useRef<AbortController | null>(null)
   useEffect(() => {
@@ -88,6 +105,31 @@ function SnapshotSearch({ projectId, connectionId }: { projectId: string; connec
     }
   }
 
+  const evidenceAction: EvidenceAction = (quote, lookup) => {
+    const scope = { runId, snapshotId }
+    const key = JSON.stringify([runId, snapshotId, quote])
+    const added = saved.has(key)
+    return <Button disabled={!runId || saving || added} onClick={async () => {
+      if (!runId || saveLock.current) return
+      saveLock.current = true
+      setSaving(true)
+      setSaveStatus(undefined)
+      try {
+        await attachExternalEvidence(projectId, runId, {
+          snapshotId, locator: quote.locator, excerpt: quote.excerpt,
+          verification: { connectionId, sourceId: quote.sourceId, lookup },
+        })
+        setSaved(previous => new Set([...previous, key]))
+        setSaveStatus(scope)
+      } catch (cause) {
+        setSaveStatus({ ...scope, error: describeApiError(cause) })
+      } finally {
+        saveLock.current = false
+        setSaving(false)
+      }
+    }}>{added ? '追加済み' : '外部根拠を追加'}</Button>
+  }
+
   if (error) return <Notice tone="red">{error}</Notice>
   if (snapshots === null) return <p role="status">スナップショットを読み込んでいます…</p>
   if (!snapshots.length) return <Empty title="この接続には登録済みのスナップショットがありません"/>
@@ -101,6 +143,9 @@ function SnapshotSearch({ projectId, connectionId }: { projectId: string; connec
       <Button type="submit" icon={Search} disabled={!snapshotId || !query.trim() || loading}>{loading ? '検索中…' : '外部ナレッジを検索'}</Button>
     </form>
     {searchError && <Notice tone="red">{searchError}</Notice>}
+    {saveStatus?.runId === runId && saveStatus.snapshotId === snapshotId && (saveStatus.error
+      ? <Notice tone="red">{saveStatus.error}</Notice>
+      : <Notice tone="green">Run {runId} に外部根拠を追加しました。 <LinkButton to={`/investigations/${runId}`}>追加先の調査を開く</LinkButton></Notice>)}
     {result && <section aria-label="外部ナレッジの検索結果">
       <p>検索対象：{result.response.snapshotKey} ／ 検索語：{result.query}</p>
       {result.response.state === 'source_unavailable'
@@ -108,12 +153,12 @@ function SnapshotSearch({ projectId, connectionId }: { projectId: string; connec
         : result.response.state === 'no_match'
           ? <Notice>検索は完了しましたが、選択した版では 0 件でした。</Notice>
           : <div className="table-scroll"><table className="data-table mini">
-            <thead><tr><th>資料</th><th>出典位置</th><th>抜粋</th></tr></thead>
-            <tbody>{result.response.hits.map((hit, index) => <tr key={`${hit.sourceId}:${hit.locator}:${index}`}><td>{hit.title}<small className="block">{hit.sourceId}</small></td><td>{hit.locator}</td><td>{hit.excerpt}</td></tr>)}</tbody>
+            <thead><tr><th>資料</th><th>出典位置</th><th>抜粋</th><th>調査に保存</th></tr></thead>
+            <tbody>{result.response.hits.map((hit, index) => <tr key={`${hit.sourceId}:${hit.locator}:${index}`}><td>{hit.title}<small className="block">{hit.sourceId}</small></td><td>{hit.locator}</td><td>{hit.excerpt}</td><td>{evidenceAction({ sourceId: hit.sourceId, locator: hit.locator, excerpt: hit.excerpt }, { kind: 'search', query: result.query })}</td></tr>)}</tbody>
           </table></div>}
       {result.response.state === 'matched' && <ExternalGraph
         projectId={projectId} connectionId={connectionId} snapshotId={result.response.snapshotId}
-        snapshotKey={result.response.snapshotKey} sources={result.response.hits}/>}
+        snapshotKey={result.response.snapshotKey} sources={result.response.hits} evidenceAction={evidenceAction}/>}
     </section>}
   </>
 }

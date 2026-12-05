@@ -18,7 +18,7 @@ use crate::support;
 use error::KnowledgeError;
 use models::{
     AddEvidenceRequest, ConnectionBody, CreateConnectionRequest, CreateSnapshotRequest, CreateSubmissionRequest,
-    DecideSubmissionRequest, EvidenceBody, SnapshotBody, SubmissionBody,
+    DecideSubmissionRequest, EvidenceLookup, EvidenceBody, SnapshotBody, SubmissionBody,
 };
 use store::{ConnectionOutcome, DecisionOutcome, EvidenceOutcome, SnapshotOutcome, SubmissionOutcome};
 
@@ -201,6 +201,39 @@ async fn add_external_evidence(
     support::validate_required_text(&request.locator, 400, "locator")?;
     support::validate_required_text(&request.excerpt, 4000, "excerpt")?;
     authorize(&state, &query.project_id, &support::INVESTIGATOR_ROLES).await?;
+    let verified_source_id = if let Some(verification) = request.verification.as_ref() {
+        support::validate_positive(verification.connection_id, "connectionId")?;
+        support::validate_required_text(&verification.source_id, 200, "sourceId")?;
+        // Check the authorized Run before invoking the external adapter; repeat under lock when saving.
+        if !store::can_verify_evidence(state.store.pool(), &query.project_id, run_id, verification.connection_id).await? {
+            return Err(support::request_conflict("Run に固定されたナレッジ接続を使用してください。").into());
+        }
+        let (kind, key, snapshot_key) = resolve_snapshot(
+            &state, &query.project_id, verification.connection_id, request.snapshot_id,
+        ).await?;
+        if kind != "external_kb" {
+            return Err(verification_unavailable(search::Failure::Unconfigured));
+        }
+        let binding = search::Binding::configured(&query.project_id, &key).map_err(verification_unavailable)?;
+        let verified = match &verification.lookup {
+            EvidenceLookup::Search { query } => {
+                let term = query.trim();
+                support::validate_required_text(term, 500, "query")?;
+                let hits = binding.search(&snapshot_key, term).await.map_err(verification_unavailable)?;
+                hits.iter().any(|hit| hit.source_id == verification.source_id
+                    && hit.locator == request.locator && hit.excerpt == request.excerpt)
+            }
+            EvidenceLookup::Graph { trace } => graph::recheck_evidence(
+                &binding, &snapshot_key, trace, &verification.source_id, &request.locator, &request.excerpt,
+            ).await?,
+        };
+        if !verified {
+            return Err(support::request_conflict("固定版の資料と抜粋を再確認できません。再検索してください。").into());
+        }
+        Some(verification.source_id.as_str())
+    } else {
+        None
+    };
     match store::add_external_evidence(
         state.store.pool(),
         &query.project_id,
@@ -208,6 +241,7 @@ async fn add_external_evidence(
         request.snapshot_id,
         &request.locator,
         &request.excerpt,
+        verified_source_id,
     )
     .await?
     {
@@ -217,8 +251,33 @@ async fn add_external_evidence(
             "同じ資料位置に異なる抜粋が既に登録されています。",
         )
         .into()),
+        EvidenceOutcome::ScopeConflict => Err(support::request_conflict(
+            "この Run で使用済みのスナップショットと同じ版を選択してください。",
+        ).into()),
         EvidenceOutcome::Missing => Err(support::not_found("Run またはスナップショットが見つかりません。").into()),
     }
+}
+
+async fn list_external_evidence(
+    State(state): State<AppState>,
+    Path(run_id): Path<i64>,
+    Query(query): Query<ProjectQuery>,
+) -> Result<impl axum::response::IntoResponse, KnowledgeError> {
+    support::validate_identifier(&query.project_id, "projectId")?;
+    support::validate_positive(run_id, "Run ID")?;
+    authorize(&state, &query.project_id, &support::READ_ROLES).await?;
+    let found: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM runs WHERE id = $1 AND project_id = $2)")
+        .bind(run_id).bind(&query.project_id).fetch_one(state.store.pool()).await?;
+    if !found {
+        return Err(support::not_found("Run が見つかりません。").into());
+    }
+    let records = state.store.external_evidence(run_id).await?.into_iter()
+        .map(crate::runs::ExternalEvidenceBody::from).collect::<Vec<_>>();
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(records)))
+}
+
+fn verification_unavailable(error: search::Failure) -> KnowledgeError {
+    KnowledgeError::SourceUnavailable(error.code())
 }
 
 async fn list_submissions(
@@ -328,7 +387,7 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{projectId}/knowledge/connections/{connectionId}/snapshots/{snapshotId}/graph",
             post(graph::trace_snapshot),
         )
-        .route("/api/runs/{id}/external-evidence", post(add_external_evidence))
+        .route("/api/runs/{id}/external-evidence", get(list_external_evidence).post(add_external_evidence))
         .route(
             "/api/projects/{projectId}/knowledge/submissions",
             get(list_submissions).post(create_submission),

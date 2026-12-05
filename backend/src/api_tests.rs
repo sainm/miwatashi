@@ -610,6 +610,18 @@ async fn knowledge_connection_snapshot_evidence_and_review() {
     .await;
     assert_eq!(status, 409, "{conflict}");
 
+    let (status, listed_evidence) = call(harness.address, "GET", &evidence_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed_evidence.as_array().unwrap().len(), 1);
+    assert_eq!(listed_evidence[0]["id"], evidence["id"]);
+    assert!(listed_evidence[0]["verifiedSourceId"].is_null());
+    assert!(listed_evidence[0]["snapshotKey"].is_string());
+    let (status, _) = call(
+        harness.address, "GET",
+        &format!("/api/runs/{run_id}/external-evidence?projectId={other_project}"), None,
+    ).await;
+    assert_eq!(status, 404);
+
     let other_run = create_run(&harness, &other_project, "run-1").await;
     let (status, crossed) = call(
         harness.address,

@@ -70,6 +70,8 @@ pub struct EvidenceBody {
     pub snapshot_id: i64,
     pub locator: String,
     pub excerpt: String,
+    #[serde(rename = "verifiedSourceId")]
+    pub verified_source_id: Option<String>,
     #[serde(rename = "contentHash")]
     pub content_hash: String,
     #[serde(rename = "createdAt")]
@@ -84,6 +86,7 @@ impl From<EvidenceRecord> for EvidenceBody {
             snapshot_id: record.snapshot_id,
             locator: record.locator,
             excerpt: record.excerpt,
+            verified_source_id: record.verified_source_id,
             content_hash: record.content_hash,
             created_at: timestamp(record.created_at),
         }
@@ -147,7 +150,24 @@ pub struct AddEvidenceRequest {
     pub snapshot_id: i64,
     pub locator: String,
     pub excerpt: String,
+    pub verification: Option<EvidenceVerification>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceVerification {
+    pub connection_id: i64,
+    pub source_id: String,
+    pub lookup: EvidenceLookup,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EvidenceLookup {
+    Search { query: String },
+    Graph { trace: super::graph::TraceRequest },
+}
+
 
 #[derive(Deserialize)]
 pub struct CreateSubmissionRequest {

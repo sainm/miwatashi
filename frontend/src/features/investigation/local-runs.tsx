@@ -3,13 +3,13 @@ import { ArrowLeft, BookOpen, Check, ClipboardList, FileText, History, Layers3, 
 import { newRequestId } from '../../api/config'
 import {
   addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun, importLocalSource,
-  getInvestigationPlan, getRunReport, listExecutions, listLocalSources, listRuns, patchFinding, searchLocalSources,
+  getInvestigationPlan, getRunReport, listExecutions, listLocalSources, listRunExternalEvidence, listRuns, patchFinding, searchLocalSources,
 } from '../../api/client'
 import { describeApiError, errorCodeOf } from '../../api/errors'
 import { subscribeRunEvents } from '../../api/events'
 import type { EventStreamState } from '../../api/events'
 import { executionEventPayloadSchema } from '../../api/schemas'
-import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, InvestigationPlan, LocalSource, Run, RunEvent, SearchHit, Target } from '../../api/schemas'
+import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, InvestigationPlan, LocalSource, Run, RunEvent, RunExternalEvidence, SearchHit, Target } from '../../api/schemas'
 import { ModeGate } from '../../app/mode-gate'
 import { isProductMode } from '../../app/mode'
 import { go, href, useRoute, useStore } from '../../app/store'
@@ -40,6 +40,35 @@ function eventDetail(event: RunEvent): string {
     if (payload.data.failureCode) parts.push(executionFailureLabels[payload.data.failureCode])
   }
   return parts.join(' ／ ')
+}
+
+function escapeMarkdown(value: string) {
+  return value.replace(/[`*_{}\[\]()#+.!|<>\\]/g, '\\$&')
+}
+
+function ExternalRunEvidence({ projectId, runId, token }: { projectId: string; runId: number; token: number }) {
+  const [items, setItems] = useState<RunExternalEvidence[]>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    setError('')
+    listRunExternalEvidence(projectId, runId, controller.signal)
+      .then(records => { if (!controller.signal.aborted) setItems(records) })
+      .catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
+    return () => controller.abort()
+  }, [projectId, runId, token])
+  return <Panel title="外部ナレッジの根拠" icon={BookOpen} action={<LinkButton to={`/explore?run=${runId}`}>外部根拠を探す</LinkButton>}>
+    <div className="panel-body">
+      {error ? <Notice tone="red">{error}</Notice>
+        : !items ? <p role="status">外部根拠を読み込んでいます…</p>
+        : items.length === 0 ? <p className="muted">外部ナレッジの根拠はまだ追加されていません。</p>
+        : items.map(item => <details key={item.id}>
+          <summary>{item.locator} ／ {item.snapshotKey}</summary>
+          <small className="block">{item.verifiedSourceId ? `接続先で再確認済み：${item.verifiedSourceId}` : '手動引用（未検証）'}</small>
+          <p>{item.excerpt}</p><small>SHA-256：<code>{item.contentHash}</code></small>
+        </details>)}
+    </div>
+  </Panel>
 }
 
 type ProductScope = { id: string; name: string }
@@ -499,6 +528,15 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       for (const assessment of report.assessments) {
         lines.push(`## 工程 ${assessment.processKey}`, '', assessment.state, '', assessment.note, '')
       }
+      if (report.externalEvidence.length) {
+        lines.push('## 外部ナレッジの根拠', '')
+        for (const item of report.externalEvidence) {
+          lines.push(`### Snapshot #${item.snapshotId} ／ ${escapeMarkdown(item.snapshotKey)}`, '',
+            `- ${item.verifiedSourceId ? '接続先で再確認済み：' + escapeMarkdown(item.verifiedSourceId) : '手動引用（未検証）'}`,
+            `- 位置：${escapeMarkdown(item.locator)}`, `- SHA-256：${item.contentHash}`, '',
+            ...item.excerpt.split(/\r?\n/).map(line => '> ' + escapeMarkdown(line)), '')
+        }
+      }
       const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }))
       const link = document.createElement('a')
       link.href = url
@@ -575,6 +613,8 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
             <RunPresentation section="evidence" evidence={evidenceEvents}/>
           </div>
         </Panel>
+        {investigation && <ExternalRunEvidence key={`${project.id}:${runId}`} projectId={project.id} runId={runId} token={token}/>}
+
       </div>
     </div>}
     {tab === 'execution' && <div className="page-grid">

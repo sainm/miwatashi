@@ -17,7 +17,7 @@ const CANDIDATE_COLUMNS: &str =
     "id, run_id, kind, target_json, impact_state, rationale, revision, created_at, updated_at";
 const ASSESSMENT_COLUMNS: &str =
     "id, run_id, candidate_id, process_key, state, note, revision, updated_at";
-const EXTERNAL_COLUMNS: &str = "id, run_id, snapshot_id, locator, excerpt, content_hash, created_at";
+const EXTERNAL_COLUMNS: &str = "e.id, e.run_id, e.snapshot_id, s.snapshot_key, e.locator, e.excerpt, e.verified_source_id, e.content_hash, e.created_at";
 
 pub struct ContextRecord {
     pub run_id: i64,
@@ -57,6 +57,8 @@ pub struct ExternalEvidenceRecord {
     pub snapshot_id: i64,
     pub locator: String,
     pub excerpt: String,
+    pub snapshot_key: String,
+    pub verified_source_id: Option<String>,
     pub content_hash: String,
     pub created_at: DateTime<Utc>,
 }
@@ -118,6 +120,19 @@ impl Store {
         Ok(if roles.is_empty() { None } else { Some(roles) })
     }
 
+    pub(crate) async fn external_evidence(&self, run_id: i64) -> Result<Vec<ExternalEvidenceRecord>, sqlx::Error> {
+        let records = sqlx::query(&format!(
+            "SELECT {EXTERNAL_COLUMNS} FROM run_external_evidence e JOIN knowledge_snapshots s ON s.id = e.snapshot_id WHERE e.run_id = $1 ORDER BY e.id"
+        ))
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?
+        .into_iter()
+        .map(external_from_row)
+        .collect();
+        Ok(records)
+    }
+
     pub async fn register_context(
         &self,
         project_id: &str,
@@ -156,6 +171,15 @@ impl Store {
         if started || context_record(&mut transaction, run_id).await?.is_some() {
             transaction.rollback().await?;
             return Ok(ContextOutcome::Conflict);
+        }
+        if let Some(connection) = knowledge_connection_id {
+            let mismatched: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM run_external_evidence e JOIN knowledge_snapshots s ON s.id = e.snapshot_id
+                                WHERE e.run_id = $1 AND s.connection_id <> $2)",
+            ).bind(run_id).bind(connection).fetch_one(&mut *transaction).await?;
+            if mismatched {
+                return Ok(ContextOutcome::Conflict);
+            }
         }
         if !references_resolved(
             &mut transaction,
@@ -535,15 +559,7 @@ impl Store {
         .into_iter()
         .map(assessment_from_row)
         .collect();
-        let external_evidence = sqlx::query(&format!(
-            "SELECT {EXTERNAL_COLUMNS} FROM run_external_evidence WHERE run_id = $1 ORDER BY id"
-        ))
-        .bind(run_id)
-        .fetch_all(self.pool())
-        .await?
-        .into_iter()
-        .map(external_from_row)
-        .collect();
+        let external_evidence = self.external_evidence(run_id).await?;
         let unlinked_sources = sqlx::query(
             "SELECT latest.id, latest.name, latest.imported_at FROM (SELECT DISTINCT ON (name) id, name, imported_at FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest WHERE NOT EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = $2 AND e.kind = 'run.evidence_added' AND e.source_id = latest.id) ORDER BY latest.id DESC",
         )
@@ -747,6 +763,8 @@ fn external_from_row(row: PgRow) -> ExternalEvidenceRecord {
         snapshot_id: row.get("snapshot_id"),
         locator: row.get("locator"),
         excerpt: row.get("excerpt"),
+        snapshot_key: row.get("snapshot_key"),
+        verified_source_id: row.get("verified_source_id"),
         content_hash: row.get("content_hash"),
         created_at: row.get("created_at"),
     }

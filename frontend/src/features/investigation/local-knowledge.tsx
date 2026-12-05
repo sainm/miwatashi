@@ -117,7 +117,7 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
 
   return <>
     <PageHeader title={explorer ? 'ナレッジ探索' : localKnowledgeText.title} description={localKnowledgeText.description} actions={<Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localKnowledgeText.reload}</Button>}/>
-    {explorer && <ExternalKnowledge key={projectId} projectId={projectId}/>}
+    {explorer && <ExternalKnowledge key={projectId} projectId={projectId} runs={runs} runId={runId} onRunChange={setRunId}/>}
     <div className="page-grid management-layout">
       <div className="side-stack">
         <Panel title={localKnowledgeText.listTitle} icon={Database} action={<Badge tone="blue">{sources.length} {localKnowledgeText.count}</Badge>}>

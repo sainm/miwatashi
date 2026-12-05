@@ -122,6 +122,10 @@ pub struct ExternalEvidenceBody {
     snapshot_id: i64,
     locator: String,
     excerpt: String,
+    #[serde(rename = "snapshotKey")]
+    snapshot_key: String,
+    #[serde(rename = "verifiedSourceId")]
+    verified_source_id: Option<String>,
     #[serde(rename = "contentHash")]
     content_hash: String,
     #[serde(rename = "createdAt")]
@@ -136,6 +140,8 @@ impl From<ExternalEvidenceRecord> for ExternalEvidenceBody {
             snapshot_id: record.snapshot_id,
             locator: record.locator,
             excerpt: record.excerpt,
+            snapshot_key: record.snapshot_key,
+            verified_source_id: record.verified_source_id,
             content_hash: record.content_hash,
             created_at: timestamp(record.created_at),
         }

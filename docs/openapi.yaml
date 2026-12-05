@@ -1948,10 +1948,33 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
   /api/runs/{runId}/external-evidence:
+    get:
+      tags: [knowledge]
+      operationId: listRunExternalEvidence
+      summary: Run の固定版の外部根拠（所見の確認前も参照可能）
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      responses:
+        '200':
+          description: 保存済みの外部根拠。Cache-Control は no-store。
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RunExternalEvidence'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags: [knowledge]
       operationId: addRunExternalEvidence
       summary: 外部根拠の追加
+      description: 検索または Graph で再確認した抜粋を Run に保存します。最初の外部根拠の版が固定されます。verification がない場合は従来の手動引用として保存されます。
       parameters:
         - $ref: '#/components/parameters/RunIdPath'
         - $ref: '#/components/parameters/ProjectIdQuery'
@@ -1984,6 +2007,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/projects/{projectId}/knowledge/submissions:
     get:
       tags: [knowledge]
@@ -4063,6 +4088,12 @@ components:
         excerpt:
           type: string
           maxLength: 4000
+        snapshotKey:
+          type: string
+          description: 一覧と報告に含まれる固定版キー。
+        verifiedSourceId:
+          type: [string, 'null']
+          description: 接続先で再確認した資料 ID。手動引用では null。
         contentHash:
           type: string
         createdAt:
@@ -4083,6 +4114,40 @@ components:
           type: string
           minLength: 1
           maxLength: 4000
+        verification:
+          type: object
+          required: [connectionId, sourceId, lookup]
+          properties:
+            connectionId:
+              type: integer
+              minimum: 1
+            sourceId:
+              type: string
+              minLength: 1
+              maxLength: 200
+            lookup:
+              oneOf:
+                - type: object
+                  required: [kind, query]
+                  properties:
+                    kind:
+                      const: search
+                    query:
+                      type: string
+                      minLength: 1
+                      maxLength: 500
+                - type: object
+                  required: [kind, trace]
+                  properties:
+                    kind:
+                      const: graph
+                    trace:
+                      type: object
+                      required: [sourceId, direction, depth]
+                      properties:
+                        sourceId: { type: string, minLength: 1, maxLength: 200 }
+                        direction: { type: string, enum: [incoming, outgoing, both] }
+                        depth: { type: integer, minimum: 1, maximum: 3 }
     KnowledgeSubmission:
       type: object
       required: [id, projectId, state, reason]

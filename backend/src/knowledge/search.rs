@@ -149,10 +149,10 @@ impl Session {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Hit {
-    source_id: String,
+    pub(super) source_id: String,
     title: String,
-    locator: String,
-    excerpt: String,
+    pub(super) locator: String,
+    pub(super) excerpt: String,
 }
 
 #[derive(Deserialize)]

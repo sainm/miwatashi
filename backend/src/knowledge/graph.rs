@@ -100,6 +100,18 @@ pub(super) async fn trace_snapshot(
     })))
 }
 
+pub(super) async fn recheck_evidence(
+    binding: &Binding, snapshot: &str, request: &TraceRequest, source_id: &str, locator: &str, excerpt: &str,
+) -> Result<bool, KnowledgeError> {
+    if !valid_id(&request.source_id) || !(1..=MAX_DEPTH).contains(&request.depth) {
+        return Err(support::invalid_input("sourceId と深さ（1～3）を指定してください。").into());
+    }
+    let result = trace(binding, snapshot, &request.source_id, request.direction, request.depth)
+        .await.map_err(super::verification_unavailable)?;
+    Ok(result.edges.iter().any(|edge| edge.evidence_source_id == source_id
+        && edge.locator == locator && edge.excerpt == excerpt))
+}
+
 async fn trace(binding: &Binding, snapshot: &str, source: &str, direction: Direction, depth: usize) -> Result<TraceResult, Failure> {
     let result = binding.call_tool("trace_knowledge", json!({
         "snapshotKey": snapshot, "sourceId": source, "direction": direction, "depth": depth, "limit": MAX_EDGES,
