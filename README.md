@@ -1,0 +1,86 @@
+# Miwatashi（ミワタシ）
+
+業務影響調査・ナレッジ探索
+
+## 開発を始める
+
+Node.js 22.12 以降、npm、Rust 1.90.0（rustup）を用意して、このディレクトリで実行します。
+
+```sh
+npm ci
+npm run dev
+```
+
+起動先は `http://127.0.0.1:4319`、API 確認先は `http://127.0.0.1:4319/api/health` です。初回は Cargo のビルドを待ちます。終了は Ctrl+C です。フロントエンドから同一オリジンの `/api/health` を呼び、接続結果をトップバーに表示します。
+
+## 工程構成
+
+```text
+miwatashi/
+├── frontend/
+│   ├── src/
+│   │   ├── app/           起動・ナビゲーション・画面全体の状態
+│   │   ├── features/      チャット、調査、探索、Studio、管理・Evals
+│   │   ├── domain/        プロジェクト、Run、業務工程などの型
+│   │   ├── ui/            共通コンポーネントと関係グラフ
+│   │   └── demo/          合成データ、デモ実行、PoC の表示
+│   └── tests/             ブラウザー受入テスト
+├── backend/               Rust／Axum のアプリケーション API
+├── poc/                   Codex App Server／MCP の独立した技術検証
+├── scripts/               開発起動
+└── docs/                  画面・調査エンジンの設計と検証結果
+```
+
+| やりたいこと | 開く場所 |
+|---|---|
+| 調査画面の改善 | `frontend/src/features/investigation/` |
+| ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
+| エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
+| API の実装 | `backend/src/main.rs` から開始。現在の実 API は `GET /api/health`。 |
+| Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
+
+npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。
+
+開発起動に Codex、データベース、ナレッジベース、資格情報は不要です。画面の調査・探索・制作機能はサンプルデータで動作します。Codex App Server の連携を試す場合、別プロセスを起動し、stdio 上で改行区切りの JSON-RPC を使います。実運用へ進む際は、利用を許可された実行エンジン一つを選び、`backend/` 側から同じマシン上の子プロセスとして接続する構成を最初の候補とします。開発起動からブラウザーの API 接続表示と OpenUI の調査計画表示まで Linux の Chromium で確認しました。
+
+CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、ナレッジ探索、エンジン設計、Skill／MCP／Agent の制作、社内プラグイン市場を試せる日本語の Web 原型です。
+
+## UI 原型だけを起動
+
+Node.js 22.12 以降と npm を用意します。
+
+```sh
+npm ci
+npm run dev:ui
+```
+
+ターミナルに表示されたローカル URL を開きます。初期画面は CIS / Java Web のプロジェクトダッシュボードです。React 19.2.0、TypeScript 5.9.3、Vite 7.3.1、OpenUI React Lang 1.2.1、OpenUI React UI 0.20.3 を固定しています。デモデータと変更はブラウザーの localStorage に保存されます。企業データや資格情報は不要です。
+
+```sh
+npm run build
+npx playwright install chromium
+npm test
+```
+
+既存の Chromium を使う場合、テスト実行時の環境変数 `CHROMIUM_PATH` に実行ファイルの絶対パスを指定できます。ビルド結果を手元で開く場合は `npm run preview` を使用します。
+
+## 試せる流れ
+
+| 開始画面 | 操作 |
+|---|---|
+| ダッシュボード | 業務領域、調査の進捗、根拠が未紐付けの工程と審査待ちを確認。領域から調査・探索へ移動。 |
+| AI 調査チャット | 会話内の「調査ワークスペースを開く」で同じ Run を確認。新しい会話では一般質問と調査開始を試せる。 |
+| 影響調査 | 業務工程、担当、業務影響を確認。タスク・候補・所見を編集し、根拠を確認して確定。報告を書き出し、アーカイブ後に別操作で登録申請。 |
+| ナレッジ探索 | 絞り込み、関係図、資料の抜粋と差分を確認。同じプロジェクト・版の調査に根拠を追加。 |
+| エンジン設計 | モデル・戦略・観点・根拠ポリシー・完了条件の編集、YAML、版の差分、検証と公開、有効版の切替。 |
+| Skill / MCP / Agent Studio | 新規作成、エディター、ツールの入出力スキーマ、固定応答の試行、明示的なデモ公開。Agent に公開済み Skill／MCP を割り当て、公開版をエンジンで選択。 |
+| プラグイン市場 | 検索・分類、パッケージや権限の確認、プロジェクトへの導入。出品管理で Skill／MCP／Agent の公開版を組み合わせ、申請と模擬審査。 |
+| プロジェクト / プラグイン | ナレッジ参照とスナップショット、エンジンを切り替え。導入済みプラグインを無効化、再有効化、アンインストール。 |
+| Evals / 設定 | 同一スナップショットで固定ケースを照合し、設定・表示名・表示密度を保存。 |
+
+## 実装と資料
+
+- `poc/` は Rust、Codex App Server、MCP の独立技術 PoC です。起動方法と実測結果は [技術 PoC](docs/TECHNICAL_POC_ja.md) を参照してください。
+- [画面と実装の設計](docs/UI_PROTOTYPE_DESIGN_ja.md)
+- [動的調査エンジン詳細設計](docs/DYNAMIC_ENGINE_DESIGN_ja.md)
+- [検証結果と未完了項目](docs/VERIFICATION_ja.md)
