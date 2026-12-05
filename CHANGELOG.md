@@ -18,6 +18,7 @@
 - 出典の検証を「実際にモデルへ渡した資料版と行範囲」に限定（`ExaminedScope`）。Prompt の予算で切れた行は保存しない
 - 実行作成の冪等判定を `sourceIds` のみに変更し、公開 Engine 版を切り替えた後の同一 requestId 再送で `request_conflict` を返さない
 - `docs/openapi.yaml` の未クォート `event: run.event` を修正し、README の起動前提を PostgreSQL 必須に更新
+- エンジン設計スタジオで公開成功の通知が直後の再読み込みで消える不具合を修正（通知の破棄をプロジェクト／エンジンの切替時のみに限定）
 
 ## 0.1.0 - 2026-12-05
 

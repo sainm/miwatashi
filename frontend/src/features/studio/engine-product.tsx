@@ -61,8 +61,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
     const controller = new AbortController()
     setLoading(true)
     setError('')
-    setActionError('')
-    setNotice('')
+    setBaseline('')
     void (async () => {
       try {
         const list = await listEngines(projectId, controller.signal)
@@ -90,6 +89,12 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
     })()
     return () => controller.abort()
   }, [projectId, id, token])
+
+  // 対象が変わったときだけ操作結果の通知を捨てる。再読み込みでは保持する。
+  useEffect(() => {
+    setNotice('')
+    setActionError('')
+  }, [projectId, id])
 
   const dirty = useMemo(() => engine !== null && JSON.stringify(draft) !== JSON.stringify(engine.draft), [draft, engine])
   const validated = validation !== null && validation.revision === engine?.revision && validation.result === 'passed'

@@ -170,7 +170,27 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | P1 停止と完成の競合で Run が止まる | `run_execution` が `FinalizeOutcome::Discarded` を受けた場合に `settle_execution(..., None)` で終端させる。Worker のポーリング冒頭に `settle_orphan_cancels()` を追加し、停止要求だけ残して Worker が手放した実行を `cancelled` に確定する | 合格。`discarded_result_still_terminates_cancelled_execution`（破棄後も `cancelled`、次の実行を受付）、`worker_safety_net_settles_abandoned_cancels`（安全網で 1 件確定、再実行は 0 件、重複停止は `cancelled` を返す） |
 | P1 モデルが受け取っていない行が検証済み根拠になる | `runtime::ExaminedScope { source_id, lines }` と `scope_covers()` を追加。`ExecutionOutput.evidence_scopes` に「実際に Prompt へ渡した資料版と行範囲」を持たせ、Codex の `resolve` と `save_evidence` の両方で範囲外を `engine_invalid_output`／`InvalidEvidence` にする。`build_prompt` は予算で切れた資料の読ませた行数だけを範囲に記録 | 合格。`rejects_line_the_model_never_received`、`prompt_budget_limits_citable_lines`（40 行の資料で引用可能行が予算内に収まる）、`finalize_rejects_unpinned_and_out_of_range_evidence` に「資料にあるが Prompt に含めていない行」のケースを追加 |
 | P1 Engine 切替後に同一リクエストを冪等再送できない | `Store::find_execution_request` を追加し、handler は adapter／公開 Engine 版の解決より先に既存実行を引く。冪等判定は `sourceIds` のみで行い、`enqueue_with_engine` の比較も `engineReleaseId` を除外 | 合格。`engine_switch_keeps_idempotent_retry`（Engine 版を変えても 200 相当の `Existing`、資料指定を変えると `Conflict`、他 project・未登録 requestId は `None`） |
-| P1 エンジン設計スタジオが実 API に未接続 | `frontend/src/features/studio/engine-product.tsx` を追加し、製品モードの `#/engines` を実 API に接続。下書き保存（PATCH）、検証（POST validations）、公開（POST releases）、有効版の切替（PUT settings）、エンジン作成、公開版との差分表示を実装。`api/client.ts` に registry 操作 9 種、`api/schemas.ts` に Engine／Validation／Release／Settings のスキーマを追加 | 合格。`npm run typecheck` と `npm run build` が緑。画面の実機確認は未実施（Playwright の Chromium 未インストール） |
+| P1 エンジン設計スタジオが実 API に未接続 | `frontend/src/features/studio/engine-product.tsx` を追加し、製品モードの `#/engines` を実 API に接続。下書き保存（PATCH）、検証（POST validations）、公開（POST releases）、有効版の切替（PUT settings）、エンジン作成、公開版との差分表示を実装。`api/client.ts` に registry 操作 9 種、`api/schemas.ts` に Engine／Validation／Release／Settings のスキーマを追加 | 合格。`npm run typecheck` と `npm run build` が緑。実ブラウザでも確認（下の「エンジン設計スタジオの画面実機確認」を参照） |
 | P2 `docs/openapi.yaml` が YAML として解析できない | 189 行目の `description` の `event: run.event` をクォート | 合格。YAML パーサーで読み込み可能 |
 | P2 README の起動前提が古い | PostgreSQL 18、`MIWATASHI_DATABASE_URL`、起動時マイグレーション、`MIWATASHI_TEST_DATABASE_URL` を明記。「UI 原型だけを起動」は PostgreSQL 不要と明記 | 合格 |
+
+## エンジン設計スタジオの画面実機確認（2026-12-05）
+
+`MIWATASHI_DATABASE_URL=…/miwatashi_test` と `MIWATASHI_EXECUTION_ADAPTER=fixture` でバックエンドを起動し、`npx vite --mode app`（`127.0.0.1:4319`、`/api` を `127.0.0.1:4320` へプロキシ）で製品モードの画面を開いた。ブラウザは Playwright 1.58.2 から本機の Google Chrome を `channel: 'chrome'` で起動した（`npx playwright install chromium` は `chromium_headless_shell-1208` の取得が 12 分進まなかったため中止）。
+
+| 検証項目 | 結果 |
+|---|---|
+| 空状態 | 合格。エンジンのないプロジェクトで「エンジンがありません」と作成導線を表示 |
+| エンジン作成 | 合格。ダイアログから作成し `#/engines/{id}` へ遷移 |
+| ボタンの有効条件 | 合格。未検証では公開不可、未保存の変更がある間は検証不可、保存済みの下書きはそのまま検証可、保存直後は再検証まで公開不可、検証合格後は公開可 |
+| 下書き保存 | 合格。PATCH で revision 1→2、完了通知を表示 |
+| 検証 | 合格。`passed` を受けて「検証に合格しました。公開できます。」を表示 |
+| 公開 | 合格。release 1 を公開し、公開版の履歴に `revision 2` と日時を記録 |
+| 有効版の切替 | 合格。PUT settings で有効版が release 1 になり、文脈バーの「有効版 release 1」に反映 |
+| 再読み込み後の保持 | 合格。有効版・検証済み表示・公開版の履歴がすべて保持される |
+| バージョン比較 | 合格。`#/engines/{id}/versions` で公開版と下書きの差分（一致時は「差分はありません。」）と有効表示 |
+| 実行時エラー | 合格。ページ例外 0 件、HTTP 4xx／5xx 0 件 |
+| 契約 | 合格。画面が使う `api/schemas.ts` の Engine／Validation／Release／Settings を実 API の応答に safeParse して全件一致 |
+| 発見した不具合 | 公開成功の通知が、直後の再読み込みで消えて表示されない不具合を実機確認で検出し修正（通知の破棄をプロジェクト／エンジン切替時のみに限定） |
+| 残件 | Playwright 標準の Chromium（`chromium_headless_shell-1208`）は未取得。`npm test`（`tests/prototype.spec.ts`、デモモード）は本機 Chrome を使えば `CHROMIUM_PATH` で実行可能だが今回は未実行 |
 
