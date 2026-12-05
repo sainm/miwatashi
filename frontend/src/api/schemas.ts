@@ -309,6 +309,29 @@ export const profileVersionSchema = z.object({
   publishedAt: timestamp,
 })
 
+export const runArchiveSchema = z.object({
+  id: positiveInteger,
+  runId: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  report: jsonObject.optional(),
+  archivedBy: z.string().optional(),
+  archivedAt: timestamp,
+})
+
+export const runReviewSubmissionSchema = z.object({
+  id: positiveInteger,
+  runId: positiveInteger,
+  archiveId: positiveInteger,
+  state: submissionStateSchema,
+  reason: z.string(),
+  submittedBy: z.string().optional(),
+  reviewerId: z.string().nullable().optional(),
+  decisionComment: z.string().nullable().optional(),
+  createdAt: timestamp,
+  decidedAt: timestamp.nullable().optional(),
+})
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -361,5 +384,7 @@ export type Role = z.infer<typeof roleSchema>
 export type ProjectMember = z.infer<typeof projectMemberSchema>
 export type Profile = z.infer<typeof profileSchema>
 export type ProfileVersion = z.infer<typeof profileVersionSchema>
+export type RunArchive = z.infer<typeof runArchiveSchema>
+export type RunReviewSubmission = z.infer<typeof runReviewSubmissionSchema>
 export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
 export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>

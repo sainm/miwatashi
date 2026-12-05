@@ -23,11 +23,13 @@ import {
   profileVersionSchema,
   projectMemberSchema,
   projectSettingsSchema,
+  runArchiveSchema,
+  runReviewSubmissionSchema,
   runEventSchema,
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunEvent, SearchResult, Target } from './schemas'
+import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunArchive, RunEvent, RunReviewSubmission, SearchResult, SubmissionState, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
@@ -605,4 +607,75 @@ export async function createProfileVersion(
     signal,
   })
   return { status, created: created(status), data }
+}
+
+export async function listRunArchives(projectId: string, runId: number, signal?: AbortSignal): Promise<RunArchive[]> {
+  const { data } = await send(`/api/runs/${runId}/archives`, { schema: z.array(runArchiveSchema), query: { projectId }, signal })
+  return data
+}
+
+export async function createRunArchive(
+  projectId: string,
+  runId: number,
+  input: { revision?: number; requestId?: string } = {},
+  signal?: AbortSignal,
+): Promise<WriteResult<RunArchive>> {
+  const { status, data } = await send(`/api/runs/${runId}/archives`, {
+    method: 'POST',
+    schema: runArchiveSchema,
+    query: { projectId },
+    body: { requestId: input.requestId ?? newRequestId(), ...(input.revision === undefined ? {} : { revision: input.revision }) },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function createRunReviewSubmission(
+  projectId: string,
+  runId: number,
+  input: { archiveId: number; reason: string; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<RunReviewSubmission>> {
+  const { status, data } = await send(`/api/runs/${runId}/review-submissions`, {
+    method: 'POST',
+    schema: runReviewSubmissionSchema,
+    query: { projectId },
+    body: { requestId: input.requestId ?? newRequestId(), archiveId: input.archiveId, reason: input.reason },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function listProjectReviewSubmissions(
+  projectId: string,
+  state?: SubmissionState,
+  signal?: AbortSignal,
+): Promise<RunReviewSubmission[]> {
+  const { data } = await send(`/api/projects/${projectId}/review-submissions`, {
+    schema: z.array(runReviewSubmissionSchema),
+    query: state ? { state } : {},
+    signal,
+  })
+  return data
+}
+
+export async function decideRunReviewSubmission(
+  projectId: string,
+  runId: number,
+  submissionId: number,
+  input: { decision: 'approved' | 'returned'; comment?: string; requestId?: string },
+  signal?: AbortSignal,
+): Promise<RunReviewSubmission> {
+  const { data } = await send(`/api/runs/${runId}/review-submissions/${submissionId}/decision`, {
+    method: 'POST',
+    schema: runReviewSubmissionSchema,
+    query: { projectId },
+    body: {
+      requestId: input.requestId ?? newRequestId(),
+      decision: input.decision,
+      ...(input.comment === undefined ? {} : { comment: input.comment }),
+    },
+    signal,
+  })
+  return data
 }

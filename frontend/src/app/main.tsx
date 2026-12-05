@@ -26,6 +26,7 @@ import { MarketProduct } from '../features/management/market-product'
 import { GrantsProduct } from '../features/management/grants-product'
 import { MembersProduct } from '../features/management/members-product'
 import { ProfilesProduct } from '../features/management/profiles-product'
+import { ReviewsProduct } from '../features/management/reviews-product'
 import { Evals } from '../features/management/evals'
 import { Settings } from '../features/management/settings'
 import { Dashboard } from '../features/investigation/dashboard'
@@ -72,7 +73,7 @@ function screen(path: string) {
     case 'profiles': return <ProfilesProduct/>
     case 'plugins': return isProductMode ? <GrantsProduct key="plugins-product"/> : <Plugins key="plugins"/>
     case 'market': return isProductMode ? <MarketProduct key="market-product"/> : <Plugins key="market" market/>
-    case 'reviews': return <Reviews/>
+    case 'reviews': return isProductMode ? <ReviewsProduct/> : <Reviews/>
     case 'evals': return <Evals/>
     case 'settings': return <Settings/>
     default: return <><PageHeader title="ページが見つかりません" description="ナビゲーションから画面を選択してください。"/><Empty title="該当する画面がありません"><LinkButton to="/chat">チャットへ</LinkButton></Empty></>
@@ -115,7 +116,7 @@ function AppShell() {
         <div className="top-actions">{isProductMode && <ApiStatus/>}<Badge tone={isProductMode ? 'blue' : 'gold'}>{modeLabels[appMode].badge}</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
       </header>
       <main className="content" id="page-content" tabIndex={-1}>
-        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && !path.startsWith('/market') && !path.startsWith('/plugins') && !path.startsWith('/members') && !path.startsWith('/profiles') && <Notice tone="gold">{demoScreenNotice}</Notice>}
+        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && !path.startsWith('/market') && !path.startsWith('/plugins') && !path.startsWith('/members') && !path.startsWith('/profiles') && !path.startsWith('/reviews') && <Notice tone="gold">{demoScreenNotice}</Notice>}
         <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense>
       </main>
     </div>

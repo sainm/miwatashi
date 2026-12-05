@@ -12,6 +12,7 @@
 - 共通 HTTP 補助（`backend/src/support.rs`）と API 統合テスト（`backend/src/api_tests.rs`）
 - 製品モードのエンジン設計スタジオ（`frontend/src/features/studio/engine-product.tsx`）: 下書き保存、検証、公開、有効版の切替、エンジン作成、公開版との差分を実 API に接続
 - 製品モードの制作資産スタジオ（`frontend/src/features/studio/asset-product.tsx`）: Skill／MCP／Agent の一覧・作成、下書き保存、形式検証、隔離試行の記録、公開版の一覧と差分、AI 草案生成の依頼を実 API に接続。公開は検証合格と隔離試行の成功の両方を要求し、隔離実行先が未接続の間は公開ボタンを無効のままにする
+- 製品モードのアーカイブ・申請・審査（`frontend/src/features/management/reviews-product.tsx`）: `#/reviews` で報告のアーカイブ、申請理由付きの申請、承認と差し戻し、状態ごとの絞り込みを実 API に接続。確認済みの所見がない調査はアーカイブできないこと、アーカイブごとに申請は 1 件であること、承認を記録しても正式なナレッジベースへは反映しないことを画面で明示する
 - 製品モードのメンバーと業務プロファイル（`frontend/src/features/management/members-product.tsx`、`profiles-product.tsx`）: 管理カテゴリに `#/members` と `#/profiles` を追加し、メンバー一覧と役割の付与、プロファイルの作成、版の公開と一覧、プロジェクト設定への版の反映を実 API に接続。契約に利用者作成の操作がないため存在しない利用者は追加できないこと、版は上書きできず積み上げることを画面で明示する。デモモードではモードゲートを出す
 - 製品モードのプラグイン市場と利用許可（`frontend/src/features/management/market-product.tsx`、`grants-product.tsx`、`market-shared.ts`）: カタログ検索（`category` 完全一致と `q` 部分一致）、パッケージ作成、申請、審査の決定、要求能力への同意を強制した許可の付与、状態変更と撤回を実 API に接続。申請一覧の操作が契約にないため、申請中の内容が再読み込みで失われることを画面で明示する
 - 制作資産 API（`backend/src/assets`）: Skill／MCP／Agent の一覧・作成・取得・下書き更新、形式検証、試行、版の公開と一覧、自然言語からの草案生成と取得の 11 操作
