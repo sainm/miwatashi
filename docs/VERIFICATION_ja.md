@@ -210,7 +210,7 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 依存関係 | 合格。依存版は同一 project のみ。Engine の検証は `detail.assetVersionIds` に参照した資産版を記録し、Agent が公開版を参照すると `passed`、未公開版を参照すると `failed` |
 | 草案生成 | 合格。生成ランタイムが未接続のため `state=failed`／`failureCode=runtime_unconfigured` を保存して 202 を返す。`baseRevision` が現在の revision と違う場合は 409 `revision_conflict`、未知の suggestion は 404 |
 | イベント | 対象外。契約は制作資産のイベントを定めておらず、資産の履歴は `asset_validations`／`asset_trials`／`asset_releases`／`asset_suggestions` の各テーブルで追う（`run_events` は Run 専用） |
-| 画面 | 未接続。`#/skills`／`#/mcp`／`#/agents` の製品モードは次段階 |
+| 画面 | 接続済み。製品モードの `#/skills`／`#/mcp`／`#/agents` を `frontend/src/features/studio/asset-product.tsx` で実 API に接続した（詳細は「制作資産スタジオの画面実機確認」） |
 | 残件 | 隔離試行ワーカーと草案生成ランタイム（`blocked`／`failed` を成功へ変えないため公開はできない）、市場（5 操作）、メンバー（2）、プロファイル（4）、利用許可（3）の 14 操作 |
 
 ## 市場 API（パッケージ・申請・審査・カタログ）（2026-12-05）
@@ -287,5 +287,26 @@ Codex App Server（codex-cli 0.136.0）を製品実行経路に接続した。�
 | 設定からの参照 | 合格。公開した版を `PUT /api/projects/{projectId}/settings` の `profileVersionId` に指定でき、設定に保存される |
 | 権限 | 公開は author 以上、一覧は reader 以上 |
 | 画面 | 未接続 |
-| 残件 | 契約上の未実装は 0。画面接続（制作資産・市場・利用許可・メンバー・プロファイル）、隔離試行ワーカー、草案生成ランタイム、Evals 実行ワーカー、報告の Markdown 出力、正式 KB 反映は未実装 |
+| 残件 | 契約上の未実装は 0。画面接続は制作資産まで完了し、市場・利用許可・メンバー・プロファイルが未接続。隔離試行ワーカー、草案生成ランタイム、Evals 実行ワーカー、報告の Markdown 出力、正式 KB 反映は未実装 |
 
+
+## 制作資産スタジオの画面実機確認（2026-12-05）
+
+製品モード（`?mode=product`）の `#/skills`／`#/mcp`／`#/agents` を制作資産 API に接続した（`frontend/src/features/studio/asset-product.tsx`）。`npm run typecheck` と `npm run build` は成功し、実 API（`cargo run`）＋ `npx vite --mode app` の組み合わせで Chrome 実機から 15 項目を確認した。既存のデモモード受入テスト（`npm test`）は 11 件すべて合格した。
+
+| 検証項目 | 結果 |
+|---|---|
+| 製品モードで開く | 合格。`Skill Studio`／`MCP Studio`／`Agent Studio` が実 API のプロジェクト選択で開き、デモ注記は表示されない |
+| 一覧と作成 | 合格。空の一覧から作成ダイアログで作成し、`#/skills/{id}` へ移動する。作成直後は revision 1・未検証・未試行 |
+| 下書き保存 | 合格。ファイルと基本情報を編集して保存すると revision が 2、3 と進み、通知に revision が出る |
+| 検証の不合格表示 | 合格。`description` が空の frontmatter で検証すると不合格となり、問題文が警告欄に出る。公開ボタンは無効のまま |
+| 検証の合格表示 | 合格。frontmatter を直して再検証すると合格し、状況帯が「検証済み」になる |
+| 隔離試行 | 合格。隔離実行先が未接続のため `blocked` として記録され、理由（`runtime_unconfigured`）を表示する。公開ボタンと公開ヒントは試行成功まで無効 |
+| AI 草案生成 | 合格。生成ランタイムが未接続のため、受付後に `failed`（`runtime_unconfigured`）として記録される |
+| ファイル追加 | 合格。相対パスのみ受け付け、`references/check.md` を追加して編集できる。1440px で横スクロールは発生しない |
+| 再読み込み | 合格。検証・試行の結果を取得する API が契約にないため、再読み込みで状態が消える（未検証・未試行に戻る）。公開ヒントも消える |
+| 差分・公開版 | 合格。未公開の間は「まだ公開していません。」を表示する |
+| MCP のモード切替 | 合格。author では Tool スキーマタブと Tools 一覧が出て、`connection` へ切り替えるとタブが消えて「接続設定」になる |
+| Agent の参照版 | 合格。公開版がない場合は「選択できる公開版はありません。」を表示する。参照版の一覧は同一プロジェクト内の Skill／MCP の公開版から作る |
+| 実行時エラー | 合格。ページエラー、コンソールエラー、API の 4xx／5xx は 0 件（`favicon.ico` の 404 は既存の未設定で無関係） |
+| 残件 | 検証・試行の結果を一覧する API が契約にないため、画面の再読み込みで状態が失われる。公開版の発行は隔離試行ワーカーが接続されるまで UI から実行できない。市場・利用許可・メンバー・プロファイルの画面接続は未実装 |

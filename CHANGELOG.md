@@ -11,6 +11,7 @@
 - アーカイブと審査 API: 報告のアーカイブ作成・一覧、申請の作成、プロジェクト別の申請一覧、審査の決定
 - 共通 HTTP 補助（`backend/src/support.rs`）と API 統合テスト（`backend/src/api_tests.rs`）
 - 製品モードのエンジン設計スタジオ（`frontend/src/features/studio/engine-product.tsx`）: 下書き保存、検証、公開、有効版の切替、エンジン作成、公開版との差分を実 API に接続
+- 製品モードの制作資産スタジオ（`frontend/src/features/studio/asset-product.tsx`）: Skill／MCP／Agent の一覧・作成、下書き保存、形式検証、隔離試行の記録、公開版の一覧と差分、AI 草案生成の依頼を実 API に接続。公開は検証合格と隔離試行の成功の両方を要求し、隔離実行先が未接続の間は公開ボタンを無効のままにする
 - 制作資産 API（`backend/src/assets`）: Skill／MCP／Agent の一覧・作成・取得・下書き更新、形式検証、試行、版の公開と一覧、自然言語からの草案生成と取得の 11 操作
 - 市場 API（`backend/src/market`）: パッケージの一覧・作成、公開申請、審査の決定、承認済み配布版の検索の 5 操作。審査前はカタログに出さず、承認時に構成資産版を固定して配布版を発行する
 - 利用許可 API（`backend/src/market`）: プロジェクト単位の許可の一覧・付与・状態変更の 3 操作。付与には配布版が要求する能力への同意が必要で、状態変更の履歴を `plugin_grant_events` に残す

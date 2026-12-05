@@ -19,6 +19,7 @@ import { Explorer, SourceDetail } from '../features/knowledge-explorer'
 import { EngineStudio } from '../features/studio/engine'
 import { EngineStudioProduct } from '../features/studio/engine-product'
 import { AssetList, AssetEditor } from '../features/studio/assets'
+import { AssetStudioProduct } from '../features/studio/asset-product'
 import { Projects } from '../features/management/projects'
 import { Plugins } from '../features/management/plugins'
 import { Evals } from '../features/management/evals'
@@ -53,9 +54,15 @@ function screen(path: string) {
     case 'engines': return isProductMode
       ? <EngineStudioProduct key={id ?? 'engine'} id={id} compare={mode === 'versions'}/>
       : <EngineStudio key={id ?? 'engine'} id={id} compare={mode === 'versions'}/>
-    case 'skills': return id ? <AssetEditor id={id} key={id} kind="skill"/> : <AssetList kind="skill"/>
-    case 'mcp': return id ? <AssetEditor id={id} key={id} kind="mcp"/> : <AssetList kind="mcp"/>
-    case 'agents': return id ? <AssetEditor id={id} key={id} kind="agent"/> : <AssetList kind="agent"/>
+    case 'skills': return isProductMode
+      ? <AssetStudioProduct key={`skill-${id ?? 'list'}`} kind="skill" id={id}/>
+      : id ? <AssetEditor id={id} key={id} kind="skill"/> : <AssetList kind="skill"/>
+    case 'mcp': return isProductMode
+      ? <AssetStudioProduct key={`mcp-${id ?? 'list'}`} kind="mcp" id={id}/>
+      : id ? <AssetEditor id={id} key={id} kind="mcp"/> : <AssetList kind="mcp"/>
+    case 'agents': return isProductMode
+      ? <AssetStudioProduct key={`agent-${id ?? 'list'}`} kind="agent" id={id}/>
+      : id ? <AssetEditor id={id} key={id} kind="agent"/> : <AssetList kind="agent"/>
     case 'projects': return <Projects/>
     case 'plugins': return <Plugins key="plugins"/>
     case 'market': return <Plugins key="market" market/>
@@ -102,7 +109,7 @@ function AppShell() {
         <div className="top-actions">{isProductMode && <ApiStatus/>}<Badge tone={isProductMode ? 'blue' : 'gold'}>{modeLabels[appMode].badge}</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
       </header>
       <main className="content" id="page-content" tabIndex={-1}>
-        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && <Notice tone="gold">{demoScreenNotice}</Notice>}
+        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && <Notice tone="gold">{demoScreenNotice}</Notice>}
         <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense>
       </main>
     </div>

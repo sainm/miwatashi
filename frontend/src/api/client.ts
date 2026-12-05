@@ -2,6 +2,11 @@ import { z } from 'zod'
 import { apiPath, newRequestId, requestTimeoutMs } from './config'
 import { ApiClientError, httpError } from './errors'
 import {
+  assetReleaseSchema,
+  assetSchema,
+  assetSuggestionSchema,
+  assetTrialSchema,
+  assetValidationSchema,
   engineReleaseSchema,
   engineSchema,
   engineValidationSchema,
@@ -15,7 +20,7 @@ import {
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, ProjectSettings, Run, RunEvent, SearchResult, Target } from './schemas'
+import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, ProjectSettings, Run, RunEvent, SearchResult, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
@@ -294,6 +299,127 @@ export async function updateProjectSettings(
     method: 'PUT',
     schema: projectSettingsSchema,
     body: { revision: input.revision, engineReleaseId: input.engineReleaseId ?? null },
+    signal,
+  })
+  return data
+}
+
+export async function listAssets(projectId: string, kind?: AssetKind, signal?: AbortSignal): Promise<Asset[]> {
+  const { data } = await send(`/api/projects/${projectId}/assets`, {
+    schema: z.array(assetSchema),
+    query: kind ? { kind } : {},
+    signal,
+  })
+  return data
+}
+
+export async function getAsset(projectId: string, assetId: number, signal?: AbortSignal): Promise<Asset> {
+  const { data } = await send(`/api/projects/${projectId}/assets/${assetId}`, { schema: assetSchema, signal })
+  return data
+}
+
+export async function createAsset(
+  projectId: string,
+  input: { kind: AssetKind; name: string; draft: Record<string, unknown>; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<Asset>> {
+  const { status, data } = await send(`/api/projects/${projectId}/assets`, {
+    method: 'POST',
+    schema: assetSchema,
+    body: { requestId: input.requestId ?? newRequestId(), kind: input.kind, name: input.name, draft: input.draft },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function patchAsset(
+  projectId: string,
+  assetId: number,
+  input: { revision: number; draft: Record<string, unknown> },
+  signal?: AbortSignal,
+): Promise<Asset> {
+  const { data } = await send(`/api/projects/${projectId}/assets/${assetId}`, {
+    method: 'PATCH',
+    schema: assetSchema,
+    body: { revision: input.revision, draft: input.draft },
+    signal,
+  })
+  return data
+}
+
+export async function validateAsset(
+  projectId: string,
+  assetId: number,
+  revision: number,
+  signal?: AbortSignal,
+): Promise<AssetValidation> {
+  const { data } = await send(`/api/projects/${projectId}/assets/${assetId}/validations`, {
+    method: 'POST',
+    schema: assetValidationSchema,
+    body: { revision },
+    signal,
+  })
+  return data
+}
+
+export async function trialAsset(
+  projectId: string,
+  assetId: number,
+  input: { revision: number; runtimeProfile: string; input: string },
+  signal?: AbortSignal,
+): Promise<AssetTrial> {
+  const { data } = await send(`/api/projects/${projectId}/assets/${assetId}/trials`, {
+    method: 'POST',
+    schema: assetTrialSchema,
+    body: { revision: input.revision, runtimeProfile: input.runtimeProfile, input: input.input },
+    signal,
+  })
+  return data
+}
+
+export async function listAssetReleases(projectId: string, assetId: number, signal?: AbortSignal): Promise<AssetRelease[]> {
+  const { data } = await send(`/api/projects/${projectId}/assets/${assetId}/releases`, { schema: z.array(assetReleaseSchema), signal })
+  return data
+}
+
+export async function publishAssetRelease(
+  projectId: string,
+  assetId: number,
+  input: { revision: number; dependencyIds?: number[]; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<AssetRelease>> {
+  const { status, data } = await send(`/api/projects/${projectId}/assets/${assetId}/releases`, {
+    method: 'POST',
+    schema: assetReleaseSchema,
+    body: { requestId: input.requestId ?? newRequestId(), revision: input.revision, dependencyIds: input.dependencyIds ?? [] },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function suggestAsset(
+  projectId: string,
+  assetId: number,
+  input: { baseRevision: number; instruction: string; requestId?: string },
+  signal?: AbortSignal,
+): Promise<WriteResult<AssetSuggestion>> {
+  const { status, data } = await send(`/api/projects/${projectId}/assets/${assetId}/suggestions`, {
+    method: 'POST',
+    schema: assetSuggestionSchema,
+    body: { requestId: input.requestId ?? newRequestId(), baseRevision: input.baseRevision, instruction: input.instruction },
+    signal,
+  })
+  return { status, created: created(status), data }
+}
+
+export async function getAssetSuggestion(
+  projectId: string,
+  assetId: number,
+  suggestionId: number,
+  signal?: AbortSignal,
+): Promise<AssetSuggestion> {
+  const { data } = await send(`/api/projects/${projectId}/assets/${assetId}/suggestions/${suggestionId}`, {
+    schema: assetSuggestionSchema,
     signal,
   })
   return data

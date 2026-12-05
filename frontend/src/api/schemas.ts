@@ -178,6 +178,63 @@ export const projectSettingsSchema = z.object({
   updatedAt: timestamp,
 })
 
+export const assetKindSchema = z.enum(['skill', 'mcp', 'agent'])
+
+export const assetValidationSchema = z.object({
+  id: positiveInteger,
+  assetId: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  result: z.enum(['passed', 'failed']),
+  detail: jsonObject,
+  createdAt: timestamp,
+})
+
+export const assetTrialSchema = z.object({
+  id: positiveInteger,
+  assetId: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  runtimeProfile: z.string(),
+  result: z.enum(['passed', 'failed', 'blocked']),
+  detail: jsonObject,
+  createdAt: timestamp,
+})
+
+export const assetReleaseSchema = z.object({
+  id: positiveInteger,
+  assetId: positiveInteger,
+  releaseNo: positiveInteger,
+  revision: positiveInteger,
+  contentHash: z.string(),
+  content: jsonObject,
+  dependencyIds: z.array(positiveInteger),
+  publishedAt: timestamp,
+})
+
+export const assetSuggestionSchema = z.object({
+  id: positiveInteger,
+  assetId: positiveInteger,
+  baseRevision: positiveInteger,
+  state: z.enum(['queued', 'running', 'succeeded', 'failed']),
+  proposal: jsonObject.nullable().optional(),
+  failureCode: z.string().nullable().optional(),
+  createdAt: timestamp,
+  finishedAt: timestamp.nullable().optional(),
+})
+
+export const assetSchema = z.object({
+  id: positiveInteger,
+  projectId: identifier,
+  kind: assetKindSchema,
+  name: z.string(),
+  draft: jsonObject,
+  revision: positiveInteger,
+  latestReleaseId: positiveInteger.nullable().optional(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+})
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -215,5 +272,11 @@ export type EngineValidation = z.infer<typeof engineValidationSchema>
 export type Engine = z.infer<typeof engineSchema>
 export type EngineRelease = z.infer<typeof engineReleaseSchema>
 export type ProjectSettings = z.infer<typeof projectSettingsSchema>
+export type AssetKind = z.infer<typeof assetKindSchema>
+export type Asset = z.infer<typeof assetSchema>
+export type AssetValidation = z.infer<typeof assetValidationSchema>
+export type AssetTrial = z.infer<typeof assetTrialSchema>
+export type AssetRelease = z.infer<typeof assetReleaseSchema>
+export type AssetSuggestion = z.infer<typeof assetSuggestionSchema>
 export type ExecutionEventPayload = z.infer<typeof executionEventPayloadSchema>
 export type FindingEventPayload = z.infer<typeof findingEventPayloadSchema>
