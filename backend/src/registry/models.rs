@@ -244,6 +244,13 @@ pub struct CreateProjectRequest {
 }
 
 #[derive(Deserialize)]
+pub struct UpdateProjectRequest {
+    pub revision: i32,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+#[derive(Deserialize)]
 pub struct UpdateSettingsRequest {
     pub revision: i32,
     #[serde(rename = "engineReleaseId", default, deserialize_with = "nullable_field")]

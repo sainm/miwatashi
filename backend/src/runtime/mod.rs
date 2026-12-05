@@ -276,6 +276,17 @@ impl Adapter {
         }
     }
 
+    pub async fn generate_json(
+        &self,
+        prompt: &str,
+        schema: &serde_json::Value,
+    ) -> Result<serde_json::Value, ExecutionFailure> {
+        match self {
+            Self::Codex(adapter) => adapter.generate_json(prompt, schema).await,
+            Self::Fixture(_) | Self::Failures(_) => Err(ExecutionFailure::Unavailable),
+        }
+    }
+
     pub async fn execute(
         &self,
         input: &ExecutionInput,

@@ -199,6 +199,26 @@ pub async fn get_project(
     project_record(&mut connection, subject, project_id).await
 }
 
+pub async fn update_project(
+    pool: &PgPool,
+    subject: &str,
+    project_id: &str,
+    revision: i32,
+    display_name: &str,
+) -> Result<Option<ProjectRecord>, sqlx::Error> {
+    let row = sqlx::query(&format!(
+        "UPDATE projects p SET display_name = $3, revision = revision + 1, updated_at = now()
+         WHERE p.id = $2 AND p.revision = $4 RETURNING {PROJECT_COLUMNS}, {PROJECT_ROLES}"
+    ))
+    .bind(subject)
+    .bind(project_id)
+    .bind(display_name)
+    .bind(revision)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(project_from_row))
+}
+
 pub async fn member_roles(
     pool: &PgPool,
     subject: &str,

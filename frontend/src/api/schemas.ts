@@ -444,3 +444,61 @@ export type EvalRunState = z.infer<typeof evalRunStateSchema>
 export type EvalResult = z.infer<typeof evalResultSchema>
 export type EvalResultStatus = z.infer<typeof evalResultStatusSchema>
 export type EvalRunDetail = z.infer<typeof evalRunDetailSchema>
+
+export const threadSchema = z.object({
+  id: z.number().int().positive(),
+  projectId: z.string(),
+  title: z.string(),
+  updatedAt: z.string(),
+})
+
+export const messageSchema = z.object({
+  id: z.number().int().positive(),
+  role: z.enum(['user', 'assistant', 'system']),
+  mode: z.enum(['question', 'investigation']),
+  text: z.string(),
+  status: z.enum(['queued', 'running', 'completed', 'failed']),
+  runIds: z.array(z.number().int().positive()),
+})
+
+export const preferencesSchema = z.object({
+  subjectId: z.string(),
+  density: z.enum(['comfortable', 'compact']),
+  language: z.string(),
+  displayName: z.string().nullable(),
+  revision: z.number().int().positive(),
+})
+
+export const knowledgeConnectionSchema = z.object({
+  id: z.number().int().positive(),
+  refKey: z.string(),
+  displayName: z.string(),
+  state: z.string(),
+})
+
+export const knowledgeSnapshotSchema = z.object({
+  id: z.number().int().positive(),
+  snapshotKey: z.string(),
+  capturedAt: z.string(),
+})
+
+export type Thread = z.infer<typeof threadSchema>
+export type Message = z.infer<typeof messageSchema>
+export type Preferences = z.infer<typeof preferencesSchema>
+
+
+export const projectSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  revision: z.number().int().positive(),
+  roles: z.array(z.string()),
+})
+
+export const runReportSchema = z.object({
+  runId: z.number().int().positive(),
+  objective: z.string(),
+  findings: z.array(findingSchema),
+  assessments: z.array(z.object({ processKey: z.string(), state: z.string(), note: z.string() })),
+})
+
+export type RunReport = z.infer<typeof runReportSchema>

@@ -5,6 +5,8 @@ import {
   createEngine,
   getEngine,
   getProjectSettings,
+  listAssetReleases,
+  listAssets,
   listEngineReleases,
   listEngines,
   patchEngine,
@@ -32,11 +34,15 @@ const text = (value: unknown) => (typeof value === 'string' ? value : '')
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 1)
 const texts = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
 const numbers = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is number => typeof item === 'number') : [])
+type AssetOption = { id: number; version: number; label: string }
 const problemsOf = (validation: EngineValidation | null) => texts(validation?.detail.problems)
 
 export function EngineStudioProduct({ id, compare }: { id?: string; compare: boolean }) {
   const product = useProductProjects()
   const projectId = product.projectId
+  const [assetOptions, setAssetOptions] = useState<AssetOption[]>([])
+  const [assetError, setAssetError] = useState('')
+  const [assetRef, setAssetRef] = useState('')
   const [engines, setEngines] = useState<Engine[]>([])
   const [engine, setEngine] = useState<Engine | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
@@ -89,6 +95,31 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
     })()
     return () => controller.abort()
   }, [projectId, id, token])
+
+  useEffect(() => {
+    if (!projectId) return
+    const controller = new AbortController()
+    setAssetOptions([])
+    setAssetRef('')
+    setAssetError('')
+    void (async () => {
+      try {
+        const assets = await listAssets(projectId, undefined, controller.signal)
+        const releases = await Promise.all(assets.map(async asset =>
+          (await listAssetReleases(projectId, asset.id, controller.signal)).map(release => ({
+            id: asset.id, version: release.releaseNo, label: `${asset.name} (${asset.kind}) / release ${release.releaseNo}`,
+          }))))
+        if (!controller.signal.aborted) setAssetOptions(releases.flat())
+      } catch (cause) {
+        if (!controller.signal.aborted) setAssetError(describeApiError(cause))
+      }
+    })()
+    return () => controller.abort()
+  }, [projectId, token])
+
+  const refs = Array.isArray(draft.refs) ? draft.refs as { id: number | string; version: number | string }[] : []
+  const availableAssets = assetOptions.filter(asset => !refs.some(ref => Number(ref?.id) === asset.id && Number(ref?.version) === asset.version))
+  const selectedAsset = availableAssets.find(asset => `${asset.id}:${asset.version}` === assetRef)
 
   // 対象が変わったときだけ操作結果の通知を捨てる。再読み込みでは保持する。
   useEffect(() => {
@@ -265,7 +296,24 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
                 <Field label="最大調査ステップ数"><input type="number" min="1" max="100" value={count(draft.steps)} onChange={event => edit({ steps: Number(event.target.value) })}/></Field>
                 <Field label="最大探索深度"><input type="number" min="1" max="100" value={count(draft.depth)} onChange={event => edit({ depth: Number(event.target.value) })}/></Field>
               </div>
-              <Notice>参照する Skill／MCP／Agent 版は下書きの refs に保存されています（{Array.isArray(draft.refs) ? draft.refs.length : 0} 件）。検証時に実在する公開版かどうか確認します。</Notice>
+              {assetError && <Notice tone="red">{assetError}</Notice>}
+              <Field label="公開済み Skill／MCP／Agent">
+                <div className="editable-row">
+                  <select aria-label="公開済み資産版" value={assetRef} onChange={event => setAssetRef(event.target.value)}>
+                    <option value="">参照する版を選択</option>
+                    {availableAssets.map(asset => <option key={`${asset.id}:${asset.version}`} value={`${asset.id}:${asset.version}`}>{asset.label}</option>)}
+                  </select>
+                  <Button disabled={!selectedAsset || refs.length >= 100} icon={Plus} onClick={() => {
+                    if (!selectedAsset) return
+                    edit({ refs: [...refs, { id: selectedAsset.id, version: selectedAsset.version }] })
+                    setAssetRef('')
+                  }}>参照を追加</Button>
+                </div>
+              </Field>
+              {refs.map((ref, index) => <div className="editable-row" key={index}>
+                <span>{assetOptions.find(asset => asset.id === Number(ref?.id) && asset.version === Number(ref?.version))?.label ?? `資産 ${ref?.id ?? '—'} / release ${ref?.version ?? '—'}`}</span>
+                <Button icon={Trash2} aria-label={`資産参照 ${index + 1} を削除`} onClick={() => edit({ refs: refs.filter((_, position) => index !== position) })}/>
+              </div>)}
             </>}
             {tab === 'viewpoints' && <>
               {texts(draft.viewpoints).map((item, index) => <div className="editable-row" key={index}>

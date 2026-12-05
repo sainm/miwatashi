@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, Check, ClipboardList, FileText, History, Layers3, Pencil, Play, Plus, RefreshCw, Search, Square } from 'lucide-react'
 import { newRequestId } from '../../api/config'
 import {
-  addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun,
-  listExecutions, listLocalSources, listRuns, patchFinding, searchLocalSources,
+  addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun, importLocalSource,
+  getRunReport, listExecutions, listLocalSources, listRuns, patchFinding, searchLocalSources,
 } from '../../api/client'
 import { describeApiError, errorCodeOf } from '../../api/errors'
 import { subscribeRunEvents } from '../../api/events'
@@ -12,7 +12,7 @@ import { executionEventPayloadSchema } from '../../api/schemas'
 import type { Execution, ExecutionDetail, ExecutionStatus, Finding, ImpactState, LocalSource, Run, RunEvent, SearchHit, Target } from '../../api/schemas'
 import { ModeGate } from '../../app/mode-gate'
 import { isProductMode } from '../../app/mode'
-import { go, href, useStore } from '../../app/store'
+import { go, href, useRoute, useStore } from '../../app/store'
 import {
   eventKindLabels, executionFailureLabels, executionModeLabels, executionResultLabels, executionStatusLabels, formatDateTime,
   impactLabels, localRunsText, reviewStateLabels, targetKindLabels,
@@ -40,14 +40,21 @@ function eventDetail(event: RunEvent): string {
   return parts.join(' ／ ')
 }
 
-export function LocalRuns() {
-  const { project, notify } = useStore()
+type ProductScope = { id: string; name: string }
+
+export function LocalRuns({ project, investigation = false }: { project?: ProductScope; investigation?: boolean }) {
+  const { notify } = useStore()
+  const { query } = useRoute()
+  const route = investigation ? '/investigations' : '/local-runs'
+  const listTitle = investigation ? '影響調査' : localRunsText.listTitle
+  const [diff, setDiff] = useState<File>()
+  const [readingDiff, setReadingDiff] = useState(false)
   const [runs, setRuns] = useState<Run[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [token, setToken] = useState(0)
   const [search, setSearch] = useState('')
-  const [creating, setCreating] = useState(false)
+  const [creating, setCreating] = useState(query.get('new') === '1')
   const [title, setTitle] = useState('')
   const [objective, setObjective] = useState('')
   const [pending, setPending] = useState(false)
@@ -55,7 +62,7 @@ export function LocalRuns() {
   const requestId = useRef(newRequestId())
 
   useEffect(() => {
-    if (!isProductMode) return
+    if (!isProductMode || !project) return
     const controller = new AbortController()
     setLoading(true)
     setError('')
@@ -64,20 +71,25 @@ export function LocalRuns() {
       .catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [project.id, token])
+  }, [project, token])
 
   async function create() {
-    if (pending || !title.trim() || !objective.trim()) return
+    if (!project || pending || readingDiff || !title.trim() || !objective.trim()) return
     setPending(true)
     setFormError('')
     try {
+      const imported = diff ? await importLocalSource({ projectId: project.id, name: diff.name, content: await diff.text() }) : null
       const result = await createRun({ projectId: project.id, title: title.trim(), objective: objective.trim(), requestId: requestId.current })
+      if (imported) {
+        await addRunEvidence(project.id, result.data.id, { sourceId: imported.data.id, line: 1 })
+      }
       requestId.current = newRequestId()
       setCreating(false)
       setTitle('')
       setObjective('')
+      setDiff(undefined)
       notify(result.created ? localRunsText.created : localRunsText.replayed)
-      go(`/local-runs/${result.data.id}`)
+      go(`${route}/${result.data.id}`)
     } catch (cause) {
       setFormError(describeApiError(cause))
     } finally {
@@ -85,31 +97,50 @@ export function LocalRuns() {
     }
   }
 
-  if (!isProductMode) return <ModeGate title={localRunsText.listTitle} description={localRunsText.listDescription} path="/local-runs"/>
+  if (!isProductMode) return <ModeGate title={listTitle} description={localRunsText.listDescription} path="/local-runs"/>
+
+  if (!project) return <Empty title="プロジェクトを選択してください。"/>
 
   const rows = runs.filter(run => `${run.title} ${run.objective}`.toLowerCase().includes(search.trim().toLowerCase()))
   return <>
-    <PageHeader title={localRunsText.listTitle} description={localRunsText.listDescription} actions={<>
+    <PageHeader title={listTitle} description={localRunsText.listDescription} actions={<>
       <Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localRunsText.reload}</Button>
       <Button tone="primary" icon={Plus} onClick={() => { setFormError(''); setCreating(true) }}>{localRunsText.create}</Button>
     </>}/>
-    <Panel title={localRunsText.listTitle} icon={ClipboardList} action={<Badge tone="blue">{rows.length} {localRunsText.count}</Badge>}>
+    <Panel title={listTitle} icon={ClipboardList} action={<Badge tone="blue">{rows.length} {localRunsText.count}</Badge>}>
       <div className="toolbar"><SearchBox label={localRunsText.searchLabel} value={search} onChange={setSearch}/></div>
       {loading ? <div className="panel-body" role="status">{localRunsText.loading}</div>
         : error ? <div className="panel-body"><Notice tone="red">{error}</Notice><Button icon={RefreshCw} onClick={() => setToken(current => current + 1)}>{localRunsText.retry}</Button></div>
         : rows.length ? <div className="table-scroll"><table className="data-table">
           <thead><tr><th>{localRunsText.columns.title}</th><th>{localRunsText.columns.objective}</th><th>{localRunsText.columns.created}</th></tr></thead>
           <tbody>{rows.map(run => <tr key={run.id}>
-            <td><a className="table-link" href={href(`/local-runs/${run.id}`)}>{run.title}</a></td>
+            <td><a className="table-link" href={href(`${route}/${run.id}`)}>{run.title}</a></td>
             <td>{run.objective}</td>
             <td>{formatDateTime(run.createdAt)}</td>
           </tr>)}</tbody>
         </table></div>
         : <Empty title={localRunsText.emptyTitle}>{localRunsText.emptyBody}</Empty>}
     </Panel>
-    {creating && <Modal title={localRunsText.createTitle} close={() => setCreating(false)} actions={<Button tone="primary" disabled={pending || !title.trim() || !objective.trim()} onClick={() => void create()}>{localRunsText.createAction}</Button>}>
+    {creating && <Modal title={localRunsText.createTitle} close={() => { if (!pending) { setCreating(false); if (query.has('new')) go(route) } }} actions={<Button tone="primary" disabled={pending || readingDiff || !title.trim() || !objective.trim()} onClick={() => void create()}>{localRunsText.createAction}</Button>}>
       <Field label={localRunsText.form.title} hint={localRunsText.form.titleHint}><input value={title} onChange={event => setTitle(event.target.value)} autoFocus/></Field>
       <Field label={localRunsText.form.objective} hint={localRunsText.form.objectiveHint}><textarea rows={5} value={objective} onChange={event => setObjective(event.target.value)}/></Field>
+      {investigation && <Field label="差分ファイル（任意）" hint="テキスト差分を資料版として保存し、調査に関連付けます。">
+        <input type="file" accept=".diff,.patch,.txt,.md" disabled={pending || readingDiff} onChange={event => {
+          const file = event.target.files?.[0]
+          setDiff(undefined)
+          setFormError('')
+          if (!file) return
+          if (file.size > 1_000_000) {
+            setFormError('差分ファイルは 1 MB 以下にしてください。')
+            return
+          }
+          setReadingDiff(true)
+          void file.text().then(content => {
+            if (content.trim()) setDiff(file)
+            else setFormError('差分ファイルにはテキストを入力してください。')
+          }).catch(() => setFormError('差分ファイルを読み込めませんでした。')).finally(() => setReadingDiff(false))
+        }}/>
+      </Field>}
       {formError && <Notice tone="red">{formError}</Notice>}
     </Modal>}
   </>
@@ -151,8 +182,11 @@ function draftFrom(finding: Finding): Draft {
   }
 }
 
-export function LocalRunDetail({ id }: { id: string }) {
-  const { project } = useStore()
+export function LocalRunDetail({ id, project, investigation = false }: { id: string; project: ProductScope; investigation?: boolean }) {
+  const { query: routeQuery } = useRoute()
+  const thread = routeQuery.get('thread')
+  const route = investigation ? '/investigations' : '/local-runs'
+  const listTitle = investigation ? '影響調査' : localRunsText.listTitle
   const runId = Number.parseInt(id, 10)
   const valid = Number.isInteger(runId) && runId > 0 && String(runId) === id
   const [run, setRun] = useState<Run | null>(null)
@@ -436,11 +470,38 @@ export function LocalRunDetail({ id }: { id: string }) {
     }
   }
 
+  async function downloadReport() {
+    setActionError('')
+    try {
+      const report = await getRunReport(project.id, runId)
+      const lines = [`# 調査 Run ${report.runId}`, '', report.objective, '']
+      for (const finding of report.findings) {
+        const sources = finding.evidenceSequences.map(sequence => {
+          const source = events.find(event => event.sequence === sequence)?.source
+          return source ? `${source.name} L${source.line}` : `根拠 #${sequence}`
+        })
+        lines.push(`## ${finding.target.label}`, '', impactLabels[finding.impactState] + ' / ' + reviewStateLabels[finding.reviewState],
+          '', finding.rationale, '', ...sources.map(source => `- ${source}`), '', ...finding.openQuestions.map(question => `- 未確認: ${question}`), '')
+      }
+      for (const assessment of report.assessments) {
+        lines.push(`## 工程 ${assessment.processKey}`, '', assessment.state, '', assessment.note, '')
+      }
+      const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `miwatashi-run-${runId}.md`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+    }
+  }
+
   if (!isProductMode) return <ModeGate title={localRunsText.detailDescription} description={localRunsText.listDescription} path={`/local-runs/${id}`}/>
-  if (!valid) return <NotFound/>
-  if (loading && !run) return <><PageHeader title={localRunsText.listTitle} description={localRunsText.loading}/><Panel title={localRunsText.loading} icon={ClipboardList}><div className="panel-body" role="status">{localRunsText.loading}</div></Panel></>
+  if (!valid) return <NotFound listTitle={listTitle} route={route}/>
+  if (loading && !run) return <><PageHeader title={listTitle} description={localRunsText.loading}/><Panel title={localRunsText.loading} icon={ClipboardList}><div className="panel-body" role="status">{localRunsText.loading}</div></Panel></>
   if (error || !run) return <>
-    <PageHeader title={localRunsText.listTitle} description={localRunsText.detailDescription} actions={<LinkButton to="/local-runs" icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>}/>
+    <PageHeader title={listTitle} description={localRunsText.detailDescription} actions={<LinkButton to={route} icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>}/>
     <Panel title={localRunsText.notFoundTitle} icon={ClipboardList}><div className="panel-body">
       <Notice tone="red">{error || localRunsText.notFoundBody}</Notice>
       <Button icon={RefreshCw} onClick={() => setToken(current => current + 1)}>{localRunsText.retry}</Button>
@@ -449,7 +510,10 @@ export function LocalRunDetail({ id }: { id: string }) {
 
   return <>
     <PageHeader title={run.title} description={run.objective} meta={<><code>Run {run.id}</code><Badge tone="blue">{project.name}</Badge></>} actions={<>
-      <LinkButton to="/local-runs" icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>
+      <LinkButton to={route} icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>
+      {thread && /^\d+$/.test(thread) && <LinkButton to={`/chat?thread=${thread}`}>会話に戻る</LinkButton>}
+      <LinkButton to={`/reviews?run=${run.id}`}>アーカイブ・審査</LinkButton>
+      <Button icon={FileText} onClick={() => void downloadReport()}>Markdown 出力</Button>
       <Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localRunsText.refresh}</Button>
     </>}/>
     <div className="context-strip">
@@ -558,9 +622,9 @@ export function LocalRunDetail({ id }: { id: string }) {
   </>
 }
 
-function NotFound() {
+function NotFound({ listTitle, route }: { listTitle: string; route: string }) {
   return <>
-    <PageHeader title={localRunsText.listTitle} description={localRunsText.detailDescription} actions={<LinkButton to="/local-runs" icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>}/>
+    <PageHeader title={listTitle} description={localRunsText.detailDescription} actions={<LinkButton to={route} icon={ArrowLeft}>{localRunsText.backToList}</LinkButton>}/>
     <Panel title={localRunsText.notFoundTitle} icon={ClipboardList}><Empty title={localRunsText.notFoundTitle}>{localRunsText.notFoundBody}</Empty></Panel>
   </>
 }

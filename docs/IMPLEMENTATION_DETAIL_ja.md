@@ -9,7 +9,7 @@
 | [004 プロジェクト・版・制作](sql/004_projects_registry.sql) | プロジェクト権限、設定、Engine、Skill／MCP／Agent の草案・試行・公開を保存 |
 | [005 会話・業務・市場・評価](sql/005_workflows.sql) | Run コンテキスト、候補・業務工程、会話、審査、市場・許可、評価を保存 |
 | [契約と SQL の再現テスト](verify_contracts.py) | 契約の型・参照と、空 DB／v2 DB からの移行・制約をローカルで再現 |
-| [実装と受入の全体仕様](../PRODUCT_IMPLEMENTATION_AND_ACCEPTANCE_ja.md) | 各画面の完成条件と、実ランタイム・既存 KB が必要な受入条件 |
+| [実装と受入の全体仕様](PRODUCT_IMPLEMENTATION_AND_ACCEPTANCE_ja.md) | 各画面の完成条件と、実ランタイム・既存 KB が必要な受入条件 |
 
 ## 1. 実装共通契約
 

@@ -3,6 +3,7 @@ import { ArrowLeft, Bot, Braces, CloudUpload, CodeXml, FileText, FlaskConical, F
 import {
   createAsset,
   getAsset,
+  getAssetSuggestion,
   listAssetReleases,
   listAssets,
   patchAsset,
@@ -150,7 +151,7 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
   const [name, setName] = useState('')
   const [newPath, setNewPath] = useState('')
   const [instruction, setInstruction] = useState('')
-  const [runtimeProfile, setRuntimeProfile] = useState('isolated-worker')
+  const [runtimeProfile, setRuntimeProfile] = useState(kind === 'mcp' ? 'isolated-worker' : 'codex-app-server')
   const [trialInput, setTrialInput] = useState('')
 
   useEffect(() => {
@@ -290,15 +291,37 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
     })
   }
 
+  const suggestionId = suggestion?.id
+  const activeSuggestion = suggestion?.state === 'queued' || suggestion?.state === 'running'
+  useEffect(() => {
+    if (!projectId || !asset || !suggestionId || !activeSuggestion) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    const assetId = asset.id
+    function poll() {
+      if (!projectId || !suggestionId) return
+      getAssetSuggestion(projectId, assetId, suggestionId, controller.signal).then(result => {
+        if (controller.signal.aborted) return
+        setSuggestion(result)
+        if (result.state === 'queued' || result.state === 'running') timer = window.setTimeout(poll, 1000)
+      }).catch(cause => { if (!controller.signal.aborted) setActionError(describeApiError(cause)) })
+    }
+    timer = window.setTimeout(poll, 1000)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [projectId, asset, suggestionId, activeSuggestion])
+
   function suggest() {
     if (!asset || !projectId || !instruction.trim()) return
     void run('suggest', async () => {
       const result = await suggestAsset(projectId, asset.id, { baseRevision: asset.revision, instruction: instruction.trim() })
       setSuggestion(result.data)
       setInstruction('')
-      setNotice(result.data.state === 'succeeded'
-        ? '草案生成が完了しました。'
-        : `草案生成を受け付けましたが、失敗として記録しました（${result.data.failureCode ?? 'unknown'}）。`)
+      setNotice(result.data.state === 'failed'
+        ? `草案生成に失敗しました（${result.data.failureCode ?? 'unknown'}）。`
+        : '草案生成の依頼を受け付けました。')
     })
   }
 
@@ -532,6 +555,7 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
           <Button icon={Play} disabled={pending !== '' || dirty || !trialInput.trim() || !runtimeProfile.trim()} onClick={runTrial}>試行を記録</Button>
           {trial && <Notice tone={trial.result === 'passed' ? 'green' : trial.result === 'blocked' ? 'gold' : 'red'}>
             結果 {trial.result} ／ {text(trial.detail.message) || text(trial.detail.reason) || '詳細なし'}
+            {text(trial.detail.answer) && <pre className="note-block">{text(trial.detail.answer)}</pre>}
             <div><small className="muted">{formatDateTime(trial.createdAt)} ／ hash {trial.contentHash.slice(0, 12)}…</small></div>
           </Notice>}
         </div></Panel>
@@ -541,6 +565,12 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
           {suggestion && <Notice tone={suggestion.state === 'succeeded' ? 'green' : 'gold'}>
             状態 {suggestion.state} ／ {suggestion.failureCode ?? '失敗コードなし'}
             <div><small className="muted">{formatDateTime(suggestion.createdAt)}</small></div>
+            {suggestion.proposal && <>
+              <details><summary>生成された草案を確認</summary><pre className="note-block">{JSON.stringify(suggestion.proposal, null, 2)}</pre></details>
+              <Button disabled={dirty || suggestion.baseRevision !== asset.revision} onClick={() => {
+                if (suggestion.proposal) edit(suggestion.proposal)
+              }}>草案をエディターに反映</Button>
+            </>}
           </Notice>}
         </div></Panel>
       </aside>

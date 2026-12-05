@@ -2,6 +2,9 @@ mod models;
 mod store;
 mod trial;
 mod validate;
+mod worker;
+
+pub use worker::spawn_worker;
 
 use axum::{
     Json, Router,
@@ -168,7 +171,12 @@ async fn trial_asset(
     if asset.revision != request.revision {
         return Err(revision_conflict());
     }
-    let report = trial::run(&asset.kind, &asset.draft, &request.input, &request.runtime_profile).await;
+    let report = match (&*asset.kind, state.adapter.as_ref()) {
+        ("skill" | "agent", Some(adapter)) if adapter.mode() == "connected" => {
+            trial::run_model(adapter, &asset.kind, &asset.draft, &request.input, &request.runtime_profile).await
+        }
+        _ => trial::run(&asset.kind, &asset.draft, &request.input, &request.runtime_profile).await,
+    };
     match store::save_trial(
         state.store.pool(),
         &project_id,
@@ -262,7 +270,7 @@ async fn suggest_asset(
         "baseRevision": request.base_revision,
         "instruction": request.instruction,
     }));
-    // 草案生成に使う実行先が未接続のため、受付けて失敗として記録する。成功を暗黙に作らない。
+    let configured = state.adapter.as_ref().is_some_and(|adapter| adapter.mode() == "connected");
     match store::create_suggestion(
         state.store.pool(),
         SUBJECT_ID,
@@ -271,8 +279,9 @@ async fn suggest_asset(
         &request.request_id,
         &request_hash,
         request.base_revision,
-        "failed",
-        Some("runtime_unconfigured"),
+        if configured { "queued" } else { "failed" },
+        (!configured).then_some("runtime_unconfigured"),
+        &request.instruction,
     )
     .await?
     {

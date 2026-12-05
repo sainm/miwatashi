@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
+use crate::runs::{Store, WriteOutcome};
+
 pub const OPERATION_CREATE_THREAD: &str = "threads.create";
 
 const THREAD_COLUMNS: &str = "t.id, t.project_id, t.title, t.created_at, t.updated_at";
@@ -175,6 +177,7 @@ pub async fn create_message(
     request_id: &str,
     text: &str,
     mode: &str,
+    model_ready: bool,
 ) -> Result<MessageOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     let locked = sqlx::query("SELECT id FROM threads WHERE id = $1 AND project_id = $2 FOR UPDATE")
@@ -194,7 +197,11 @@ pub async fn create_message(
     .fetch_optional(&mut *transaction)
     .await?;
     if let Some(row) = existing {
-        let record = message_from_row(row);
+        let mut record = message_from_row(row);
+        record.run_ids = sqlx::query_scalar("SELECT run_id FROM message_runs WHERE message_id = $1 ORDER BY run_id")
+            .bind(record.id)
+            .fetch_all(&mut *transaction)
+            .await?;
         transaction.rollback().await?;
         return Ok(if record.text == text && record.mode == mode {
             MessageOutcome::Existing(record)
@@ -211,7 +218,29 @@ pub async fn create_message(
     .bind(request_id)
     .fetch_one(&mut *transaction)
     .await?;
-    let record = message_from_row(row);
+    let mut record = message_from_row(row);
+    if mode == "investigation" {
+        let key = format!("conversation-message-{}", record.id);
+        let title: String = text.trim().chars().take(160).collect();
+        let run = match Store::create_run_in(&mut transaction, project_id, &key, &title, text).await? {
+            WriteOutcome::Created(run) | WriteOutcome::Existing(run) => run,
+            _ => {
+                transaction.rollback().await?;
+                return Ok(MessageOutcome::Conflict);
+            }
+        };
+        sqlx::query("INSERT INTO message_runs (message_id, run_id) VALUES ($1, $2)")
+            .bind(record.id).bind(run.id).execute(&mut *transaction).await?;
+        record.run_ids.push(run.id);
+    } else {
+        let (status, reply) = if model_ready {
+            ("queued", "")
+        } else {
+            ("failed", "実行先が未接続です。")
+        };
+        sqlx::query("INSERT INTO messages (thread_id, role, mode, text, status) VALUES ($1, 'assistant', 'question', $2, $3)")
+            .bind(thread_id).bind(reply).bind(status).execute(&mut *transaction).await?;
+    }
     sqlx::query("UPDATE threads SET updated_at = now() WHERE id = $1 AND project_id = $2")
         .bind(thread_id)
         .bind(project_id)

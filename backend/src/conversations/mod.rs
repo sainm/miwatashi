@@ -1,6 +1,9 @@
 mod error;
 mod models;
 mod store;
+mod worker;
+
+pub use worker::spawn_worker;
 
 use axum::{
     Json, Router,
@@ -102,10 +105,16 @@ async fn create_message(
         &request.request_id,
         &request.text,
         &request.mode,
+        state.adapter.as_ref().is_some_and(|adapter| adapter.mode() == "connected"),
     )
     .await?
     {
-        MessageOutcome::Created(record) => Ok((StatusCode::CREATED, Json(MessageBody::from(record)))),
+        MessageOutcome::Created(record) => {
+            if !record.run_ids.is_empty() {
+                state.store.signal();
+            }
+            Ok((StatusCode::CREATED, Json(MessageBody::from(record))))
+        }
         MessageOutcome::Existing(record) => Ok((StatusCode::OK, Json(MessageBody::from(record)))),
         MessageOutcome::Conflict => {
             Err(support::request_conflict("同じ requestId で異なる内容が送信されました。").into())

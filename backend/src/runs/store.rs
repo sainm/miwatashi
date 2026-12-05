@@ -95,7 +95,7 @@ impl Store {
         &self.pool
     }
 
-    pub(super) fn signal(&self) {
+    pub(crate) fn signal(&self) {
         self.notify.notify_waiters();
     }
 
@@ -143,36 +143,50 @@ impl Store {
     ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
         self.ensure_project(project_id).await?;
         let mut transaction = self.pool.begin().await?;
-        let existing = sqlx::query(
-            "SELECT id, project_id, title, objective, created_at FROM runs WHERE project_id = $1 AND request_id = $2",
-        )
-        .bind(project_id)
-        .bind(request_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        if let Some(row) = existing {
-            let run = run_from_row(row);
-            transaction.rollback().await?;
-            return Ok(if run.title == title && run.objective == objective {
-                WriteOutcome::Existing(run)
-            } else {
-                WriteOutcome::Conflict
-            });
+        let outcome = Self::create_run_in(&mut transaction, project_id, request_id, title, objective).await?;
+        transaction.commit().await?;
+        if matches!(outcome, WriteOutcome::Created(_)) {
+            self.signal();
         }
+        Ok(outcome)
+    }
+
+    pub(crate) async fn create_run_in(
+        transaction: &mut Transaction<'_, Postgres>,
+        project_id: &str,
+        request_id: &str,
+        title: &str,
+        objective: &str,
+    ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
         let row = sqlx::query(
-            "INSERT INTO runs (project_id, request_id, title, objective) VALUES ($1, $2, $3, $4) RETURNING id, project_id, title, objective, created_at",
+            "INSERT INTO runs (project_id, request_id, title, objective) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (project_id, request_id) DO NOTHING
+             RETURNING id, project_id, title, objective, created_at",
         )
         .bind(project_id)
         .bind(request_id)
         .bind(title)
         .bind(objective)
-        .fetch_one(&mut *transaction)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        if let Some(row) = row {
+            let run = run_from_row(row);
+            append_event(transaction, run.id, "run.created", None, Some(request_id), None, None).await?;
+            return Ok(WriteOutcome::Created(run));
+        }
+        let row = sqlx::query(
+            "SELECT id, project_id, title, objective, created_at FROM runs WHERE project_id = $1 AND request_id = $2",
+        )
+        .bind(project_id)
+        .bind(request_id)
+        .fetch_one(&mut **transaction)
         .await?;
         let run = run_from_row(row);
-        append_event(&mut transaction, run.id, "run.created", None, Some(request_id), None, None).await?;
-        transaction.commit().await?;
-        self.signal();
-        Ok(WriteOutcome::Created(run))
+        Ok(if run.title == title && run.objective == objective {
+            WriteOutcome::Existing(run)
+        } else {
+            WriteOutcome::Conflict
+        })
     }
 
     pub async fn add_note(

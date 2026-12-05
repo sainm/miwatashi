@@ -82,6 +82,14 @@ impl CodexAdapter {
         Ok(output)
     }
 
+    pub async fn generate_json(&self, prompt: &str, schema: &Value) -> Result<Value, ExecutionFailure> {
+        let (progress, _) = ProgressSink::recording(CancellationSignal::new());
+        let response = tokio::time::timeout(self.timeout, self.run_turn(prompt, schema, &progress))
+            .await
+            .map_err(|_| ExecutionFailure::Timeout)??;
+        serde_json::from_str(strip_fence(&response)).map_err(|_| ExecutionFailure::InvalidOutput)
+    }
+
     async fn run_turn(
         &self,
         prompt: &str,

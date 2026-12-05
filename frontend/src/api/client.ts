@@ -18,6 +18,11 @@ import {
   executionSchema,
   findingSchema,
   healthSchema,
+  knowledgeConnectionSchema,
+  knowledgeSnapshotSchema,
+  messageSchema,
+  preferencesSchema,
+  threadSchema,
   localSourceSchema,
   marketPackageSchema,
   marketReleaseSchema,
@@ -27,6 +32,8 @@ import {
   profileVersionSchema,
   projectMemberSchema,
   projectSettingsSchema,
+  projectSchema,
+  runReportSchema,
   runArchiveSchema,
   runReviewSubmissionSchema,
   runEventSchema,
@@ -746,4 +753,57 @@ export async function createEvalRun(
 export async function getEvalRun(projectId: string, evalRunId: number, signal?: AbortSignal): Promise<EvalRunDetail> {
   const { data } = await send(`/api/projects/${projectId}/evals/runs/${evalRunId}`, { schema: evalRunDetailSchema, signal })
   return data
+}
+
+export async function listThreads(projectId: string, signal?: AbortSignal) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/threads`, { schema: z.array(threadSchema), signal })).data
+}
+
+export async function createThread(projectId: string, title: string, requestId: string) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/threads`, {
+    method: 'POST', body: { title, requestId }, schema: threadSchema,
+  })).data
+}
+
+export async function listMessages(projectId: string, threadId: number, signal?: AbortSignal) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/threads/${threadId}/messages`, { schema: z.array(messageSchema), signal })).data
+}
+
+export async function createMessage(projectId: string, threadId: number, body: { text: string; mode: 'question' | 'investigation'; requestId: string }) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/threads/${threadId}/messages`, {
+    method: 'POST', body, schema: messageSchema,
+  })).data
+}
+
+export async function getPreferences(signal?: AbortSignal) {
+  return (await send('/api/preferences', { schema: preferencesSchema, signal })).data
+}
+
+export async function updatePreferences(body: { displayName: string | null; revision: number; density: string; language: string }) {
+  return (await send('/api/preferences', { method: 'PUT', body, schema: preferencesSchema })).data
+}
+
+export async function listKnowledgeConnections(projectId: string, signal?: AbortSignal) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/knowledge/connections`, {
+    schema: z.array(knowledgeConnectionSchema), signal,
+  })).data
+}
+
+export async function listKnowledgeSnapshots(projectId: string, connectionId: number, signal?: AbortSignal) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}/knowledge/connections/${connectionId}/snapshots`, {
+    schema: z.array(knowledgeSnapshotSchema), signal,
+  })).data
+}
+
+
+export async function createProject(body: { projectId: string; displayName: string; requestId: string }) {
+  return (await send('/api/projects', { method: 'POST', body, schema: projectSchema })).data
+}
+
+export async function updateProject(projectId: string, body: { revision: number; displayName: string }) {
+  return (await send(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body, schema: projectSchema })).data
+}
+
+export async function getRunReport(projectId: string, runId: number, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/report`, { query: { projectId }, schema: runReportSchema, signal })).data
 }

@@ -383,7 +383,21 @@ async fn threads_messages_and_preferences_round_trip() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(messages.as_array().expect("array").len(), 1);
+    assert_eq!(messages.as_array().expect("array").len(), 2);
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["status"], "failed");
+
+    let request = json!({ "requestId": "investigation-1", "text": "受付の業務影響を調査", "mode": "investigation" });
+    let path = format!("/api/projects/{project_id}/threads/{thread_id}/messages");
+    let (status, started) = call(harness.address, "POST", &path, Some(request.clone())).await;
+    assert_eq!(status, 201, "{started}");
+    let run_id = started["runIds"][0].as_i64().expect("linked Run");
+    let (status, replayed) = call(harness.address, "POST", &path, Some(request)).await;
+    assert_eq!(status, 200, "{replayed}");
+    assert_eq!(replayed["runIds"], started["runIds"]);
+    let (status, run) = call(harness.address, "GET", &format!("/api/runs/{run_id}?projectId={project_id}"), None).await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["id"], run_id);
 
     let (status, crossed) = call(
         harness.address,

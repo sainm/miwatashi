@@ -18,6 +18,7 @@ MIGRATIONS = [
     "003_run_execution.sql",
     "004_projects_registry.sql",
     "005_workflows.sql",
+    "006_asset_suggestion_input.sql",
 ]
 EXPECTED_TABLES = {
     "runs",
@@ -253,17 +254,17 @@ PROBES = [
     (
         "published_market_release_is_not_deletable",
         "DELETE FROM market_releases",
-        ["violates restrict setting", "foreign key constraint", "plugin_grants"],
+        ["23503", "foreign key constraint", "plugin_grants"],
     ),
     (
         "referenced_asset_release_is_not_deletable",
         "DELETE FROM asset_releases",
-        ["violates restrict setting", "foreign key constraint", "engine_release_assets"],
+        ["23503", "foreign key constraint", "engine_release_assets"],
     ),
     (
         "referenced_engine_release_is_not_deletable",
         "DELETE FROM engine_releases",
-        ["violates restrict setting", "foreign key constraint", "eval_runs"],
+        ["23503", "foreign key constraint", "eval_runs"],
     ),
     (
         "product_event_requires_payload",
@@ -565,7 +566,7 @@ class Database:
 
     def run(self, sql):
         return subprocess.run(
-            [self.psql, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", self.url, "-c", sql],
+            [self.psql, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-d", self.url, "-c", sql],
             capture_output=True,
             text=True,
             env={**os.environ, "PGCONNECT_TIMEOUT": "5"},

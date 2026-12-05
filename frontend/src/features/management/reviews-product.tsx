@@ -10,6 +10,7 @@ import {
 } from '../../api/client'
 import { describeApiError } from '../../api/errors'
 import type { Run, RunArchive, RunReviewSubmission, SubmissionState } from '../../api/schemas'
+import { useRoute } from '../../app/store'
 import { useProductProjects } from '../../app/product-projects'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel } from '../../ui/components'
@@ -23,7 +24,9 @@ export function ReviewsProduct() {
   const product = useProductProjects()
   const projectId = product.projectId
   const [runs, setRuns] = useState<Run[]>([])
-  const [runId, setRunId] = useState<number | null>(null)
+  const { query } = useRoute()
+  const requestedRun = Number(query.get('run'))
+  const [runId, setRunId] = useState<number | null>(requestedRun || null)
   const [archives, setArchives] = useState<RunArchive[]>([])
   const [submissions, setSubmissions] = useState<RunReviewSubmission[]>([])
   const [allSubmissions, setAllSubmissions] = useState<RunReviewSubmission[]>([])

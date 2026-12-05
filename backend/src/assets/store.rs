@@ -536,6 +536,7 @@ pub async fn create_suggestion(
     base_revision: i32,
     state: &str,
     failure_code: Option<&str>,
+    instruction: &str,
 ) -> Result<SuggestionOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     if let Some((stored_hash, resource_id)) =
@@ -571,13 +572,14 @@ pub async fn create_suggestion(
     }
     let terminal = state == "failed";
     let row = sqlx::query(
-        "INSERT INTO asset_suggestions (asset_id, base_revision, state, failure_code, finished_at) VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE NULL END) RETURNING id, asset_id, base_revision, state, proposal_json, failure_code, created_at, finished_at",
+        "INSERT INTO asset_suggestions (asset_id, base_revision, state, failure_code, finished_at, instruction) VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE NULL END, $6) RETURNING id, asset_id, base_revision, state, proposal_json, failure_code, created_at, finished_at",
     )
     .bind(asset_id)
     .bind(base_revision)
     .bind(state)
     .bind(failure_code)
     .bind(terminal)
+    .bind(instruction)
     .fetch_one(&mut *transaction)
     .await?;
     let record = suggestion_from_row(row);

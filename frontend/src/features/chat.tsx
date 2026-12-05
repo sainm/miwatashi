@@ -62,15 +62,15 @@ export function Chat() {
     return () => window.clearTimeout(timer)
   }, [stream])
 
-  function send(text: string) {
+  function send(text: string, startInvestigation = false) {
     const value = text.trim()
     if (!value) return
     const threadId = thread?.id ?? uid()
     const messageId = uid()
-    const intent = conversation.classify(value)
+    const intent = startInvestigation ? conversation.classify(value) : 'answer'
     const reply = conversation.reply(value, context, intent)
     setState(old => {
-      const run = intent === 'answer' ? undefined : makeRun(old.counter, context, value, threadId)
+      const run = !startInvestigation ? undefined : makeRun(old.counter, context, value, threadId)
       const messages = [...(old.threads.find(item => item.id === threadId)?.messages ?? []),
         { id: uid(), role: 'user' as const, text: value }, { id: messageId, role: 'assistant' as const, text: reply, runId: run?.id }]
       return { ...old, counter: old.counter + (run ? 1 : 0), runs: run ? [run, ...old.runs] : old.runs,
@@ -109,7 +109,7 @@ export function Chat() {
         <form className="composer-area" onSubmit={event => { event.preventDefault(); send(input) }}>
           <div className="composer"><textarea aria-label="メッセージ" rows={2} placeholder="調査したいこと、確認したい資料を入力…" value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(input) }
-          }}/><div className="composer-footer"><a href={href('/investigations?new=1')} className="composer-link"><FileText size={15}/>差分から調査</a>{stream && stream.limit < stream.size && <Button onClick={() => setStream({ ...stream, limit: stream.size })}>表示を完了</Button>}<Button type="submit" aria-label="送信" tone="primary" icon={ArrowUp} disabled={!input.trim()}/></div></div>
+          }}/><div className="composer-footer"><Button disabled={!input.trim()} onClick={() => send(input, true)}>調査を開始</Button>{stream && stream.limit < stream.size && <Button onClick={() => setStream({ ...stream, limit: stream.size })}>表示を完了</Button>}<Button type="submit" aria-label="送信" tone="primary" icon={ArrowUp} disabled={!input.trim()}/></div></div>
           <small>応答と調査結果はローカルのサンプルです。</small>
         </form>
       </Panel>

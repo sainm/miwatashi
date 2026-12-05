@@ -1,8 +1,5 @@
-//! 隔離試行。草案のファイルを一時ディレクトリへ展開し、stdio の JSON-RPC で起動して、
-//! 宣言された Tool が実際に一覧に現れ、呼べるかを確認する。
-//!
-//! 実行できるのは `mcp` の author モードだけ。Skill と Agent の試行には採用ランタイムが
-//! 必要だが、その実行先が未接続のため、成功を作らず `blocked` として理由を残す。
+//! MCP author の試行は隔離した作業ディレクトリとネットワーク名前空間で実行する。
+//! Skill と Agent のモデル試行は設定済みのランタイムに委譲する。
 
 use std::{
     path::{Path, PathBuf},
@@ -107,6 +104,61 @@ pub async fn run(kind: &str, draft: &Value, input: &str, runtime_profile: &str) 
     }
 }
 
+pub async fn run_model(
+    adapter: &crate::runtime::Adapter,
+    kind: &str,
+    draft: &Value,
+    input: &str,
+    runtime_profile: &str,
+) -> TrialReport {
+    let mode = if kind == "skill" { "SKILL.md" } else { "AGENT.md" };
+    let Some(instruction) = draft.get("files").and_then(|files| files.get(mode)).and_then(Value::as_str) else {
+        return TrialReport {
+            result: "blocked", detail: json!({ "reason": "descriptor_missing", "runtimeProfile": runtime_profile }),
+        };
+    };
+    if runtime_profile != adapter.name() {
+        return TrialReport {
+            result: "blocked", detail: json!({ "reason": "runtime_profile_mismatch", "runtimeProfile": runtime_profile }),
+        };
+    }
+    if !super::validate::inspect(kind, draft).refs.is_empty() {
+        return TrialReport {
+            result: "blocked", detail: json!({ "reason": "dependencies_unavailable", "runtimeProfile": runtime_profile }),
+        };
+    }
+    let started = Instant::now();
+    let schema = json!({
+        "type": "object", "properties": { "answer": { "type": "string" } },
+        "required": ["answer"], "additionalProperties": false
+    });
+    let response = adapter.generate_json(
+        &format!("以下の指示を使って入力への応答を作成してください。実行ツールや外部サービスを使わないでください。\n指示: {instruction}\n入力: {input}"),
+        &schema,
+    ).await;
+    let mut detail = json!({
+        "runtimeProfile": runtime_profile, "adapterVersion": adapter.version(),
+        "durationMs": started.elapsed().as_millis() as u64,
+    });
+    let result = match response {
+        Ok(value) => match value.get("answer").and_then(Value::as_str).filter(|answer| !answer.trim().is_empty()) {
+            Some(answer) => {
+                detail["answer"] = json!(answer.chars().take(12_000).collect::<String>());
+                "passed"
+            }
+            None => {
+                detail["reason"] = json!("engine_invalid_output");
+                "failed"
+            }
+        },
+        Err(error) => {
+            detail["reason"] = json!(error.code());
+            "failed"
+        }
+    };
+    TrialReport { result, detail }
+}
+
 async fn run_mcp(draft: &Value, input: &str, detail: &mut Map<String, Value>) -> Outcome {
     let mode = draft.get("mode").and_then(Value::as_str).unwrap_or("author");
     if mode != "author" {
@@ -174,6 +226,12 @@ async fn run_mcp(draft: &Value, input: &str, detail: &mut Map<String, Value>) ->
         Ok(workspace) => workspace,
         Err(message) => return Outcome::failed("workspace_failed", message),
     };
+    if !sandbox_available(&workspace.root).await {
+        return Outcome::blocked(
+            "sandbox_unavailable",
+            "ファイルとネットワークを隔離できる Linux の試行環境が必要です。",
+        );
+    }
     let outcome = match tokio::time::timeout(
         TRIAL_TIMEOUT,
         harness(&workspace.root, command, &arguments, &declared, input, detail),
@@ -183,7 +241,6 @@ async fn run_mcp(draft: &Value, input: &str, detail: &mut Map<String, Value>) ->
         Ok(outcome) => outcome,
         Err(_) => Outcome::failed("timeout", "試行が制限時間を超えました。"),
     };
-    workspace.cleanup();
     outcome
 }
 
@@ -224,9 +281,11 @@ impl Workspace {
             .map_err(|_| "時刻を取得できません。".to_owned())?
             .as_nanos();
         let root = std::env::temp_dir().join(format!("miwatashi-trial-{}-{nanos}", std::process::id()));
-        tokio::fs::create_dir_all(&root)
-            .await
-            .map_err(|error| format!("作業ディレクトリを作成できません: {error}"))?;
+        let mut builder = tokio::fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(&root).await.map_err(|error| format!("作業ディレクトリを作成できません: {error}"))?;
+        let workspace = Self { root };
         for (path, content) in files {
             if !safe_argument(path) {
                 return Err(format!("ファイルパス {path} は展開できません。"));
@@ -234,7 +293,7 @@ impl Workspace {
             let Some(text) = content.as_str() else {
                 return Err(format!("ファイル {path} の内容が文字列ではありません。"));
             };
-            let target = root.join(path);
+            let target = workspace.root.join(path);
             if let Some(parent) = target.parent() {
                 tokio::fs::create_dir_all(parent)
                     .await
@@ -244,12 +303,43 @@ impl Workspace {
                 .await
                 .map_err(|error| format!("ファイル {path} を書き出せません: {error}"))?;
         }
-        Ok(Self { root })
+        Ok(workspace)
     }
+}
 
-    fn cleanup(&self) {
+impl Drop for Workspace {
+    fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+fn sandbox(root: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/bwrap");
+    command
+        .env_clear()
+        .kill_on_drop(true)
+        .args([
+            "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+            "--ro-bind", "/usr/bin", "/usr/bin",
+            "--ro-bind", "/usr/lib", "/usr/lib",
+            "--ro-bind-try", "/usr/lib64", "/usr/lib64",
+            "--ro-bind-try", "/usr/share", "/usr/share",
+            "--ro-bind-try", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64",
+            "--ro-bind-try", "/bin", "/bin",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+            "--ro-bind",
+        ])
+        .arg(root)
+        .args(["/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin", "--", "/usr/bin/prlimit",
+            "--cpu=8", "--fsize=1048576", "--nofile=64", "--"]);
+    command
+}
+
+async fn sandbox_available(root: &Path) -> bool {
+    let mut command = sandbox(root);
+    command.arg("/usr/bin/true").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    matches!(tokio::time::timeout(Duration::from_secs(2), command.status()).await, Ok(Ok(status)) if status.success())
 }
 
 async fn harness(
@@ -260,12 +350,9 @@ async fn harness(
     input: &str,
     detail: &mut Map<String, Value>,
 ) -> Outcome {
-    let spawned = Command::new(command)
+    let spawned = sandbox(root)
+        .arg(format!("/usr/bin/{command}"))
         .args(args)
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -612,6 +699,10 @@ for line in sys.stdin:
             json!({ "command": "python3", "args": ["src/server.py", "[\"searchDocuments\"]"] }),
         );
         let report = run("mcp", &draft, "{\"query\":\"受付\"}", "isolated-worker").await;
+        if report.detail["reason"] == "sandbox_unavailable" {
+            assert_eq!(report.result, "blocked");
+            return;
+        }
         assert_eq!(report.result, "passed", "{}", report.detail);
         let steps = report.detail["steps"].as_array().expect("steps");
         assert_eq!(steps.len(), 3);
@@ -626,6 +717,10 @@ for line in sys.stdin:
             json!({ "command": "python3", "args": ["src/server.py", "[\"searchDocuments\"]"] }),
         );
         let report = run("mcp", &draft, "入力", "isolated-worker").await;
+        if report.detail["reason"] == "sandbox_unavailable" {
+            assert_eq!(report.result, "blocked");
+            return;
+        }
         assert_eq!(report.result, "failed", "{}", report.detail);
         assert_eq!(report.detail["reason"], "tools_not_advertised");
     }
@@ -638,6 +733,10 @@ for line in sys.stdin:
             json!({ "command": "python3", "args": ["src/server.py"] }),
         );
         let report = run("mcp", &draft, "入力", "isolated-worker").await;
+        if report.detail["reason"] == "sandbox_unavailable" {
+            assert_eq!(report.result, "blocked");
+            return;
+        }
         assert_eq!(report.result, "failed", "{}", report.detail);
         assert_eq!(report.detail["reason"], "process_exited");
     }
@@ -650,6 +749,10 @@ for line in sys.stdin:
             json!({ "command": "python3", "args": ["src/server.py"] }),
         );
         let report = run("mcp", &draft, "入力", "isolated-worker").await;
+        if report.detail["reason"] == "sandbox_unavailable" {
+            assert_eq!(report.result, "blocked");
+            return;
+        }
         assert_eq!(report.result, "failed", "{}", report.detail);
         assert_eq!(report.detail["reason"], "timeout");
     }

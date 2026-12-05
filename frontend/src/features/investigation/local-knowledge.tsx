@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BookOpen, Database, FilePlus, RefreshCw, Search } from 'lucide-react'
-import { importLocalSource, listLocalSources, searchLocalSources } from '../../api/client'
+import { addRunEvidence, importLocalSource, listLocalSources, listRuns, searchLocalSources } from '../../api/client'
 import { describeApiError } from '../../api/errors'
-import type { LocalSource, SearchHit } from '../../api/schemas'
+import type { LocalSource, Run, SearchHit } from '../../api/schemas'
 import { ModeGate } from '../../app/mode-gate'
 import { isProductMode } from '../../app/mode'
-import { useStore } from '../../app/store'
+import { useRoute } from '../../app/store'
 import { formatDateTime, localKnowledgeText } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Notice, PageHeader, Panel, SearchBox } from '../../ui/components'
 
-export function LocalKnowledge() {
-  const { project } = useStore()
+export function LocalKnowledge({ projectId, explorer = false }: { projectId?: string; explorer?: boolean }) {
+  const { query: route } = useRoute()
+  const [runs, setRuns] = useState<Run[]>([])
+  const [runId, setRunId] = useState(Number(route.get('run')) || 0)
+  const [attaching, setAttaching] = useState(false)
+  const [attached, setAttached] = useState<string[]>([])
   const [sources, setSources] = useState<LocalSource[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -28,24 +32,47 @@ export function LocalKnowledge() {
   const [searchError, setSearchError] = useState('')
 
   useEffect(() => {
-    if (!isProductMode) return
+    if (!isProductMode || !projectId) return
     const controller = new AbortController()
     setLoading(true)
     setError('')
-    listLocalSources(project.id, controller.signal)
+    listLocalSources(projectId, controller.signal)
       .then(result => { if (!controller.signal.aborted) setSources(result) })
       .catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [project.id, token])
+  }, [projectId, token])
+
+  useEffect(() => {
+    if (!projectId || !explorer) return
+    const controller = new AbortController()
+    listRuns(projectId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setRuns(result)
+    }).catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
+    return () => controller.abort()
+  }, [projectId, explorer])
+
+  async function useAsEvidence(hit: SearchHit) {
+    if (!projectId || !runs.some(run => run.id === runId) || attaching) return
+    setAttaching(true)
+    setSearchError('')
+    try {
+      await addRunEvidence(projectId, runId, { sourceId: hit.source.id, line: hit.source.line })
+      setAttached(previous => [...previous, `${runId}:${hit.source.id}:${hit.source.line}`])
+    } catch (cause) {
+      setSearchError(describeApiError(cause))
+    } finally {
+      setAttaching(false)
+    }
+  }
 
   const search = useCallback(async () => {
     const term = query.trim()
-    if (!term || searching) return
+    if (!projectId || !term || searching) return
     setSearching(true)
     setSearchError('')
     try {
-      const result = await searchLocalSources(project.id, term)
+      const result = await searchLocalSources(projectId, term)
       setHits(result.hits)
       setTruncated(result.truncated)
       setSearched(true)
@@ -54,14 +81,14 @@ export function LocalKnowledge() {
     } finally {
       setSearching(false)
     }
-  }, [project.id, query, searching])
+  }, [projectId, query, searching])
 
   async function submit() {
-    if (pending || !name.trim() || !content) return
+    if (!projectId || pending || !name.trim() || !content) return
     setPending(true)
     setFormError('')
     try {
-      const result = await importLocalSource({ projectId: project.id, name: name.trim(), content })
+      const result = await importLocalSource({ projectId: projectId, name: name.trim(), content })
       setNotice(result.created ? localKnowledgeText.imported : localKnowledgeText.unchanged)
       setName('')
       setContent('')
@@ -85,8 +112,11 @@ export function LocalKnowledge() {
 
   if (!isProductMode) return <ModeGate title={localKnowledgeText.title} description={localKnowledgeText.description} path="/local-knowledge"/>
 
+  if (!projectId) return <Empty title="プロジェクトを選択してください。"/>
+
   return <>
-    <PageHeader title={localKnowledgeText.title} description={localKnowledgeText.description} actions={<Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localKnowledgeText.reload}</Button>}/>
+    <PageHeader title={explorer ? 'ナレッジ探索' : localKnowledgeText.title} description={localKnowledgeText.description} actions={<Button icon={RefreshCw} disabled={loading} onClick={() => setToken(current => current + 1)}>{localKnowledgeText.reload}</Button>}/>
+    {explorer && <Notice>この画面で検索できるのはプロジェクトに取り込んだ資料です。外部ナレッジの接続と版はプロジェクトで確認できます。</Notice>}
     <div className="page-grid management-layout">
       <div className="side-stack">
         <Panel title={localKnowledgeText.listTitle} icon={Database} action={<Badge tone="blue">{sources.length} {localKnowledgeText.count}</Badge>}>
@@ -97,10 +127,18 @@ export function LocalKnowledge() {
             : <Empty title={localKnowledgeText.emptyTitle}>{localKnowledgeText.emptyBody}</Empty>}
         </Panel>
         <Panel title={localKnowledgeText.searchTitle} icon={Search}>
+          {explorer && <div className="panel-body"><Field label="根拠を追加する調査"><select value={runId || ''} onChange={event => setRunId(Number(event.target.value))}>
+            <option value="">調査を選択</option>{runs.map(run => <option value={run.id} key={run.id}>{run.title}</option>)}
+          </select></Field>{runs.some(run => run.id === runId) && <LinkButton to={`/investigations/${runId}`}>選択した調査を開く</LinkButton>}</div>}
           <div className="toolbar"><SearchBox label={localKnowledgeText.searchLabel} value={query} onChange={setQuery} placeholder={localKnowledgeText.searchHint}/><Button icon={Search} disabled={!query.trim() || searching} onClick={() => void search()}>{localKnowledgeText.searchAction}</Button></div>
           {searchError && <div className="panel-body"><Notice tone="red">{searchError}</Notice></div>}
-          {searched && !searchError && (hits.length ? <div className="table-scroll"><table className="data-table mini"><thead><tr><th>{localKnowledgeText.name}</th><th>{localKnowledgeText.line}</th><th>{localKnowledgeText.text}</th></tr></thead>
-            <tbody>{hits.map(hit => <tr key={`${hit.source.id}-${hit.source.line}`}><td>{hit.source.name}</td><td>{hit.source.line}</td><td>{hit.text}</td></tr>)}</tbody></table></div>
+          {searched && !searchError && (hits.length ? <div className="table-scroll"><table className="data-table mini"><thead><tr><th>{localKnowledgeText.name}</th><th>{localKnowledgeText.line}</th><th>{localKnowledgeText.text}</th>{explorer && <th>根拠</th>}</tr></thead>
+            <tbody>{hits.map(hit => {
+              const added = attached.includes(`${runId}:${hit.source.id}:${hit.source.line}`)
+              return <tr key={`${hit.source.id}-${hit.source.line}`}><td>{hit.source.name}</td><td>{hit.source.line}</td><td>{hit.text}</td>
+                {explorer && <td><Button disabled={added || attaching || !runs.some(run => run.id === runId)} onClick={() => void useAsEvidence(hit)}>{added ? '追加済み' : '根拠に追加'}</Button></td>}
+              </tr>
+            })}</tbody></table></div>
             : <Empty title={localKnowledgeText.noHits}/>)}
           {truncated && <div className="panel-footer"><Notice>{localKnowledgeText.truncated}</Notice></div>}
         </Panel>

@@ -3,14 +3,7 @@ import { z } from 'zod'
 import { apiPath, requestTimeoutMs } from '../api/config'
 import { ApiClientError, describeApiError, httpError } from '../api/errors'
 
-const projectSchema = z.object({
-  id: z.string(),
-  displayName: z.string(),
-  revision: z.number().int().min(1),
-  roles: z.array(z.string()).optional(),
-  createdAt: z.string().optional(),
-  updatedAt: z.string().optional(),
-})
+import { projectSchema } from '../api/schemas'
 
 export type ProductProject = z.infer<typeof projectSchema>
 

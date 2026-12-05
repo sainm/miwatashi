@@ -14,6 +14,7 @@ pub use error::ApiError;
 pub use execution::spawn_worker;
 pub use execution_store::SourceText;
 pub use store::Store;
+pub(crate) use store::WriteOutcome;
 
 use axum::{
     Json, Router,
@@ -25,7 +26,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::Adapter;
-use store::{EventRecord, RunRecord, SearchHit, SourceRecord, WriteOutcome};
+use store::{EventRecord, RunRecord, SearchHit, SourceRecord};
 
 #[derive(Clone)]
 pub struct AppState {

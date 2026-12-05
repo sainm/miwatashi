@@ -39,6 +39,10 @@ pub(crate) async fn run_eval(state: &AppState, claimed: ClaimedEvalRun) {
         settle(pool, claimed.id, "failed", Some("engine_unavailable")).await;
         return;
     };
+    if adapter.name() != claimed.runtime_profile {
+        settle(pool, claimed.id, "failed", Some("runtime_profile_mismatch")).await;
+        return;
+    }
     let cases = match store::run_cases(pool, claimed.id).await {
         Ok(cases) => cases,
         Err(error) => {

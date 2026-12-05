@@ -19,7 +19,7 @@ use error::RegistryError;
 use models::{
     AddProjectMemberRequest, CreateEngineRequest, CreateProfileRequest, CreateProfileVersionRequest,
     CreateProjectRequest, CreateReleaseRequest, EngineBody, ProfileBody, ProfileVersionBody, ProjectBody,
-    ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest, UpdateSettingsRequest,
+    ProjectMemberBody, ReleaseBody, SettingsBody, UpdateEngineRequest, UpdateProjectRequest, UpdateSettingsRequest,
     ValidateRevisionRequest, ValidationBody,
 };
 use store::{
@@ -230,6 +230,23 @@ async fn get_project(
         Some(record) => Ok(Json(ProjectBody::from(record))),
         None => Err(not_found("プロジェクトが見つかりません。")),
     }
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    JsonBody(request): JsonBody<UpdateProjectRequest>,
+) -> Result<Json<ProjectBody>, RegistryError> {
+    validate_identifier(&project_id, "projectId")?;
+    validate_revision(request.revision)?;
+    validate_name(&request.display_name)?;
+    authorize(&state, &project_id, &ADMIN_ROLES).await?;
+    let project = store::update_project(
+        state.store.pool(), SUBJECT_ID, &project_id, request.revision, request.display_name.trim(),
+    )
+    .await?
+    .ok_or_else(revision_conflict)?;
+    Ok(Json(ProjectBody::from(project)))
 }
 
 async fn list_members(
@@ -567,7 +584,7 @@ async fn create_release(
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/projects", get(list_projects).post(create_project))
-        .route("/api/projects/{projectId}", get(get_project))
+        .route("/api/projects/{projectId}", get(get_project).patch(update_project))
         .route(
             "/api/projects/{projectId}/members",
             get(list_members).post(add_member),

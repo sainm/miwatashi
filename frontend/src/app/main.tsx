@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity, BookOpen, Bot, Box, ChevronDown, ChevronRight, ChevronsUpDown, CircleHelp, ClipboardCheck, ClipboardList, Compass, Database, FileText, FlaskConical, Folder, Home,
@@ -9,7 +9,7 @@ import './style.css'
 import { Provider, go, href, useRoute, useStore } from './store'
 import { appMode, isProductMode } from './mode'
 import { loadProductProjects, selectProductProject, useProductProjects } from './product-projects'
-import { demoScreenNotice, modeLabels } from './strings'
+import { modeLabels } from './strings'
 import { Badge, Empty, IconButton, LinkButton, Modal, Notice, PageHeader } from '../ui/components'
 const Chat = lazy(async () => ({ default: (await import('../features/chat')).Chat }))
 import { Investigations, Investigation, Reviews } from '../features/investigation/workbench'
@@ -32,6 +32,11 @@ import { EvalsProduct } from '../features/management/evals-product'
 import { Settings } from '../features/management/settings'
 import { Dashboard } from '../features/investigation/dashboard'
 import { ApiStatus } from './api-status'
+import { getPreferences } from '../api/client'
+import { ProductDashboard } from '../features/investigation/dashboard-product'
+import { ProductProjects, ProductSettings } from '../features/management/workspace-settings'
+
+const ChatProduct = lazy(() => import('../features/chat-product').then(module => ({ default: module.ChatProduct })))
 
 const groups = [
   { label: 'ワークスペース', links: [
@@ -48,13 +53,30 @@ const groups = [
   ] }
 ]
 const routes = groups.flatMap(group => group.links)
-function screen(path: string) {
+function screen(path: string, scope: { id: string; name: string } | undefined, setCompact: (compact: boolean) => void) {
   const [, section, id, mode] = path.split('/')
+  if (isProductMode) {
+    if (section === 'projects') return <ProductProjects/>
+    if (section === 'settings') return <ProductSettings onDensity={density => setCompact(density === 'compact')}/>
+    if (!scope) return <Empty title="プロジェクトを選択してください。"><LinkButton to="/projects">プロジェクトを開く</LinkButton></Empty>
+    switch (section) {
+      case 'dashboard': return <ProductDashboard key={scope.id} projectId={scope.id} projectName={scope.name}/>
+      case 'chat': return <ChatProduct key={scope.id} projectId={scope.id}/>
+      case 'investigations': return id
+        ? <LocalRunDetail key={`${scope.id}:${id}`} id={id} project={scope} investigation/>
+        : <LocalRuns key={scope.id} project={scope} investigation/>
+      case 'local-runs': return id
+        ? <LocalRunDetail key={`${scope.id}:${id}`} id={id} project={scope}/>
+        : <LocalRuns key={scope.id} project={scope}/>
+      case 'explore': return <LocalKnowledge key={scope.id} projectId={scope.id} explorer/>
+      case 'local-knowledge': return <LocalKnowledge key={scope.id} projectId={scope.id}/>
+    }
+  }
   switch (section) {
     case 'dashboard': return <Dashboard/>
     case 'chat': return <Chat/>
     case 'investigations': return id ? <Investigation id={id}/> : <Investigations/>
-    case 'local-runs': return id ? <LocalRunDetail id={id}/> : <LocalRuns/>
+    case 'local-runs': return <LocalRuns/>
     case 'local-knowledge': return <LocalKnowledge/>
     case 'explore': return id === 'source' && mode ? <SourceDetail id={mode}/> : <Explorer/>
     case 'engines': return isProductMode
@@ -87,10 +109,21 @@ function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobile, setMobile] = useState(false)
   const [help, setHelp] = useState(false)
+  const [productCompact, setProductCompact] = useState(false)
+  const selected = product.projects.find(item => item.id === product.projectId)
+  const scope = useMemo(() => selected ? { id: selected.id, name: selected.displayName } : undefined, [selected])
+  useEffect(() => {
+    if (!isProductMode) return
+    const controller = new AbortController()
+    getPreferences(controller.signal).then(settings => {
+      if (!controller.signal.aborted) setProductCompact(settings.density === 'compact')
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [])
   useEffect(() => { if (isProductMode) void loadProductProjects() }, [])
   const projectOptions = isProductMode ? product.projects.map(item => ({ id: item.id, name: item.displayName })) : state.projects
   const active = routes.find(link => path === link.path || path.startsWith(link.path + '/'))
-  return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'nav-open' : ''} ${state.settings.compact ? 'compact' : ''}`}>
+  return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'nav-open' : ''} ${(isProductMode ? productCompact : state.settings.compact) ? 'compact' : ''}`}>
     <a className="skip-link" href="#page-content" onClick={event => { event.preventDefault(); document.getElementById('page-content')?.focus() }}>本文へ移動</a>
     {mobile && <button className="nav-overlay" aria-label="メニューを閉じる" onClick={() => setMobile(false)}/>}
     <aside className="sidebar">
@@ -117,13 +150,14 @@ function AppShell() {
         <div className="top-actions">{isProductMode && <ApiStatus/>}<Badge tone={isProductMode ? 'blue' : 'gold'}>{modeLabels[appMode].badge}</Badge><IconButton icon={CircleHelp} label="ヘルプ" onClick={() => setHelp(true)}/><button className="avatar account" aria-label="ユーザー設定" onClick={() => go('/settings')}><UserRound size={16}/></button></div>
       </header>
       <main className="content" id="page-content" tabIndex={-1}>
-        {isProductMode && !path.startsWith('/local-') && !path.startsWith('/engines') && !path.startsWith('/skills') && !path.startsWith('/mcp') && !path.startsWith('/agents') && !path.startsWith('/market') && !path.startsWith('/plugins') && !path.startsWith('/members') && !path.startsWith('/profiles') && !path.startsWith('/reviews') && !path.startsWith('/evals') && <Notice tone="gold">{demoScreenNotice}</Notice>}
-        <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path)}</Suspense>
+        <Suspense fallback={<div className="panel-body" role="status">読み込み中…</div>}>{screen(path, scope, setProductCompact)}</Suspense>
       </main>
     </div>
     {help && <Modal title="このワークスペースについて" close={() => setHelp(false)}>
-      <p>サンプルデータを使って調査・探索・設計の操作を試せます。編集内容はこのブラウザーに保存されます。</p>
-      <p><Box size={16}/> 接続、検証、公開、ナレッジ審査はデモです。</p>
+      {isProductMode ? <p>会話、調査、編集内容はローカル API に保存されます。接続状態は設定で確認できます。</p> : <>
+        <p>サンプルデータを使って調査・探索・設計の操作を試せます。編集内容はこのブラウザーに保存されます。</p>
+        <p><Box size={16}/> 接続、検証、公開、ナレッジ審査はデモです。</p>
+      </>}
     </Modal>}
   </div>
 }

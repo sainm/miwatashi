@@ -99,7 +99,7 @@ export function EvalsProduct() {
 
   const [baselineId, setBaselineId] = useState<number | null>(null)
   const [comparisonId, setComparisonId] = useState<number | null>(null)
-  const [runtimeProfile, setRuntimeProfile] = useState('isolated-worker')
+  const [runtimeProfile, setRuntimeProfile] = useState('codex-app-server')
   const [selectedVersions, setSelectedVersions] = useState<number[]>([])
 
   useEffect(() => {

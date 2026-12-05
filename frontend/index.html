@@ -4,8 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#15233b">
-    <meta name="description" content="調査・探索・設計をつなぐ Miwatashi の操作デモ">
+    <meta name="description" content="調査・探索・設計をつなぐ Miwatashi">
     <title>Miwatashi</title>
+    <!-- Disable the development inspector before the pinned OpenUI package loads. -->
+    <script>globalThis[Symbol.for('openui.devtools.autoMount')] = true</script>
   </head>
   <body><div id="root"></div><script type="module" src="/src/app/main.tsx"></script></body>
 </html>
