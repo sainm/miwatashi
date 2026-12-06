@@ -276,6 +276,9 @@ pub async fn decide_submission(
             Err(support::request_conflict("同じ requestId で異なる内容が送信されました。"))
         }
         DecisionOutcome::Missing => Err(support::not_found("申請が見つかりません。")),
+        DecisionOutcome::IncompleteEvidence => Err(support::invalid_transition(
+            "固定版に所見の根拠本文がありません。差し戻して新しいアーカイブを提出してください。",
+        )),
         DecisionOutcome::InvalidTransition => {
             Err(support::invalid_transition("この申請は既に審査済みです。"))
         }

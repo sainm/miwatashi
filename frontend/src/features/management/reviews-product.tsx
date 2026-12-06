@@ -9,11 +9,14 @@ import {
   listRuns,
 } from '../../api/client'
 import { describeApiError } from '../../api/errors'
+import { runReportSchema } from '../../api/schemas'
 import type { Run, RunArchive, RunReviewSubmission, SubmissionState } from '../../api/schemas'
 import { useRoute } from '../../app/store'
 import { useProductProjects } from '../../app/product-projects'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel } from '../../ui/components'
+
+import { ArchivePreview, missingArchiveEvidence } from './archive-preview'
 
 const title = 'レビュー・申請'
 const description = '調査の報告をアーカイブし、明示的に提出した申請を人が審査します。'
@@ -40,6 +43,10 @@ export function ReviewsProduct() {
   const [applyTo, setApplyTo] = useState<RunArchive>()
   const [reason, setReason] = useState('')
   const [review, setReview] = useState<RunReviewSubmission>()
+  const [preview, setPreview] = useState<RunArchive>()
+  const [reviewArchive, setReviewArchive] = useState<RunArchive>()
+  const [reviewError, setReviewError] = useState('')
+  const [retryReview, setRetryReview] = useState(0)
   const [comment, setComment] = useState('')
 
   useEffect(() => {
@@ -71,6 +78,7 @@ export function ReviewsProduct() {
   useEffect(() => {
     if (!projectId || runId === null) { setArchives([]); return }
     const controller = new AbortController()
+    setArchives([])
     void (async () => {
       try {
         const list = await listRunArchives(projectId, runId, controller.signal)
@@ -82,7 +90,26 @@ export function ReviewsProduct() {
     return () => controller.abort()
   }, [projectId, runId, token])
 
-  useEffect(() => { setNotice(''); setActionError('') }, [projectId])
+  useEffect(() => {
+    if (!projectId || !review) return
+    const controller = new AbortController()
+    setReviewArchive(undefined)
+    setReviewError('')
+    listRunArchives(projectId, review.runId, controller.signal).then(list => {
+      if (controller.signal.aborted) return
+      const selected = list.find(item => item.id === review.archiveId && item.runId === review.runId)
+      if (selected) setReviewArchive(selected)
+      else setReviewError('申請が参照するアーカイブが見つかりません。')
+    }).catch(cause => {
+      if (!controller.signal.aborted) setReviewError(describeApiError(cause))
+    })
+    return () => controller.abort()
+  }, [projectId, review, retryReview])
+
+  const activeArchive = review ? (reviewArchive?.id === review.archiveId ? reviewArchive : undefined) : preview
+  const parsed = activeArchive ? runReportSchema.safeParse(activeArchive.report) : undefined
+  const report = parsed?.success && parsed.data.runId === activeArchive?.runId ? parsed.data : undefined
+  const canApprove = report !== undefined && !missingArchiveEvidence(report)
 
   const header = <PageHeader title={title} description={description} actions={
     <Button icon={RefreshCw} disabled={loading || pending !== ''} onClick={() => setToken(current => current + 1)}>再読み込み</Button>
@@ -122,9 +149,9 @@ export function ReviewsProduct() {
   }
 
   function apply() {
-    if (!projectId || runId === null || !applyTo) return
+    if (!projectId || !applyTo) return
     void run('apply', async () => {
-      const result = await createRunReviewSubmission(projectId, runId, { archiveId: applyTo.id, reason: reason.trim() })
+      const result = await createRunReviewSubmission(projectId, applyTo.runId, { archiveId: applyTo.id, reason: reason.trim() })
       setApplyTo(undefined)
       setReason('')
       setNotice(result.created
@@ -135,7 +162,7 @@ export function ReviewsProduct() {
   }
 
   function decide(decision: 'approved' | 'returned') {
-    if (!projectId || !review) return
+    if (!projectId || !review || !activeArchive || (decision === 'approved' && !canApprove)) return
     void run('decide', async () => {
       const decided = await decideRunReviewSubmission(projectId, review.runId, review.id, {
         decision,
@@ -177,7 +204,9 @@ export function ReviewsProduct() {
                 {item.decisionComment && <small className="block muted">{item.decisionComment}</small>}
                 {item.decidedAt && <small className="block muted">{item.reviewerId ?? '—'} ／ {formatDateTime(item.decidedAt)}</small>}
               </td>
-              <td>{item.state === 'submitted' && <Button icon={ClipboardCheck} disabled={pending !== ''} onClick={() => { setReview(item); setComment('') }}>審査を開く</Button>}</td>
+              <td><Button icon={ClipboardCheck} disabled={pending !== ''} onClick={() => {
+                setReviewArchive(undefined); setReviewError(''); setReview(item); setComment('')
+              }}>{item.state === 'submitted' ? '審査を開く' : '審査記録を開く'}</Button></td>
             </tr>)}
           </tbody></table></div> : <Empty title="登録申請はありません">{filter ? 'この状態の申請はありません。' : 'アーカイブした報告から「審査を申請」してください。'}</Empty>}
         </Panel>
@@ -197,6 +226,7 @@ export function ReviewsProduct() {
               <td><code className="mono">{item.contentHash.slice(0, 12)}…</code></td>
               <td><small className="muted">{formatDateTime(item.archivedAt)}</small></td>
               <td>
+                <Button onClick={() => setPreview(item)}>固定版を見る</Button>
                 {openFor(item.id)
                   ? <Badge tone={stateTone[openFor(item.id)!.state]}>{stateLabel[openFor(item.id)!.state]}</Badge>
                   : <Button icon={Send} disabled={pending !== ''} onClick={() => { setApplyTo(item); setReason('') }}>審査を申請</Button>}
@@ -213,7 +243,7 @@ export function ReviewsProduct() {
             <li>審査者が承認または差し戻しを記録する。</li>
           </ol>
           <Notice>承認を記録しても、正式なナレッジベースへの反映はこの段階では行いません。反映は別の明示的な処理として後で接続します。</Notice>
-          <Notice tone="gold">報告の Markdown 出力は未実装です。申請の一覧はプロジェクト単位で、状態ごとに絞り込めます。</Notice>
+          <Notice tone="gold">調査画面では最新の報告を Markdown で出力できます。この画面からはアーカイブした固定版を JSON で保存できます。</Notice>
           <LinkButton to="/local-runs">ローカル調査を開く</LinkButton>
         </div></Panel>
       </aside>
@@ -225,13 +255,22 @@ export function ReviewsProduct() {
       <Field label="申請理由" hint="2,000 文字以内"><textarea rows={4} autoFocus value={reason} onChange={event => setReason(event.target.value)}/></Field>
       <Notice>申請はアーカイブごとに 1 件です。進行中または承認済みの申請があるアーカイブには追加できません。</Notice>
     </Modal>}
-    {review && <Modal title="ナレッジ登録申請の審査" close={() => setReview(undefined)} actions={<>
-      <Button disabled={pending !== ''} onClick={() => decide('returned')}>差し戻す</Button>
-      <Button tone="primary" disabled={pending !== ''} onClick={() => decide('approved')}>承認を記録</Button>
+    {preview && <Modal title="アーカイブの確認" close={() => setPreview(undefined)}>
+      {report ? <ArchivePreview archive={preview} report={report}/> : <Notice tone="red">固定版の報告を表示できません。</Notice>}
+    </Modal>}
+    {review && <Modal title="ナレッジ登録申請の審査" close={() => setReview(undefined)} actions={review.state === 'submitted' && <>
+      <Button disabled={pending !== '' || !activeArchive} onClick={() => decide('returned')}>差し戻す</Button>
+      <Button tone="primary" disabled={pending !== '' || !canApprove} onClick={() => decide('approved')}>承認を記録</Button>
     </>}>
       <p>{runTitle(review.runId)} ／ アーカイブ {review.archiveId} ／ 申請 #{review.id}</p>
       <p>{review.reason}</p>
-      <Field label="審査コメント" hint="2,000 文字以内。省略できます。"><textarea rows={4} value={comment} onChange={event => setComment(event.target.value)}/></Field>
+      {reviewError ? <><Notice tone="red">{reviewError}</Notice><Button onClick={() => setRetryReview(value => value + 1)}>再試行</Button></>
+        : !activeArchive ? <p role="status">審査対象の固定版を読み込み中…</p>
+        : report ? <ArchivePreview archive={activeArchive} report={report}/>
+        : <Notice tone="red">固定版の報告を表示できません。現在の Run で代用せず、差し戻してください。</Notice>}
+      {review.state === 'submitted'
+        ? <Field label="審査コメント" hint="2,000 文字以内。省略できます。"><textarea rows={4} value={comment} onChange={event => setComment(event.target.value)}/></Field>
+        : <p>{stateLabel[review.state]} ／ {review.reviewerId ?? '—'} ／ {review.decisionComment ?? '—'}</p>}
       <Notice>承認を記録しても正式なナレッジベースへは反映しません。審査済みの申請は再審査できません。</Notice>
     </Modal>}
   </>

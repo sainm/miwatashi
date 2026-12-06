@@ -534,7 +534,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       const lines = [`# 調査 Run ${report.runId}`, '', report.objective, '']
       for (const finding of report.findings) {
         const sources = finding.evidenceSequences.map(sequence => {
-          const event = events.find(item => item.sequence === sequence)
+          const event = (report.evidence ?? events).find(item => item.sequence === sequence)
           return event ? escapeMarkdown(evidenceLabel(event)) : `根拠 #${sequence}`
         })
         lines.push(`## ${finding.target.label}`, '', impactLabels[finding.impactState] + ' / ' + reviewStateLabels[finding.reviewState],

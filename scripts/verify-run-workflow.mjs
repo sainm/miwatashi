@@ -88,6 +88,45 @@ try {
   assert.match(markdown, /受付チェック候補/)
   assert.match(markdown, /工程評価（確認用）/)
   assert.match(markdown, /理由を追記した。/)
+  const archives = `${root}/archives${query}`
+  const first = await post(archives, { requestId: randomUUID(), revision: 1 })
+  const savedEvidence = first.report.evidence.find(item => item.source?.id === source.id)
+  assert.ok(savedEvidence?.text.includes('受付番号'))
+  assert.ok(first.report.findings.some(item => item.evidenceSequences.includes(savedEvidence.sequence)))
+  await post(`${root}/review-submissions${query}`, {
+    requestId: randomUUID(), archiveId: first.id, reason: '固定版の根拠を確認する。',
+  })
+  await post('/api/local-sources', { projectId, name: 'intake.md', content: '更新された資料は最初の版には存在しない。' })
+  const [latestAssessment] = await api('GET', `${root}/assessments${query}`)
+  await api('PUT', `${root}/assessments/intake%3Avalidate${query}`, {
+    requestId: randomUUID(), revision: latestAssessment.revision, state: latestAssessment.state,
+    candidateId: candidate.id, note: '新しい工程評価は旧版に混入しない。',
+  })
+  const latest = await post(archives, { requestId: randomUUID(), revision: 2 })
+  assert.equal(latest.report.assessments[0].note, '新しい工程評価は旧版に混入しない。')
+  assert.notEqual(latest.contentHash, first.contentHash)
+  assert.deepEqual((await api('GET', archives)).find(item => item.id === first.id), first)
+
+  await page.goto(`/#/reviews?run=${run.id}`)
+  await page.getByRole('button', { name: '審査を開く', exact: true }).click()
+  const review = page.getByRole('dialog', { name: 'ナレッジ登録申請の審査' })
+  const archivedReport = review.getByRole('region', { name: '固定版の報告' })
+  await expect(archivedReport).toContainText(first.contentHash)
+  await expect(archivedReport).toContainText(`intake.md L${savedEvidence.source.line} ／ 版 #${source.id}`)
+  await expect(archivedReport).toContainText(savedEvidence.text)
+  await expect(archivedReport).toContainText('理由を追記した。')
+  await expect(archivedReport).not.toContainText('新しい工程評価は旧版に混入しない。')
+  const [fixedDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    review.getByRole('button', { name: '固定版 JSON を保存' }).click(),
+  ])
+  assert.deepEqual(JSON.parse(await readFile(await fixedDownload.path(), 'utf-8')), first)
+  await review.getByRole('button', { name: '承認を記録' }).click()
+  await expect(page.getByRole('button', { name: '審査記録を開く' })).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: '審査記録を開く' }).click()
+  await expect(archivedReport).toContainText(first.contentHash)
+  console.log('製品モード: 最新 Run と異なる固定版の所見・出典と JSON を審査し、承認後も再表示')
   console.log('製品モード: 影響候補と工程評価、版競合、再読込、所見確定後の Markdown を確認')
 } finally {
   await browser.close()

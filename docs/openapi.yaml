@@ -3950,6 +3950,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Finding'
+        evidence:
+          description: Evidence events linked to confirmed findings in this report snapshot. May be absent in historical archives.
+          type: array
+          items:
+            $ref: '#/components/schemas/RunEvent'
         candidates:
           type: array
           items:

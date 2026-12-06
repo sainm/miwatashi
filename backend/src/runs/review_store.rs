@@ -62,6 +62,7 @@ pub enum DecisionOutcome {
     Conflict,
     Missing,
     InvalidTransition,
+    IncompleteEvidence,
 }
 
 impl Store {
@@ -349,6 +350,19 @@ impl Store {
             transaction.rollback().await?;
             return Ok(DecisionOutcome::InvalidTransition);
         }
+        if decision == "approved" {
+            let archived: Option<Value> = sqlx::query_scalar(
+                "SELECT report_json FROM run_archives WHERE id = $1 AND run_id = $2"
+            )
+            .bind(current.archive_id)
+            .bind(run_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if !archived.as_ref().is_some_and(has_archived_evidence) {
+                transaction.rollback().await?;
+                return Ok(DecisionOutcome::IncompleteEvidence);
+            }
+        }
         let updated = sqlx::query(&format!(
             "UPDATE run_review_submissions SET state = $2, reviewer_id = $3, decision_comment = $4, decided_at = now() WHERE id = $1 AND state = 'submitted' RETURNING {SUBMISSION_RETURN}"
         ))
@@ -390,6 +404,31 @@ impl Store {
         self.signal();
         Ok(DecisionOutcome::Decided(record))
     }
+}
+
+fn has_archived_evidence(report: &Value) -> bool {
+    let Some(findings) = report["findings"].as_array().filter(|items| !items.is_empty()) else {
+        return false;
+    };
+    let saved: std::collections::HashSet<i64> = report["evidence"].as_array().into_iter().flatten()
+        .filter(|event| event["kind"] == "run.evidence_added" && event["text"].as_str().is_some_and(|text| !text.is_empty()))
+        .filter_map(|event| event["sequence"].as_i64())
+        .collect();
+    findings.iter().all(|finding| finding["evidenceSequences"].as_array().is_some_and(|sequences|
+        sequences.iter().all(|sequence| sequence.as_i64().is_some_and(|seq| saved.contains(&seq)))))
+}
+
+#[cfg(test)]
+#[test]
+fn approvals_require_referenced_evidence_in_the_archive_not_live_data() {
+    let base = json!({"findings":[{"evidenceSequences":[4]}]});
+    assert!(!has_archived_evidence(&base));
+    let mut same = base.clone();
+    same["evidence"] = json!([{"sequence":4, "kind":"run.evidence_added", "text":"原文"}]);
+    assert!(has_archived_evidence(&same));
+    same["evidence"][0]["text"] = Value::Null;
+    assert!(!has_archived_evidence(&same));
+    assert!(has_archived_evidence(&json!({"findings":[{"evidenceSequences":[]}]})));
 }
 
 async fn archive_record(

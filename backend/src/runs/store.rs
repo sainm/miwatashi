@@ -60,9 +60,9 @@ pub enum WriteOutcome<T> {
     Rejected,
 }
 
-const EVENT_COLUMNS: &str =
+pub(super) const EVENT_COLUMNS: &str =
     "e.sequence, e.kind, e.text, e.occurred_at, e.source_id, e.source_line, e.payload_json, s.name AS source_name";
-const EVENT_FROM: &str = "FROM run_events e LEFT JOIN local_sources s ON s.id = e.source_id";
+pub(super) const EVENT_FROM: &str = "FROM run_events e LEFT JOIN local_sources s ON s.id = e.source_id";
 
 impl Store {
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
@@ -475,7 +475,7 @@ fn run_from_row(row: PgRow) -> RunRecord {
     }
 }
 
-fn event_from_row(row: PgRow) -> EventRecord {
+pub(super) fn event_from_row(row: PgRow) -> EventRecord {
     let source_id: Option<i64> = row.get("source_id");
     let source_line: Option<i32> = row.get("source_line");
     let source_name: Option<String> = row.get("source_name");

@@ -107,7 +107,7 @@ export function GrantDialog({ projectId, release, grant, close, onDone }: Dialog
       {missing.length > 0 && <Notice tone="gold">要求能力をすべて同意してください（未同意: {missing.join('、')}）。</Notice>}
       <Notice>許可はプロジェクト単位です。撤回した配布版は再導入できません。</Notice>
     </>}
-    {grant && step === 'revoke' && <Notice tone="red">撤回するとこの配布版は再導入できません。実行時の権限再確認は未実装のため、撤回後も既存の実行記録は残ります。</Notice>}
+    {grant && step === 'revoke' && <Notice tone="red">撤回するとこの配布版は再導入できません。この許可を使う新規実行は拒否されます。既存の実行記録は残ります。</Notice>}
     {error && <Notice tone="red">{error}</Notice>}
   </Modal>
 }
@@ -202,7 +202,7 @@ export function GrantsProduct() {
           </dl>
           <div className="panel-body">
             <p>許可の付与と状態変更はプロジェクト管理者のみが行えます。付与には配布版が要求する能力への同意が必要です。</p>
-            <Notice>撤回した配布版は再導入できません。実行時の権限再確認は未実装です。</Notice>
+            <Notice>撤回した配布版は再導入できません。この許可を参照する新規実行には利用できません。</Notice>
             <Button onClick={() => go('/market?view=publish')}>出品管理を開く</Button>
           </div>
         </Panel>

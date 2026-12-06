@@ -205,6 +205,7 @@ small, .muted { color: var(--muted); }
 .notice.green { border-color: #d7e6d5; background: #eef5ec; color: #326744; }
 .notice.red { border-color: #e8c7c3; background: #fcf0ed; color: #8b312e; }
 .modal { border: 1px solid #d0dae7; border-radius: 11px; padding: 0; max-width: min(555px, calc(100vw - 28px)); width: 100%; color: var(--ink); box-shadow: 0 16px 66px #14223a55; }
+.archive-hash { overflow-wrap: anywhere; }
 .modal::backdrop { background: #0e1d37a0; }
 .dialog-inner header, .dialog-inner footer { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 12px 15px; }
 .dialog-inner header { border-bottom: 1px solid var(--line); }

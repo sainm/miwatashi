@@ -97,7 +97,7 @@ function screen(path: string, scope: { id: string; name: string } | undefined, s
     case 'profiles': return <ProfilesProduct/>
     case 'plugins': return isProductMode ? <GrantsProduct key="plugins-product"/> : <Plugins key="plugins"/>
     case 'market': return isProductMode ? <MarketProduct key="market-product"/> : <Plugins key="market" market/>
-    case 'reviews': return isProductMode ? <ReviewsProduct/> : <Reviews/>
+    case 'reviews': return isProductMode ? <ReviewsProduct key={scope?.id}/> : <Reviews/>
     case 'evals': return isProductMode ? <EvalsProduct/> : <Evals/>
     case 'settings': return <Settings/>
     default: return <><PageHeader title="ページが見つかりません" description="ナビゲーションから画面を選択してください。"/><Empty title="該当する画面がありません"><LinkButton to="/chat">チャットへ</LinkButton></Empty></>

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 
 use super::execution_store::{FINDING_COLUMNS, FINDING_FROM, FindingRecord, finding_from_row};
-use super::store::{SourceRecord, append_event};
+use super::store::{EVENT_COLUMNS, EVENT_FROM, EventRecord, SourceRecord, append_event, event_from_row};
 use super::Store;
 
 const SUBJECT_ID: &str = "local-user";
@@ -67,6 +67,7 @@ pub struct ReportRecord {
     pub run_id: i64,
     pub objective: String,
     pub findings: Vec<FindingRecord>,
+    pub evidence: Vec<EventRecord>,
     pub candidates: Vec<CandidateRecord>,
     pub assessments: Vec<AssessmentRecord>,
     pub external_evidence: Vec<ExternalEvidenceRecord>,
@@ -536,10 +537,16 @@ impl Store {
     }
 
     pub async fn run_report(&self, project_id: &str, run_id: i64) -> Result<ReportOutcome, sqlx::Error> {
+        // All report data must come from the same committed snapshot, including
+        // the evidence later saved inside the immutable archive JSON.
+        let mut snapshot = self.pool().begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *snapshot)
+            .await?;
         let run = sqlx::query("SELECT id, objective FROM runs WHERE id = $1 AND project_id = $2")
             .bind(run_id)
             .bind(project_id)
-            .fetch_optional(self.pool())
+            .fetch_optional(&mut *snapshot)
             .await?;
         let Some(run) = run else {
             return Ok(ReportOutcome::Missing);
@@ -549,7 +556,7 @@ impl Store {
             "SELECT {FINDING_COLUMNS} {FINDING_FROM} WHERE f.run_id = $1 AND f.review_state = 'confirmed' ORDER BY f.id"
         ))
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
         .map(finding_from_row)
@@ -561,7 +568,7 @@ impl Store {
             "SELECT {CANDIDATE_COLUMNS} FROM run_candidates WHERE run_id = $1 ORDER BY id"
         ))
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
         .map(candidate_from_row)
@@ -570,18 +577,37 @@ impl Store {
             "SELECT {ASSESSMENT_COLUMNS} FROM run_process_assessments WHERE run_id = $1 ORDER BY id"
         ))
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
         .map(assessment_from_row)
         .collect();
-        let external_evidence = self.external_evidence(run_id).await?;
+        let sequences: Vec<i32> = findings.iter().flat_map(|finding| finding.evidence_sequences.iter().copied()).collect();
+        let evidence = sqlx::query(&format!(
+            "SELECT {EVENT_COLUMNS} {EVENT_FROM} WHERE e.run_id = $1 AND e.kind = 'run.evidence_added' AND e.sequence = ANY($2) ORDER BY e.sequence"
+        ))
+        .bind(run_id)
+        .bind(&sequences)
+        .fetch_all(&mut *snapshot)
+        .await?
+        .into_iter()
+        .map(event_from_row)
+        .collect();
+        let external_evidence = sqlx::query(&format!(
+            "SELECT {EXTERNAL_COLUMNS} FROM run_external_evidence e JOIN knowledge_snapshots s ON s.id = e.snapshot_id WHERE e.run_id = $1 ORDER BY e.id"
+        ))
+        .bind(run_id)
+        .fetch_all(&mut *snapshot)
+        .await?
+        .into_iter()
+        .map(external_from_row)
+        .collect();
         let unlinked_sources = sqlx::query(
             "SELECT latest.id, latest.name, latest.imported_at FROM (SELECT DISTINCT ON (name) id, name, imported_at FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest WHERE NOT EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = $2 AND e.kind = 'run.evidence_added' AND e.source_id = latest.id) ORDER BY latest.id DESC",
         )
         .bind(project_id)
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
         .map(|row| SourceRecord {
@@ -590,10 +616,12 @@ impl Store {
             imported_at: row.get("imported_at"),
         })
         .collect();
+        snapshot.commit().await?;
         Ok(ReportOutcome::Ready(ReportRecord {
             run_id,
             objective,
             findings,
+            evidence,
             candidates,
             assessments,
             external_evidence,

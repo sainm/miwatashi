@@ -13,7 +13,7 @@ use super::workflow_store::{
     AssessmentOutcome, AssessmentRecord, CandidateOutcome, CandidatePatchOutcome, CandidateRecord, ContextOutcome,
     ContextRecord, ExternalEvidenceRecord, ReportOutcome, ReportRecord,
 };
-use super::{ApiError, AppState, ProjectQuery, SourceBody, timestamp, validate_identifier, validate_positive};
+use super::{ApiError, AppState, EventBody, ProjectQuery, SourceBody, timestamp, validate_identifier, validate_positive};
 use crate::support;
 
 const CANDIDATE_KINDS: [&str; 3] = ["business_process", "business_rule", "technical_asset"];
@@ -156,6 +156,7 @@ pub struct ReportBody {
     generated_at: String,
     objective: String,
     findings: Vec<FindingBody>,
+    evidence: Vec<EventBody>,
     candidates: Vec<CandidateBody>,
     assessments: Vec<AssessmentBody>,
     #[serde(rename = "externalEvidence")]
@@ -171,6 +172,7 @@ impl From<ReportRecord> for ReportBody {
             generated_at: timestamp(Utc::now()),
             objective: record.objective,
             findings: record.findings.into_iter().map(FindingBody::from).collect(),
+            evidence: record.evidence.into_iter().map(EventBody::from).collect(),
             candidates: record.candidates.into_iter().map(CandidateBody::from).collect(),
             assessments: record.assessments.into_iter().map(AssessmentBody::from).collect(),
             external_evidence: record

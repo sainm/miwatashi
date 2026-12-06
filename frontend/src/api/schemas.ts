@@ -590,6 +590,7 @@ export const runReportSchema = z.object({
   objective: z.string(),
   externalEvidence: z.array(runExternalEvidenceSchema.extend({ snapshotKey: z.string() })),
   findings: z.array(findingSchema),
+  evidence: z.array(runEventSchema).optional(),
   candidates: z.array(runCandidateSchema),
   assessments: z.array(runAssessmentSchema),
 })
