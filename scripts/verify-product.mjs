@@ -103,6 +103,46 @@ async function ready(api, port) {
   throw new Error(`ポート ${port} の API が起動しませんでした。`)
 }
 
+// Run only after all product processes have exited. The caller supplies the
+// credentials and loopback port of the disposable cluster created below.
+async function verifyBackupRestore(pgport, password) {
+  const destination = 'miwatashi_restore_' + randomBytes(6).toString('hex')
+  const backup = join(directory, 'product-regression.dump')
+  const source = { ...localEnv, PGHOST: '127.0.0.1', PGPORT: String(pgport), PGUSER: 'verify',
+    PGPASSWORD: password, PGDATABASE: 'postgres', PGCONNECT_TIMEOUT: '5' }
+  const restored = { ...source, PGDATABASE: destination }
+  const psql = ['--no-psqlrc', '--set', 'ON_ERROR_STOP=1', '-At', '--command']
+  // Table names/order clauses are fixed. Print only counts and hashes, not excerpts or credentials.
+  const pinned = [
+    ['runs', 'id'], ['run_events', 'run_id, sequence'], ['local_sources', 'id'],
+    ['run_contexts', 'run_id'], ['run_executions', 'id'], ['execution_sources', 'execution_id, source_id'],
+    ['run_findings', 'id'], ['finding_evidence', 'finding_id, evidence_sequence'],
+    ['knowledge_snapshots', 'id'], ['run_external_evidence', 'id'],
+    ['run_archives', 'id'], ['run_review_submissions', 'id'], ['run_change_reviews', 'id'],
+    ['engine_releases', 'id'], ['eval_results', 'id'],
+  ]
+  const compare = pinned.map(([table, order]) => `SELECT '${table}', count(*),
+     encode(sha256(convert_to(coalesce(string_agg(md5(to_jsonb(t)::text), '' ORDER BY ${order}), ''), 'UTF8')), 'hex') FROM ${table} t`)
+    .join(' UNION ALL ') + ' ORDER BY 1'
+  const read = (env, sql) => execFileSync('psql', [...psql, sql], { cwd: root, env, encoding: 'utf8', timeout: 30000 }).trim()
+  const before = read(source, compare)
+  if (before.split('\n').length !== pinned.length || before.split('\n').some(row => Number(row.split('|')[1]) === 0)
+      || read(source, "SELECT EXISTS (SELECT FROM run_review_submissions WHERE state = 'approved')") !== 't'
+      || read(source, "SELECT EXISTS (SELECT FROM local_sources GROUP BY project_id, name HAVING count(*) > 1)") !== 't'
+      || read(source, "SELECT EXISTS (SELECT FROM engine_releases WHERE quality_gate_json IS NOT NULL)") !== 't') {
+    throw new Error('バックアップ検証に必要な固定版・承認・品質ゲートの合成記録がありません。')
+  }
+  await run('pg_dump', ['--format=custom', '--file', backup], source)
+  await run('psql', [...psql, `CREATE DATABASE ${destination} TEMPLATE template0`], source)
+  await run('pg_restore', ['--exit-on-error', '--no-owner', '--no-acl', '--dbname', destination, backup], restored)
+  const after = read(restored, compare)
+  if (after !== before) {
+    const changed = before.split('\n').filter((row, index) => row !== after.split('\n')[index]).map(row => row.split('|')[0])
+    throw new Error('復元後の行数・データハッシュが一致しません: ' + changed.join(', '))
+  }
+  console.log(`バックアップ復元: 別の空 DB へ復元し、Run・固定資料と引用・審査・公開判定を含む ${pinned.length} テーブルの行数・ハッシュが一致。`)
+}
+
 async function productSuite(label, binary, environment, scripts) {
   ensureRunning()
   await portProbe(4319)
@@ -198,6 +238,7 @@ try {
     }]),
     MIWATASHI_VERIFY_EXTERNAL_EXECUTION: '1',
   }, cisOnly ? ['verify-cis-simulation', 'verify-knowledge-gaps', 'verify-snapshot-comparison'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-knowledge-gaps', 'verify-snapshot-comparison', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination', 'verify-market-copilot'])
+  if (args.includes('--sql-contracts')) await verifyBackupRestore(pgport, password)
   console.log('\n合成データによる製品受入が完了しました。実モデル・企業環境への接続はしていません。')
 } catch (error) {
   console.error(error.message)

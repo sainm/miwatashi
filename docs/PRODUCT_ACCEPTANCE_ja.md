@@ -24,12 +24,13 @@ npm run verify:product
 |---|---|
 | 空の DB 初期化とマイグレーション | `docs/verify_contracts.py` の `empty` および Rust API の起動 |
 | 旧版 DB を更新して過去の記録を保持 | 同スクリプトの `v2`。001／002 の旧 Run・イベント・資料と引用を入れてから現行へ更新 |
+| 独立 DB へのバックアップ復元 | `--sql-contracts` の最後に合成 DB を `pg_dump` し、同じ一時クラスタ内の空 DB に `pg_restore`。固定資料、引用、承認済みアーカイブ、品質判定など 15 テーブルの行数と内容ハッシュを比較 |
 | 中断後の実行状態と履歴 | Rust の `cancel_and_recovery_follow_the_state_machine`。中断実行・取消要求を回復し、二重回復を防止 |
 | Engine 検証後の市場承認 | 同じ DB 接続で資産版の検索を再利用し、Engine と市場で同じ型の公開版番号を照合 |
 | 固定資料の版と調査結果の追跡 | `scripts/verify-local-source-diff.mjs`、`scripts/verify-run-workflow.mjs`、`scripts/verify-eval-source-pin.mjs` |
 | エンジン、外部 Snapshot、Studio の合成受入 | `scripts/verify-cis-simulation.mjs`、`scripts/verify-knowledge-mcp.mjs`、`scripts/verify-studio-combination.mjs` |
 
-Actions には企業接続用の認証情報を渡しません。この設定は PR に検証結果を表示するもので、失敗時にマージを止める必須チェックの設定とは別です。DB バックアップからの復元と実環境での受入はこのジョブの範囲外です。
+Actions には企業接続用の認証情報を渡しません。この設定は PR に検証結果を表示するもので、失敗時にマージを止める必須チェックの設定とは別です。検証用の DB とバックアップはこの実行専用で、処理の後に破棄します。本番のバックアップ設定、災害復旧時間・復旧時点、ロール／ACL の復元、および実環境での受入はこのジョブの範囲外です。
 
 ### 合成テストで確認する内容
 
