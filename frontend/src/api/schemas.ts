@@ -69,6 +69,21 @@ export const runEventSchema = z.object({
 })
 
 export const localSourceSchema = z.object({ id: positiveInteger, name: z.string(), importedAt: timestamp })
+export const localSourceVersionsSchema = z.object({ versions: z.array(localSourceSchema).max(100), truncated: z.boolean() })
+export const localSourceDiffSchema = z.object({
+  before: localSourceSchema, after: localSourceSchema,
+  diff: z.object({
+    algorithm: z.enum(['line_lcs', 'replacement_block']),
+    additions: z.number().int().nonnegative(), removals: z.number().int().nonnegative(),
+    omittedRows: z.number().int().nonnegative(),
+    rows: z.array(z.object({
+      kind: z.enum(['removed', 'added']), sourceId: positiveInteger, line: positiveInteger,
+      text: z.string(), clipped: z.boolean(),
+    })).max(160),
+  }),
+})
+export type LocalSourceDiff = z.infer<typeof localSourceDiffSchema>
+
 
 export const searchHitSchema = z.object({ source: eventSourceSchema, text: z.string() })
 

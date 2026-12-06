@@ -233,6 +233,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const [events, setEvents] = useState<RunEvent[]>([])
   const [sources, setSources] = useState<LocalSource[]>([])
   const [pinned, setPinned] = useState<number[]>([])
+  const sourceSelectionInitialized = useRef(false)
   const [includeExternal, setIncludeExternal] = useState(false)
   const [includeMcp, setIncludeMcp] = useState(false)
   useEffect(() => { setIncludeExternal(false); setIncludeMcp(false) }, [project.id, runId])
@@ -311,7 +312,10 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       setRun(runResult)
       setSources(sourceResult)
       setExecutions(executionResult)
-      setPinned(current => current.length ? current : sourceResult.map(item => item.id))
+      if (!sourceSelectionInitialized.current) {
+        sourceSelectionInitialized.current = true
+        setPinned(sourceResult.slice(0, 32).map(item => item.id))
+      }
       const current = selectedRef.current
       if (current === null && executionResult.length) await selectExecution(executionResult[0].id, signal)
       else if (current !== null) await loadDetail(current, signal)
@@ -331,6 +335,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     setRun(null)
     setExecutions([])
     setSources([])
+    sourceSelectionInitialized.current = false
     setPinned([])
     setBackgroundError('')
     setActionError('')
@@ -440,9 +445,18 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     }
   }
 
+  const retainedVersions = new Map<number, { id: number; name: string }>()
+  const latestIds = new Set(sources.map(source => source.id))
+  for (const event of events) {
+    if (event.kind === 'run.evidence_added' && event.source && !latestIds.has(event.source.id)) {
+      retainedVersions.set(event.source.id, { id: event.source.id, name: event.source.name })
+    }
+  }
+  const selectableIds = new Set([...latestIds, ...retainedVersions.keys()])
+
   async function startExecution() {
     if (pendingAction) return
-    const sourceIds = pinned.length === sources.length && sources.length > 0 ? undefined : pinned
+    const sourceIds = pinned.filter(id => selectableIds.has(id))
     setPendingAction('execute')
     setActionError('')
     try {
@@ -648,9 +662,19 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
             <h3>{localRunsText.executions.sources}</h3>
             <p className="muted">{localRunsText.executions.sourcesHint}</p>
             {sources.length ? sources.map(source => <label className="filter-row" key={source.id}>
-              <input type="checkbox" checked={pinned.includes(source.id)} onChange={event => setPinned(current => event.target.checked ? [...current, source.id] : current.filter(item => item !== source.id))}/>
-              <span>{source.name}</span><small>{formatDateTime(source.importedAt)}</small>
+              <input type="checkbox" checked={pinned.includes(source.id)} disabled={pendingAction !== '' || (!pinned.includes(source.id) && pinned.filter(id => selectableIds.has(id)).length >= 32)} onChange={event => setPinned(current => event.target.checked ? [...current, source.id] : current.filter(item => item !== source.id))}/>
+              <span>{source.name}</span><small>版 #{source.id} ／ {formatDateTime(source.importedAt)}</small>
             </label>) : <Notice>{localRunsText.executions.noSources}</Notice>}
+            {retainedVersions.size > 0 && <>
+              <h4>根拠で参照した旧版（必要な版だけ選択）</h4>
+              {[...retainedVersions.values()].map(source => <label className="filter-row" key={source.id}>
+                <input type="checkbox" checked={pinned.includes(source.id)}
+                  disabled={pendingAction !== '' || (!pinned.includes(source.id) && pinned.filter(id => selectableIds.has(id)).length >= 32)}
+                  onChange={event => setPinned(current => event.target.checked ? [...current, source.id] : current.filter(item => item !== source.id))}/>
+                <span>{source.name} ／ 旧版 #{source.id}</span>
+              </label>)}
+            </>}
+            {pinned.filter(id => selectableIds.has(id)).length >= 32 && <Notice>固定する資料は最大 32 版です。選択を外して入れ替えられます。</Notice>}
             {investigation && <label className="filter-row">
               <input type="checkbox" checked={includeExternal} disabled={pendingAction !== ''} onChange={event => setIncludeExternal(event.target.checked)}/>
               <span>再確認済みの外部根拠を使用</span>

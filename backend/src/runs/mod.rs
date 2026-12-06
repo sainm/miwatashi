@@ -8,6 +8,7 @@ pub(crate) mod plan;
 pub(crate) mod readonly_mcp;
 mod review;
 mod review_store;
+mod source_history;
 mod sources;
 mod sse;
 mod store;
@@ -314,6 +315,7 @@ async fn add_evidence(
     validate_positive(run_id, "Run ID")?;
     validate_positive(request.source_id, "資料 ID")?;
     validate_positive(request.line, "行番号")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     match state
         .store
         .add_evidence(&query.project_id, run_id, request.source_id, request.line)
@@ -393,6 +395,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/runs/{id}/plan", get(plan::get_plan))
         .route("/api/local-sources", get(list_sources).post(import_source))
         .route("/api/local-sources/search", get(search_sources))
+        .route("/api/local-sources/versions", get(source_history::versions))
+        .route("/api/local-sources/diff", get(source_history::compare))
         .merge(workflow::routes())
         .merge(review::routes())
         .with_state(state)

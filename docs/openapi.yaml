@@ -427,6 +427,49 @@ paths:
                 $ref: '#/components/schemas/SearchResult'
         '400':
           $ref: '#/components/responses/BadRequest'
+  /api/local-sources/versions:
+    get:
+      tags: [sources]
+      operationId: listLocalSourceVersions
+      summary: 同名資料の固定版一覧（最大 100 版）
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdQuery'
+        - {name: sourceId, in: query, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: 資料版一覧
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalSourceVersions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/local-sources/diff:
+    get:
+      tags: [sources]
+      operationId: compareLocalSourceVersions
+      summary: 同一プロジェクト・同名資料の二つの固定版を比較する
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdQuery'
+        - {name: beforeId, in: query, required: true, schema: {type: integer, minimum: 1}}
+        - {name: afterId, in: query, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: 変更行と各行の元ファイル版・行番号
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalSourceDiff'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/projects:
     get:
       tags: [projects]
@@ -3046,6 +3089,45 @@ components:
             taskLabels は上限の影響を受けた予定観点であり、完了記録ではない。
             execution.finished の openQuestions は実行後も確認できなかった事項。
             途中経過であり、実行が確定したかは execution.finished を参照する。
+    LocalSourceVersions:
+      type: object
+      required: [versions, truncated]
+      properties:
+        versions:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/LocalSource'
+        truncated:
+          type: boolean
+    LocalSourceDiff:
+      type: object
+      required: [before, after, diff]
+      properties:
+        before:
+          $ref: '#/components/schemas/LocalSource'
+        after:
+          $ref: '#/components/schemas/LocalSource'
+        diff:
+          type: object
+          required: [algorithm, additions, removals, omittedRows, rows]
+          properties:
+            algorithm: {type: string, enum: [line_lcs, replacement_block]}
+            additions: {type: integer, minimum: 0}
+            removals: {type: integer, minimum: 0}
+            omittedRows: {type: integer, minimum: 0}
+            rows:
+              type: array
+              maxItems: 160
+              items:
+                type: object
+                required: [kind, sourceId, line, text, clipped]
+                properties:
+                  kind: {type: string, enum: [added, removed]}
+                  sourceId: {type: integer, minimum: 1}
+                  line: {type: integer, minimum: 1}
+                  text: {type: string}
+                  clipped: {type: boolean}
     LocalSource:
       type: object
       required: [id, name, importedAt]

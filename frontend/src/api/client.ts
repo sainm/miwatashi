@@ -29,6 +29,8 @@ import {
   preferencesSchema,
   threadSchema,
   localSourceSchema,
+  localSourceVersionsSchema,
+  localSourceDiffSchema,
   marketPackageSchema,
   marketReleaseSchema,
   marketSubmissionSchema,
@@ -223,6 +225,14 @@ export async function confirmFinding(
 export async function listLocalSources(projectId: string, signal?: AbortSignal): Promise<LocalSource[]> {
   const { data } = await send('/api/local-sources', { schema: z.array(localSourceSchema), query: { projectId }, signal })
   return data
+}
+
+export async function listLocalSourceVersions(projectId: string, sourceId: number, signal?: AbortSignal) {
+  return (await send('/api/local-sources/versions', { schema: localSourceVersionsSchema, query: { projectId, sourceId }, signal })).data
+}
+
+export async function compareLocalSourceVersions(projectId: string, beforeId: number, afterId: number, signal?: AbortSignal) {
+  return (await send('/api/local-sources/diff', { schema: localSourceDiffSchema, query: { projectId, beforeId, afterId }, signal })).data
 }
 
 export async function importLocalSource(

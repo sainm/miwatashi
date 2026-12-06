@@ -8,6 +8,7 @@ import { isProductMode } from '../../app/mode'
 import { useRoute } from '../../app/store'
 import { formatDateTime, localKnowledgeText } from '../../app/strings'
 import { ExternalKnowledge } from './external-knowledge'
+import { SourceVersionDiff } from './source-version-diff'
 import { Badge, Button, Empty, Field, LinkButton, Notice, PageHeader, Panel, SearchBox } from '../../ui/components'
 
 export function LocalKnowledge({ projectId, explorer = false }: { projectId?: string; explorer?: boolean }) {
@@ -141,6 +142,8 @@ export function LocalKnowledge({ projectId, explorer = false }: { projectId?: st
               <tbody>{sources.map(source => <tr key={source.id}><td>{source.name}</td><td>{formatDateTime(source.importedAt)}</td></tr>)}</tbody></table></div>
             : <Empty title={localKnowledgeText.emptyTitle}>{localKnowledgeText.emptyBody}</Empty>}
         </Panel>
+        {explorer && <SourceVersionDiff key={projectId} projectId={projectId} sources={sources}
+          runId={runs.some(run => run.id === runId) ? runId : undefined}/>}
         <Panel title={localKnowledgeText.searchTitle} icon={Search}>
           {explorer && <div className="panel-body"><Field label="根拠を追加する調査"><select value={runId || ''} onChange={event => setRunId(Number(event.target.value))}>
             <option value="">調査を選択</option>{runs.map(run => <option value={run.id} key={run.id}>{run.title}</option>)}

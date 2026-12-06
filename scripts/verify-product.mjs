@@ -153,7 +153,7 @@ try {
     await run('npm', ['run', 'build'], demoEnv)
     await run('npm', ['test'], demoEnv)
     await productSuite('製品モード（固定応答）', binary, { ...env, MIWATASHI_EXECUTION_ADAPTER: 'fixture' },
-      ['verify-eval-source-pin', 'verify-run-workflow'])
+      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-local-source-diff'])
     await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
       ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
     }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search'])
