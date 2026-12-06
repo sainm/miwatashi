@@ -23,6 +23,7 @@ import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Pan
 import { evidenceLabel } from './evidence-label'
 import { RunPresentation } from './run-presentation'
 import { supplementFor } from './supplement-progress'
+import { planRankFor } from './plan-ranking'
 import { candidateLabel, planProcesses, RunWorkflow } from './workflow-product'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
@@ -387,6 +388,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const noteEvents = events.filter(event => event.kind === 'run.note_added')
   const selectedExecution = executions.find(item => item.id === selected)
   const supplement = supplementFor(selectedExecution, events)
+  const rankedPlan = planRankFor(selectedExecution, events)
   const quoted = (sourceId: number, line: number) => evidenceEvents.some(event => event.source?.id === sourceId && event.source.line === line)
 
   async function submitNote() {
@@ -674,6 +676,9 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         </Panel>
       </div>
       <div className="side-stack">
+        {rankedPlan && <Panel title={`実行時の調査順序（実行 #${selectedExecution?.id}）`} icon={ClipboardList}>
+          <div className="panel-body"><RunPresentation section="rankedPlan" execution={selectedExecution} rankingEvents={events}/></div>
+        </Panel>}
         {supplement && <Panel title={`補足調査（実行 #${selectedExecution?.id}）`} icon={History}>
           <div className="panel-body"><RunPresentation section="supplement" execution={selectedExecution}
             supplementEvents={supplement.outcome ? [supplement.started, supplement.outcome] : [supplement.started]}/></div>

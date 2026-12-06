@@ -320,6 +320,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
                 <label><input type="checkbox" checked={draft.dynamic === true} onChange={event => edit({ dynamic: event.target.checked })}/>動的な調査計画を有効化</label>
                 <label><input type="checkbox" checked={draft.replan === true} onChange={event => edit({ replan: event.target.checked })}/>調査中の計画修正を許可</label>
               </div>
+              {draft.dynamic === true && <Notice>接続モードで条件を満たす場合のみ、固定計画の順序をモデルが提案します。対象や資料は増えません。</Notice>}
               <div className="form-line">
                 <Field label="最大調査ステップ数"><input type="number" min="1" max="100" value={count(draft.steps)} onChange={event => edit({ steps: Number(event.target.value) })}/></Field>
                 <Field label="最大探索深度"><input type="number" min="1" max="100" value={count(draft.depth)} onChange={event => edit({ depth: Number(event.target.value) })}/></Field>

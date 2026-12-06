@@ -651,7 +651,12 @@ impl Store {
         execution_id: i64,
         stage: &str,
         message: &str,
+        task_order: Option<&[String]>,
     ) -> Result<(), sqlx::Error> {
+        let mut payload = json!({ "executionId": execution_id, "stage": stage, "message": message });
+        if let Some(task_order) = task_order {
+            payload["taskOrder"] = json!(task_order);
+        }
         let mut transaction = self.pool().begin().await?;
         append_event(
             &mut transaction,
@@ -660,7 +665,7 @@ impl Store {
             None,
             None,
             None,
-            Some(&json!({ "executionId": execution_id, "stage": stage, "message": message })),
+            Some(&payload),
         )
         .await?;
         transaction.commit().await?;

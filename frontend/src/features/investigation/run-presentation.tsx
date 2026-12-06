@@ -11,15 +11,17 @@ import type { Execution, Finding, InvestigationPlan, RunEvent } from '../../api/
 import { executionStatusLabels, impactLabels, reviewStateLabels, targetKindLabels } from '../../app/strings'
 import { evidenceLabel } from './evidence-label'
 import { readSupplementEvent, supplementFor } from './supplement-progress'
+import { planRankFor } from './plan-ranking'
 import { Empty } from '../../ui/components'
 
-type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement'
+type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan'
 type Presentation = {
   plan?: InvestigationPlan
   execution?: Execution
   findings?: Finding[]
   evidence?: RunEvent[]
   supplementEvents?: RunEvent[]
+  rankingEvents?: RunEvent[]
   renderFinding?: (finding: Finding) => ReactNode
 }
 const dataContext = createContext<Presentation>({})
@@ -93,15 +95,35 @@ function Supplement({ execution, supplementEvents }: Presentation) {
   </div>
 }
 
+const rankLabels = {
+  plan_rank_started: '調査順序を確認中',
+  plan_rank_applied: '動的な順序を採用',
+  plan_rank_fallback: '固定順序に戻した',
+  plan_rank_skipped: '固定計画を使用',
+} as const
+
+function RankedPlan({ execution, rankingEvents }: Presentation) {
+  const ranking = planRankFor(execution, rankingEvents)
+  if (!ranking) return null
+  const interrupted = execution?.status === 'cancelled' || execution?.status === 'failed'
+  return <div className="side-stack">
+    <TextCallout variant="neutral" title={interrupted && ranking.stage === 'plan_rank_started' ? '順位付けは未完了' : rankLabels[ranking.stage]}
+      description={ranking.message}/>
+    {ranking.taskOrder && <Steps>{ranking.taskOrder.map((label, index) => <StepsItem key={index} title={label} details=""/>)}</Steps>}
+    <p className="muted">固定計画の工程と観点を並べ替えます。各工程の調査完了や影響判定を示すものではありません。</p>
+  </div>
+}
+
 const RunView = defineComponent({
   name: 'RunView',
   description: 'Shows the selected section of the stored investigation and its review state.',
-  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement']) }),
+  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan']) }),
   component: ({ props }) => {
     const data = useContext(dataContext)
     switch (props.section) {
       case 'plan': return <Plan plan={data.plan}/>
       case 'findings': return <Findings {...data}/>
+      case 'rankedPlan': return <RankedPlan {...data}/>
       case 'supplement': return <Supplement {...data}/>
       case 'evidence': return <Evidence evidence={data.evidence}/>
       case 'briefing': return <>
@@ -111,6 +133,7 @@ const RunView = defineComponent({
         </div>}
         <Accordion type="multiple" variant="clear">
           <AccordionItem value="plan"><AccordionTrigger text="調査計画"/><AccordionContent><Plan plan={data.plan}/></AccordionContent></AccordionItem>
+          {planRankFor(data.execution, data.rankingEvents) && <AccordionItem value="rankedPlan"><AccordionTrigger text="実行時の調査順序"/><AccordionContent><RankedPlan {...data}/></AccordionContent></AccordionItem>}
           {supplementFor(data.execution, data.supplementEvents) && <AccordionItem value="supplement"><AccordionTrigger text="補足調査"/><AccordionContent><Supplement {...data}/></AccordionContent></AccordionItem>}
           {data.execution && <AccordionItem value="findings"><AccordionTrigger text="影響所見"/><AccordionContent><Findings {...data}/></AccordionContent></AccordionItem>}
           {!!data.evidence?.length && <AccordionItem value="evidence"><AccordionTrigger text="最近の根拠"/><AccordionContent><Evidence evidence={data.evidence}/></AccordionContent></AccordionItem>}

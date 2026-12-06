@@ -345,6 +345,7 @@ export const executionEventPayloadSchema = z.object({
   resultKind: executionResultKindSchema.nullable().optional(),
   failureCode: executionFailureCodeSchema.nullable().optional(),
   stage: z.string().optional(),
+  taskOrder: z.array(z.string().max(400)).max(24).optional(),
   message: z.string().optional(),
 })
 

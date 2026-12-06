@@ -238,6 +238,15 @@ impl ProgressSink {
     }
 
     pub async fn report(&self, stage: &str, message: &str) -> Result<(), ExecutionFailure> {
+        self.report_with_task_order(stage, message, None).await
+    }
+
+    pub async fn report_plan_order(&self, stage: &str, message: &str, tasks: &[crate::runs::plan::PlanTask]) -> Result<(), ExecutionFailure> {
+        let labels = tasks.iter().map(|task| task.label.chars().take(200).collect()).collect::<Vec<String>>();
+        self.report_with_task_order(stage, message, Some(&labels)).await
+    }
+
+    async fn report_with_task_order(&self, stage: &str, message: &str, task_order: Option<&[String]>) -> Result<(), ExecutionFailure> {
         if self.cancellation.is_cancelled() {
             return Err(ExecutionFailure::Interrupted);
         }
@@ -255,7 +264,7 @@ impl ProgressSink {
                     return Err(ExecutionFailure::Interrupted);
                 }
                 store
-                    .append_execution_progress(*run_id, *execution_id, stage, message)
+                    .append_execution_progress(*run_id, *execution_id, stage, message, task_order)
                     .await
                     .map_err(|_| ExecutionFailure::StorageFailed)
             }

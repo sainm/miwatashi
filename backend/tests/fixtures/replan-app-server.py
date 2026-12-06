@@ -19,10 +19,29 @@ for line in sys.stdin:
     method = request["method"]
     if method == "initialize":
         send({"id": request["id"], "result": {}})
+    elif method == "config/read":
+        send({"id": request["id"], "result": {"config": {}}})
     elif method == "thread/start":
         send({"id": request["id"], "result": {"thread": {"id": "test-thread"}}})
     elif method == "turn/start":
         prompt = request["params"]["input"][0]["text"]
+        if prompt.startswith("動的な調査計画の順位付けです。"):
+            assert "### 資料" not in prompt and "SYNTHETIC_SOURCE_ONLY" not in prompt
+            spec = json.loads(prompt.splitlines()[-1])
+            assert [task["label"] for task in spec["tasks"]] == ["画面確認", "DB確認"]
+            assert "static-order" not in spec["objective"]
+            order = [0, 0] if "invalid-order" in spec["objective"] else [1, 0]
+            assert request["params"]["outputSchema"]["required"] == ["order"]
+            send({"id": request["id"], "result": {}})
+            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps({"order": order})}})
+            event("turn/completed", {"turn": {"status": "completed"}})
+            continue
+        if "dynamic-order" in prompt or "invalid-order" in prompt or "static-order" in prompt:
+            plan = re.search(r"固定した業務工程・調査観点[^\n]+\n([^\n]+)", prompt)
+            actual = [item["label"] for item in json.loads(plan.group(1))["tasks"]]
+            expected = ["DB確認", "画面確認"] if "dynamic-order" in prompt else ["画面確認", "DB確認"]
+            assert actual == expected, (actual, expected)
+            assert "SYNTHETIC_SOURCE_ONLY" in prompt
         ids = dict((name, int(source_id)) for source_id, name in
                    re.findall(r"### 資料 ID=(\d+) 名前=(\S+)", prompt))
         assert {"screen.jsp", "Check.java", "schema.sql"} == set(ids)

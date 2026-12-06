@@ -3036,6 +3036,8 @@ components:
             外部引用の run.evidence_added では source の代わりに externalEvidenceId・snapshotId・snapshotKey・verifiedSourceId・locator・contentHash を持つ。text は保存済みの抜粋。
             execution.progress の補足調査は executionId・stage・message を持つ。
             stage は開始の replan、または replan_adopted / replan_retained_insufficient / replan_retained_invalid / replan_retained_incomplete。
+            順位付けの stage は plan_rank_started / plan_rank_applied / plan_rank_fallback / plan_rank_skipped。
+            plan_rank_applied と plan_rank_fallback の taskOrder は本調査に渡した順の工程・観点ラベル。
             途中経過であり、実行が確定したかは execution.finished を参照する。
     LocalSource:
       type: object

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{ApiError, AppState, ProjectQuery, validate_identifier, validate_positive};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InvestigationPlan {
     pub engine_release_id: Option<i64>,
@@ -16,7 +16,7 @@ pub(crate) struct InvestigationPlan {
     pub tasks: Vec<PlanTask>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlanTask {
     pub kind: &'static str,
