@@ -140,6 +140,40 @@ try {
     .getByRole('button', { name: /結果を見る|表示中/ }).click()
   await expect(page.getByText('所見と根拠の一致 1/1', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('正解表で裏付けられない影響断定 1 件', { exact: true }).first()).toBeVisible()
+  const symbolSource = await writeSource('CheckRule.java', [
+    'UNRELATED_BEFORE', 'boolean validate() {', 'return checkRule();', '}', 'UNRELATED_AFTER',
+  ].join('\n'))
+  await api('PATCH', enginePath, { revision: 2, draft: { ...draft, localSearchStrategy: 'identifier_context' } })
+  await post(`${enginePath}/validations`, { revision: 3 }, 200)
+  const improved = await post(`${enginePath}/releases`, { requestId: requestId(), revision: 3 })
+  const symbolCase = await post(`${evals}/cases`, { requestId: requestId(), key: 'eval-identifier-context' })
+  const symbolVersion = await post(`${evals}/cases/${symbolCase.id}/versions`, {
+    requestId: requestId(), objective: 'CHECK_RULE',
+    expected: {
+      expectedLocalSearchState: 'matched',
+      requiredFindingEvidence: [{ targetRef: 'check-rule', impactState: 'unknown', sourceId: symbolSource.id, line: 3 }],
+      maxUnsupportedImpactClaims: 0,
+    },
+  })
+  const scored = await post(`${evals}/runs`, {
+    requestId: requestId(), baselineReleaseId: release.id, comparisonReleaseId: improved.id,
+    runtimeProfile: 'codex-app-server', sourceMode: 'local_sources', caseVersionIds: [symbolVersion.id], sourceIds: [symbolSource.id],
+  }, 202)
+  let score
+  await expect.poll(async () => {
+    score = await api('GET', `${evals}/runs/${scored.id}`)
+    return score.evalRun.state
+  }).toMatch(/^(succeeded|failed)$/)
+  assert.equal(score.evalRun.state, 'succeeded')
+  const before = score.results.find(item => item.side === 'baseline')
+  const after = score.results.find(item => item.side === 'comparison')
+  assert.equal(before.status, 'failed')
+  assert.equal(before.detail.localSearchState, 'no_match')
+  assert.equal(before.detail.findingEvidenceMatched, 0)
+  assert.equal(after.status, 'passed')
+  assert.equal(after.detail.findingEvidenceMatched, 1)
+  assert.deepEqual(after.detail.localSearch.contextHits.map(hit => hit.line), [2, 4])
+  console.log('Evals: CHECK_RULE → checkRule で従来 0/1、識別子検索 1/1。前後行は一致行と分けて記録')
   console.log('Evals: 同じ固定版で検索あり／なしを比較し、正しい引用件数でも所見との位置対応が誤れば不合格')
   console.log('製品モード: 固定版の末尾を観点別に検索、行と出典を再表示、未提示の行は引用不可、正常 0 件と資料未選択を区別')
 } finally {

@@ -321,6 +321,12 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
                 <label><input type="checkbox" checked={draft.replan === true} onChange={event => edit({ replan: event.target.checked })}/>調査中の計画修正を許可</label>
               </div>
               <label><input type="checkbox" checked={draft.localSearch === true} onChange={event => edit({ localSearch: event.target.checked })}/>選択したローカル資料を調査観点ごとに検索</label>
+              {draft.localSearch === true && <Field label="ローカル資料検索方式">
+                <select value={text(draft.localSearchStrategy) || 'keyword'} onChange={event => edit({ localSearchStrategy: event.target.value })}>
+                  <option value="keyword">キーワード</option>
+                  <option value="identifier_context">識別子を優先・前後の行を添付</option>
+                </select>
+              </Field>}
               {draft.localSearch === true && <Notice>Codex 接続モードでのみ有効です。選択した固定版からキーワードに一致する行を抽出します。外部検索は行いません。</Notice>}
               {draft.dynamic === true && <Notice>接続モードで条件を満たす場合のみ、固定計画の順序をモデルが提案します。対象や資料は増えません。</Notice>}
               <div className="form-line">

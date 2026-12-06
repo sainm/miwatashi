@@ -169,6 +169,9 @@ function LocalSearch({ execution, rankingEvents }: Presentation) {
         </li>)}</ul> : '—'}</TableCell>
       </TableRow>)}</TableBody>
     </Table></div>}
+    {!!trace.contextHits?.length && <details><summary>一致行の前後に付けた行</summary>
+      <ul>{trace.contextHits.map(hit => <li key={`${hit.sourceId}:${hit.line}`}>{sourceName(hit.sourceId)} L{hit.line} ／ 版 #{hit.sourceId}</li>)}</ul>
+    </details>}
     {(trace.skippedTasks > 0 || trace.skippedLines > 0) && <p>上限で除外：観点 {trace.skippedTasks} 件、資料行 {trace.skippedLines} 件</p>}
   </section>
 }

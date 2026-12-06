@@ -355,6 +355,7 @@ const localSearchTraceSchema = z.object({
   })).max(17),
   skippedTasks: z.number().int().nonnegative(),
   skippedLines: z.number().int().nonnegative(),
+  contextHits: z.array(z.object({ sourceId: positiveInteger, line: positiveInteger })).max(102).optional(),
 })
 
 export const executionEventPayloadSchema = z.object({

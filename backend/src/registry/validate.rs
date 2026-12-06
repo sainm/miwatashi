@@ -37,6 +37,11 @@ pub fn inspect(draft: &Value) -> DraftCheck {
     if draft.get("localSearch").is_some_and(|value| !value.is_boolean()) {
         problems.push("ローカル資料検索の有効化は true または false で指定してください。".to_owned());
     }
+    if draft.get("localSearchStrategy").is_some_and(|value| {
+        !matches!(value.as_str(), Some("keyword" | "identifier_context"))
+    }) {
+        problems.push("ローカル資料検索方式が不正です。".to_owned());
+    }
     if let Some(budget) = draft.get("budget") {
         if !budget.is_object() {
             problems.push("予算はオブジェクトで指定してください。".to_owned());

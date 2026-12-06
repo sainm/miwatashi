@@ -45,6 +45,25 @@ for line in sys.stdin:
             event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps({"order": order, "checks": checks})}})
             event("turn/completed", {"turn": {"status": "completed"}})
             continue
+        if "件名: eval-identifier-context" in prompt:
+            entries = [json.loads(line) for line in prompt.splitlines()
+                       if line.startswith('{') and '"sourceId"' in line and '"excerpt"' in line]
+            assert {line["line"] for line in entries} == {2, 3, 4}, entries
+            selected = next(line for line in entries if line["line"] == 3)
+            assert selected["excerpt"] == "return checkRule();"
+            output = {
+                "resultKind": "findings_proposed", "openQuestions": [], "evidence": [],
+                "findings": [{
+                    "target": {"kind": "technical_asset", "label": "呼出識別子", "assetRef": "check-rule"},
+                    "impactState": "unknown", "rationale": "合成資料で呼出行を確認しました。",
+                    "openQuestions": ["業務影響は未確認です。"],
+                    "evidence": [{"sourceId": selected["sourceId"], "line": 3}],
+                }],
+            }
+            send({"id": request["id"], "result": {}})
+            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            event("turn/completed", {"turn": {"status": "completed"}})
+            continue
         if "件名: eval-local-evidence-" in prompt:
             assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
             if "キーワード検索で選んだ固定ローカル資料" in prompt:
