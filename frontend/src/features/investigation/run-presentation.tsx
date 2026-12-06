@@ -14,7 +14,7 @@ import { readSupplementEvent, supplementFor } from './supplement-progress'
 import { planRankFor, unresolvedFor } from './plan-ranking'
 import { Empty } from '../../ui/components'
 
-type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan' | 'unresolved' | 'localSearch'
+type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan' | 'unresolved' | 'localSearch' | 'runtimeBudget'
 type Presentation = {
   plan?: InvestigationPlan
   execution?: Execution
@@ -176,15 +176,52 @@ function LocalSearch({ execution, rankingEvents }: Presentation) {
   </section>
 }
 
+const budgetPhaseLabels = {
+  prepare: '実行上限の確定', plan: '調査計画', load_sources: '固定資料の読み込み', ranking: '動的順位付け',
+  local_search: 'ローカル資料の検索', investigation: '本調査', supplement: '補足調査', finish: '調査処理の終了',
+} as const
+
+export function readRuntimeBudget(event: RunEvent) {
+  if (event.kind !== 'execution.progress') return undefined
+  const { data } = executionEventPayloadSchema.safeParse(event.payload)
+  return data?.stage === 'runtime_budget' && data.runtimeBudget && data.message
+    ? { executionId: data.executionId, limits: data.runtimeBudget, message: data.message, sequence: event.sequence }
+    : undefined
+}
+
+export function runtimeBudgetFor(execution?: Execution, events?: RunEvent[]) {
+  return execution && events ? events.map(readRuntimeBudget)
+    .filter((item): item is NonNullable<ReturnType<typeof readRuntimeBudget>> => item != null && item.executionId === execution.id) : []
+}
+
+function RuntimeBudget({ execution, rankingEvents }: Presentation) {
+  const records = runtimeBudgetFor(execution, rankingEvents)
+  const latest = records.at(-1)?.limits
+  if (!latest) return null
+  return <section aria-label="調査エンジンの実行制限" className="side-stack">
+    <p>時間上限：{latest.timeoutSeconds} 秒 ／ モデル呼出の試行：{latest.attemptedModelTurns}/{latest.maxModelTurns} 回</p>
+    <Steps>{records.filter(record => record.limits.reason !== 'configured').map(record => <StepsItem
+      key={record.sequence} title={budgetPhaseLabels[record.limits.phase]} details={record.message}/>)}</Steps>
+    {records.filter(record => record.limits.taskLabels.length > 0 &&
+      (record.limits.reason === 'timeout' || record.limits.reason === 'task_limit'
+        || (record.limits.phase === 'supplement' && record.limits.reason === 'model_turn_limit'))).map(record =>
+      <details key={record.sequence}><summary>{budgetPhaseLabels[record.limits.phase]}：上限の影響を受けた観点</summary>
+        <ul>{record.limits.taskLabels.map((label, index) => <li key={index}>{label}</li>)}</ul>
+      </details>
+    )}
+  </section>
+}
+
 const RunView = defineComponent({
   name: 'RunView',
   description: 'Shows the selected section of the stored investigation and its review state.',
-  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan', 'unresolved', 'localSearch']) }),
+  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan', 'unresolved', 'localSearch', 'runtimeBudget']) }),
   component: ({ props }) => {
     const data = useContext(dataContext)
     switch (props.section) {
       case 'plan': return <Plan plan={data.plan}/>
       case 'findings': return <Findings {...data}/>
+      case 'runtimeBudget': return <RuntimeBudget {...data}/>
       case 'localSearch': return <LocalSearch {...data}/>
       case 'unresolved': return <Unresolved {...data}/>
       case 'rankedPlan': return <RankedPlan {...data}/>
@@ -198,6 +235,7 @@ const RunView = defineComponent({
         <Accordion type="multiple" variant="clear">
           <AccordionItem value="plan"><AccordionTrigger text="調査計画"/><AccordionContent><Plan plan={data.plan}/></AccordionContent></AccordionItem>
           {planRankFor(data.execution, data.rankingEvents) && <AccordionItem value="rankedPlan"><AccordionTrigger text="実行時の調査順序"/><AccordionContent><RankedPlan {...data}/></AccordionContent></AccordionItem>}
+          {runtimeBudgetFor(data.execution, data.rankingEvents).length > 0 && <AccordionItem value="runtimeBudget"><AccordionTrigger text="調査エンジンの実行制限"/><AccordionContent><RuntimeBudget {...data}/></AccordionContent></AccordionItem>}
           {localSearchFor(data.execution, data.rankingEvents) && <AccordionItem value="localSearch"><AccordionTrigger text="ローカル資料の自動検索"/><AccordionContent><LocalSearch {...data}/></AccordionContent></AccordionItem>}
           {unresolvedFor(data.execution, data.rankingEvents).length > 0 && <AccordionItem value="unresolved"><AccordionTrigger text="実行後の未確認事項"/><AccordionContent><Unresolved {...data}/></AccordionContent></AccordionItem>}
           {supplementFor(data.execution, data.supplementEvents) && <AccordionItem value="supplement"><AccordionTrigger text="補足調査"/><AccordionContent><Supplement {...data}/></AccordionContent></AccordionItem>}

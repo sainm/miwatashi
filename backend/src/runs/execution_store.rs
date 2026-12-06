@@ -653,6 +653,7 @@ impl Store {
         message: &str,
         plan: Option<&crate::runtime::PlanProgress>,
         search: Option<&crate::runtime::local_search::SearchTrace>,
+        budget: Option<&crate::runtime::budget::BudgetTrace>,
     ) -> Result<(), sqlx::Error> {
         let mut payload = json!({ "executionId": execution_id, "stage": stage, "message": message });
         if let Some(plan) = plan {
@@ -661,6 +662,9 @@ impl Store {
         }
         if let Some(search) = search {
             payload["localSearch"] = json!(search);
+        }
+        if let Some(budget) = budget {
+            payload["runtimeBudget"] = json!(budget);
         }
         let mut transaction = self.pool().begin().await?;
         append_event(

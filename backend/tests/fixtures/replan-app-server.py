@@ -28,7 +28,7 @@ for line in sys.stdin:
         if prompt.startswith("動的な調査計画の順位付けです。"):
             assert "### 資料" not in prompt and "SYNTHETIC_SOURCE_ONLY" not in prompt
             spec = json.loads(prompt.splitlines()[-1])
-            assert "static-order" not in spec["objective"]
+            assert "static-order" not in spec["objective"] and "budget-one-turn" not in spec["objective"]
             order = list(range(len(spec["tasks"])))
             checks = []
             if "dynamic-order" in spec["objective"]:
@@ -118,6 +118,9 @@ for line in sys.stdin:
                    re.findall(r"### 資料 ID=(\d+) 名前=(\S+)", prompt))
         assert {"screen.jsp", "Check.java", "schema.sql"} == set(ids)
         second = prompt.startswith("補足調査です。")
+        assert not (second and "budget-one-turn" in prompt)
+        if (not second and "budget-main-timeout" in prompt) or (second and "budget-supplement-timeout" in prompt):
+            time.sleep(4)
         if second and "incomplete-supplement" in prompt:
             sys.exit(2)
         if second and "browser-pending-supplement" in prompt:

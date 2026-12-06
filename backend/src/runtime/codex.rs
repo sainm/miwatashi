@@ -7,7 +7,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use super::{
-    CancellationSignal, ExaminedScope, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft,
+    budget::RunBudget, CancellationSignal, ExaminedScope, ExecutionFailure, ExecutionInput, ExecutionOutput, FindingDraft,
     EvidenceRef, PlanCheck, ProgressSink, Target, MAX_EVIDENCE_PER_FINDING, MAX_FINDINGS, MAX_OPEN_QUESTIONS,
     MAX_OPEN_QUESTION_CHARS, MAX_RATIONALE_CHARS, local_search, scope_covers,
 };
@@ -70,8 +70,18 @@ impl CodexAdapter {
         &self,
         input: &ExecutionInput,
         progress: &ProgressSink,
-        _cancellation: &CancellationSignal,
+        cancellation: &CancellationSignal,
     ) -> Result<ExecutionOutput, ExecutionFailure> {
+        let mut budget = RunBudget::new(self.timeout, input.engine.as_ref().map(|engine| &engine.budget));
+        let deadline = budget.deadline;
+        let mut original = input.plan.clone();
+        let task_limit = input.assets.agent.as_ref().map_or(usize::MAX, |agent| agent.max_steps);
+        let omitted = if original.tasks.len() > task_limit { original.tasks.split_off(task_limit) } else { vec![] };
+        progress.report_budget("調査エンジンの実行上限を固定しました。", &budget.trace("prepare", "configured", &original.tasks)).await?;
+        if !omitted.is_empty() {
+            progress.report_budget("Agent のステップ上限により、以下の観点は今回の調査入力に含まれません。",
+                &budget.trace("plan", "task_limit", &omitted)).await?;
+        }
         if let Some(agent) = &input.assets.agent {
             // A published asset cannot silently switch the operator-configured model.
             if !self.accepts_agent_model(&agent.model) {
@@ -82,28 +92,43 @@ impl CodexAdapter {
             progress.report("plan", "調査計画を作成する").await?;
         }
         let local_search_enabled = input.engine.as_ref().is_some_and(|engine| engine.content["localSearch"].as_bool() == Some(true));
-        let sources = match self.store.read_source_versions(&input.project_id, &input.pinned_source_ids).await {
-            Ok(sources) => sources,
-            Err(_) => {
+        let sources = match tokio::time::timeout_at(deadline, self.store.read_source_versions(&input.project_id, &input.pinned_source_ids)).await {
+            Ok(Ok(sources)) => sources,
+            Ok(Err(_)) => {
                 if local_search_enabled {
                     progress.report_local_search(&local_search::unavailable(&input.pinned_source_ids)).await?;
                 }
                 return Err(ExecutionFailure::StorageFailed);
             }
+            Err(_) => {
+                progress.report_budget("時間上限に達し、資料の読み込みを完了できませんでした。",
+                    &budget.trace("load_sources", "timeout", &original.tasks)).await?;
+                return Err(ExecutionFailure::Timeout);
+            }
         };
-        let deadline = tokio::time::Instant::now() + self.timeout;
-        let (plan, checks) = self.rank_plan(input, progress, deadline).await?;
+        let (plan, checks) = self.rank_plan(input, &original, progress, &mut budget).await?;
         let (sources, search) = if local_search_enabled {
             let enhanced = input.engine.as_ref().is_some_and(|engine| engine.content["localSearchStrategy"] == "identifier_context");
             let ids = input.pinned_source_ids.clone();
             let objective = input.objective.clone();
             let tasks = plan.tasks.iter().take(17).cloned().collect::<Vec<_>>();
             let task_count = plan.tasks.len();
-            let search = tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || {
-                let mut result = local_search::search(&ids, &sources, &objective, &tasks, enhanced);
+            let stop = cancellation.clone();
+            let search = match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || {
+                let mut result = local_search::search_while(&ids, &sources, &objective, &tasks, enhanced,
+                    || !stop.is_cancelled() && std::time::Instant::now() < deadline.into_std())?;
                 result.trace.skipped_tasks += task_count.saturating_sub(tasks.len());
-                result
-            })).await.map_err(|_| ExecutionFailure::Timeout)?.map_err(|_| ExecutionFailure::StorageFailed)?;
+                Some(result)
+            })).await {
+                Ok(Ok(Some(search))) => search,
+                Ok(Ok(None)) if cancellation.is_cancelled() => return Err(ExecutionFailure::Interrupted),
+                Ok(Err(_)) => return Err(ExecutionFailure::StorageFailed),
+                Ok(Ok(None)) | Err(_) => {
+                    progress.report_budget("時間上限に達し、ローカル資料の検索を完了できませんでした。",
+                        &budget.trace("local_search", "timeout", &plan.tasks)).await?;
+                    return Err(ExecutionFailure::Timeout);
+                }
+            };
             progress.report_local_search(&search.trace).await?;
             if search.trace.state == "source_unavailable" {
                 return Err(ExecutionFailure::StorageFailed);
@@ -114,6 +139,8 @@ impl CodexAdapter {
                     "not_selected" => ("insufficient_evidence", "調査の根拠にする資料版を選択してください。"),
                     _ => ("insufficient_evidence", "検索対象外の資料行または観点が残っています。調査範囲を絞ってください。"),
                 };
+                progress.report_budget("引用できる資料がないため、調査モデルを呼ばずに終了しました。",
+                    &budget.trace("local_search", "no_input_evidence", &plan.tasks)).await?;
                 return Ok(ExecutionOutput {
                     result_kind: kind.to_owned(), open_questions: vec![question.to_owned()],
                     evidence_refs: vec![], evidence_scopes: vec![], examined_scopes: vec![], findings: vec![],
@@ -125,36 +152,60 @@ impl CodexAdapter {
         let schema = output_schema();
         // Retrieval does not grant the model access to files or tools.
         let text_only = local_search_enabled || input.model_only || input.assets.agent.is_some() || input.mcp_hint.is_some() || !checks.is_empty();
-        let message = tokio::time::timeout_at(deadline, self.run_turn(&prompt, &schema, progress, text_only, true))
-            .await
-            .map_err(|_| ExecutionFailure::Timeout)??;
+        if !budget.claim_turn() {
+            progress.report_budget("時間上限に達し、本調査を開始できませんでした。",
+                &budget.trace("investigation", "timeout", &plan.tasks)).await?;
+            return Err(ExecutionFailure::Timeout);
+        }
+        let message = match tokio::time::timeout_at(deadline, self.run_turn(&prompt, &schema, progress, text_only, true)).await {
+            Ok(Ok(message)) => message,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                progress.report_budget("時間上限に達し、本調査のモデル応答を確定できませんでした。",
+                    &budget.trace("investigation", "timeout", &plan.tasks)).await?;
+                return Err(ExecutionFailure::Timeout);
+            }
+        };
         progress.report("verify", "出典の行を照合する").await?;
         let mut output = parse_output(&message, names.clone(), scopes.clone())?;
-        if should_replan(input, &output) && tokio::time::Instant::now() < deadline {
-            progress.report("replan", "初回の調査で確認できない事項が残ったため、同じ資料版で根拠を再確認する").await?;
-            let follow_up = replan_prompt(&prompt, &output);
-            let retry = tokio::time::timeout_at(deadline, self.run_turn(&follow_up, &schema, progress, text_only, true)).await;
-            let (next, stage, notice) = match retry {
-                Ok(Ok(message)) => match parse_output(&message, names, scopes) {
-                    Ok(candidate) if improves_evidence(&output, &candidate) =>
-                        (Some(candidate), "replan_adopted", "追加の出典を照合し、補足調査の所見案を採用した"),
-                    Ok(_) => (None, "replan_retained_insufficient", "追加の根拠が揃わなかったため、初回結果を保持した"),
-                    Err(_) => (None, "replan_retained_invalid", "補足調査の結果を検証できなかったため、初回結果を保持した"),
-                },
-                Ok(Err(ExecutionFailure::Interrupted)) => return Err(ExecutionFailure::Interrupted),
-                Ok(Err(ExecutionFailure::StorageFailed)) => return Err(ExecutionFailure::StorageFailed),
-                Ok(Err(_)) | Err(_) => (None, "replan_retained_incomplete", "補足調査を完了できなかったため、初回結果を保持した"),
-            };
-            if let Some(candidate) = next {
-                output = candidate;
+        if should_replan(input, &output) {
+            if !budget.claim_turn() {
+                let (reason, message) = if tokio::time::Instant::now() >= deadline {
+                    ("timeout", "時間上限に達したため補足調査を行わず、初回の結果を保持しました。")
+                } else {
+                    ("model_turn_limit", "モデル呼出回数の上限に達したため補足調査を行わず、初回の結果を保持しました。")
+                };
+                progress.report_budget(message, &budget.trace("supplement", reason, &plan.tasks)).await?;
+            } else {
+                progress.report("replan", "初回の調査で確認できない事項が残ったため、同じ資料版で根拠を再確認する").await?;
+                let follow_up = replan_prompt(&prompt, &output);
+                let retry = tokio::time::timeout_at(deadline, self.run_turn(&follow_up, &schema, progress, text_only, true)).await;
+                if retry.is_err() {
+                    progress.report_budget("補足調査中に時間上限に達したため、初回の結果を保持しました。",
+                        &budget.trace("supplement", "timeout", &plan.tasks)).await?;
+                }
+                let (next, stage, notice) = match retry {
+                    Ok(Ok(message)) => match parse_output(&message, names, scopes) {
+                        Ok(candidate) if improves_evidence(&output, &candidate) =>
+                            (Some(candidate), "replan_adopted", "追加の出典を照合し、補足調査の所見案を採用した"),
+                        Ok(_) => (None, "replan_retained_insufficient", "追加の根拠が揃わなかったため、初回結果を保持した"),
+                        Err(_) => (None, "replan_retained_invalid", "補足調査の結果を検証できなかったため、初回結果を保持した"),
+                    },
+                    Ok(Err(ExecutionFailure::Interrupted)) => return Err(ExecutionFailure::Interrupted),
+                    Ok(Err(ExecutionFailure::StorageFailed)) => return Err(ExecutionFailure::StorageFailed),
+                    Ok(Err(_)) | Err(_) => (None, "replan_retained_incomplete", "補足調査を完了できなかったため、初回結果を保持した"),
+                };
+                if let Some(candidate) = next {
+                    output = candidate;
+                }
+                progress.report(stage, notice).await?;
             }
-            progress.report(stage, notice).await?;
         }
         for finding in &mut output.findings {
             if finding.target.process_id.is_none() && finding.target.domain_id.is_none() {
                 continue;
             }
-            let recognized = input.plan.tasks.iter().any(|task| task.kind == "business_process"
+            let recognized = plan.tasks.iter().any(|task| task.kind == "business_process"
                 && task.domain_id == finding.target.domain_id && task.process_id == finding.target.process_id);
             if !recognized {
                 finding.target.domain_id = None;
@@ -165,18 +216,24 @@ impl CodexAdapter {
             }
         }
         progress.report("findings", "所見案を確定する").await?;
+        progress.report_budget("調査処理が終了しました。成果と未確認事項は所見を参照してください。",
+            &budget.trace("finish", "finished", &[])).await?;
         Ok(output)
     }
 
     async fn rank_plan(
-        &self, input: &ExecutionInput, progress: &ProgressSink, deadline: tokio::time::Instant,
+        &self, input: &ExecutionInput, original: &InvestigationPlan, progress: &ProgressSink, limits: &mut RunBudget,
     ) -> Result<(InvestigationPlan, Vec<PlanCheck>), ExecutionFailure> {
-        let original = &input.plan;
         if !input.engine.as_ref().is_some_and(|engine| engine.content.get("dynamic").and_then(Value::as_bool) == Some(true)) {
             return Ok((original.clone(), Vec::new()));
         }
-        let max_checks = check_capacity(input);
-        let budget = (self.timeout / 5).min(Duration::from_secs(10));
+        if limits.remaining() <= 1 {
+            progress.report_budget("モデル呼出枠を本調査に残すため、動的順位付けを行いません。",
+                &limits.trace("ranking", "model_turn_limit", &original.tasks)).await?;
+            return Ok((original.clone(), Vec::new()));
+        }
+        let max_checks = check_capacity(input, original);
+        let budget = (limits.timeout / 5).min(Duration::from_secs(10));
         if original.tasks.len() > MAX_RANKED_TASKS
             || (original.tasks.len() < 2 && max_checks == 0)
             || input.assets.agent.as_ref().is_some_and(|agent| agent.max_steps < 2)
@@ -186,7 +243,7 @@ impl CodexAdapter {
             return Ok((original.clone(), Vec::new()));
         }
         progress.report("plan_rank_started", "固定計画の優先順と、追加で確認すべき問いを検討する").await?;
-        let prompt = rank_prompt(input, max_checks);
+        let prompt = rank_prompt(input, original, max_checks);
         let schema = json!({
             "type": "object", "additionalProperties": false, "required": ["order", "checks"],
             "properties": {
@@ -202,7 +259,12 @@ impl CodexAdapter {
         });
         // A separate text-only turn. Send the question and task labels, not source text,
         // quotes, Agent instructions or the MCP hint. Use a fraction of the shared deadline.
-        let rank_deadline = deadline.min(tokio::time::Instant::now() + budget);
+        if !limits.claim_turn() {
+            progress.report_budget("時間上限に達したため、動的順位付けを開始できませんでした。",
+                &limits.trace("ranking", "timeout", &original.tasks)).await?;
+            return Err(ExecutionFailure::Timeout);
+        }
+        let rank_deadline = limits.deadline.min(tokio::time::Instant::now() + budget);
         let response = tokio::time::timeout_at(rank_deadline, self.run_turn(&prompt, &schema, progress, true, false)).await;
         let proposal = match response {
             Ok(Ok(body)) => parse_plan(&body, original.tasks.len(), max_checks),
@@ -254,16 +316,16 @@ impl CodexAdapter {
     }
 }
 
-fn check_capacity(input: &ExecutionInput) -> usize {
+fn check_capacity(input: &ExecutionInput, plan: &InvestigationPlan) -> usize {
     use crate::runs::plan::{replan_enabled, step_limit};
     let engine = input.engine.as_ref().map(|engine| &engine.content);
     let limit = step_limit(engine).min(input.assets.agent.as_ref().map(|agent| agent.max_steps).unwrap_or(usize::MAX));
     let reserve = usize::from(replan_enabled(engine) && limit > 1);
-    limit.saturating_sub(input.plan.tasks.len() + reserve).min(MAX_PROPOSED_CHECKS)
+    limit.saturating_sub(plan.tasks.len() + reserve).min(MAX_PROPOSED_CHECKS)
 }
 
-fn rank_prompt(input: &ExecutionInput, max_checks: usize) -> String {
-    let tasks = input.plan.tasks.iter().enumerate().map(|(index, task)| json!({
+fn rank_prompt(input: &ExecutionInput, plan: &InvestigationPlan, max_checks: usize) -> String {
+    let tasks = plan.tasks.iter().enumerate().map(|(index, task)| json!({
         "index": index, "kind": task.kind, "label": task.label.chars().take(200).collect::<String>(),
         "domain": task.domain_name,
     })).collect::<Vec<_>>();

@@ -31,6 +31,10 @@ const blankDraft: Record<string, unknown> = {
   objective: '', layers: '', relations: '', dynamic: false, replan: false, localSearch: false, steps: 12, depth: 3,
   viewpoints: [], evidence: '', completion: '', refs: [],
 }
+function budgetOf(draft: Record<string, unknown>): Record<string, unknown> {
+  const value = draft.budget
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
 const schemaView = (value: unknown) => stringify(value, { lineWidth: 45 })
 const text = (value: unknown) => (typeof value === 'string' ? value : '')
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 1)
@@ -333,6 +337,24 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
                 <Field label="最大調査ステップ数"><input type="number" min="1" max="100" value={count(draft.steps)} onChange={event => edit({ steps: Number(event.target.value) })}/></Field>
                 <Field label="最大探索深度"><input type="number" min="1" max="100" value={count(draft.depth)} onChange={event => edit({ depth: Number(event.target.value) })}/></Field>
               </div>
+              <div className="form-line">
+                <Field label="調査エンジンの時間上限（秒）" hint="未指定なら運用側の上限を使用。接続準備や保存は対象外。">
+                  <input type="number" min="1" max="3600" step="1" value={String(budgetOf(draft).timeoutSeconds ?? '')}
+                    onChange={event => {
+                      const copy = { ...budgetOf(draft) }
+                      if (event.target.value === '') delete copy.timeoutSeconds
+                      else copy.timeoutSeconds = Number(event.target.value)
+                      edit({ budget: copy })
+                    }}/>
+                </Field>
+                <Field label="モデル呼出の上限" hint="順位付け・本調査・補足を合計。失敗した呼出も数えます。">
+                  <select value={String(budgetOf(draft).maxModelTurns ?? 3)}
+                    onChange={event => edit({ budget: { ...budgetOf(draft), maxModelTurns: Number(event.target.value) } })}>
+                    {[1, 2, 3].map(number => <option key={number} value={number}>{number} 回</option>)}
+                  </select>
+                </Field>
+              </div>
+              <Notice>最大調査ステップ数は扱う観点数の上限です。探索深度は Graph 用の設定で、このローカル調査の時間や検索範囲は広げません。</Notice>
               {assetError && <Notice tone="red">{assetError}</Notice>}
               <Field label="公開済み Skill／MCP／Agent">
                 <div className="editable-row">

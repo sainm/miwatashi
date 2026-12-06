@@ -45,6 +45,15 @@ pub fn inspect(draft: &Value) -> DraftCheck {
     if let Some(budget) = draft.get("budget") {
         if !budget.is_object() {
             problems.push("予算はオブジェクトで指定してください。".to_owned());
+        } else {
+            for (key, maximum) in [
+                ("timeoutSeconds", crate::runtime::budget::MAX_TIMEOUT_SECONDS),
+                ("maxModelTurns", crate::runtime::budget::MAX_MODEL_TURNS),
+            ] {
+                if budget.get(key).is_some_and(|value| !value.as_u64().is_some_and(|num| (1..=maximum).contains(&num))) {
+                    problems.push(format!("予算 {key} は 1～{maximum} の整数を指定してください。"));
+                }
+            }
         }
     }
     match draft.get("refs") {

@@ -108,16 +108,25 @@ fn terms(text: &str, enhanced: bool) -> BTreeSet<String> {
     terms
 }
 
-pub(crate) fn search(source_ids: &[i64], sources: &[SourceText], objective: &str, tasks: &[PlanTask], enhanced: bool) -> SearchResult {
+#[cfg(test)]
+fn search(source_ids: &[i64], sources: &[SourceText], objective: &str, tasks: &[PlanTask], enhanced: bool) -> SearchResult {
+    search_while(source_ids, sources, objective, tasks, enhanced, || true).expect("unlimited test search")
+}
+
+pub(crate) fn search_while(
+    source_ids: &[i64], sources: &[SourceText], objective: &str, tasks: &[PlanTask], enhanced: bool,
+    keep_running: impl Fn() -> bool,
+) -> Option<SearchResult> {
+    if !keep_running() { return None; }
     if source_ids.len() != sources.len() || sources.iter().any(|source| !source_ids.contains(&source.id)) {
-        return SearchResult { trace: unavailable(source_ids), quotes: BTreeMap::new() };
+        return Some(SearchResult { trace: unavailable(source_ids), quotes: BTreeMap::new() });
     }
     let mut trace = SearchTrace {
         state: "not_selected", source_ids: source_ids.to_vec(),
         sources: sources.iter().map(|source| SearchedSource { source_id: source.id, name: source.name.clone() }).collect(),
         queries: vec![], skipped_lines: 0, skipped_tasks: tasks.len().saturating_sub(MAX_TASKS), context_hits: vec![],
     };
-    if sources.is_empty() { return SearchResult { trace, quotes: BTreeMap::new() }; }
+    if sources.is_empty() { return Some(SearchResult { trace, quotes: BTreeMap::new() }); }
     let mut queries: Vec<Query> = std::iter::once(("調査の問い", objective))
         .chain(tasks.iter().take(MAX_TASKS).map(|task| (task.label.as_str(), task.label.as_str())))
         .map(|(label, text)| Query {
@@ -127,6 +136,7 @@ pub(crate) fn search(source_ids: &[i64], sources: &[SourceText], objective: &str
         }).collect();
     for source in sources {
         for (index, line) in source.content.lines().enumerate() {
+            if index % 64 == 0 && !keep_running() { return None; }
             let hit = Hit { source_id: source.id, line: index as i64 + 1 };
             if line.len() > MAX_LINE_BYTES || quote(source, hit.line, line).chars().count() > MAX_QUOTE_CHARS {
                 trace.skipped_lines += 1;
@@ -155,6 +165,7 @@ pub(crate) fn search(source_ids: &[i64], sources: &[SourceText], objective: &str
         let chosen: BTreeSet<i64> = trace.queries.iter().flat_map(|query| &query.hits)
             .filter(|hit| hit.source_id == source.id).map(|hit| hit.line).collect();
         for (index, line) in source.content.lines().enumerate() {
+            if index % 64 == 0 && !keep_running() { return None; }
             let number = index as i64 + 1;
             if chosen.contains(&number) { quotes.insert((source.id, number), quote(source, number, line)); }
         }
@@ -165,6 +176,7 @@ pub(crate) fn search(source_ids: &[i64], sources: &[SourceText], objective: &str
             let neighbors: BTreeSet<i64> = quotes.keys().filter(|(id, _)| *id == source.id)
                 .flat_map(|(_, line)| [line - 1, line + 1]).filter(|line| *line > 0).collect();
             for (index, line) in source.content.lines().enumerate() {
+                if index % 64 == 0 && !keep_running() { return None; }
                 let number = index as i64 + 1;
                 if !neighbors.contains(&number) || line.trim().is_empty() || line.len() > MAX_LINE_BYTES
                     || quotes.contains_key(&(source.id, number))
@@ -180,7 +192,7 @@ pub(crate) fn search(source_ids: &[i64], sources: &[SourceText], objective: &str
     }
     trace.state = if trace.skipped_lines != 0 || trace.skipped_tasks != 0 { "limited" }
         else if quotes.is_empty() { "no_match" } else { "matched" };
-    SearchResult { trace, quotes }
+    keep_running().then_some(SearchResult { trace, quotes })
 }
 
 fn quote(source: &SourceText, line: i64, text: &str) -> String {

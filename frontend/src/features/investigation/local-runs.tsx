@@ -21,7 +21,7 @@ import {
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, SearchBox, Tabs } from '../../ui/components'
 
 import { evidenceLabel } from './evidence-label'
-import { RunPresentation, localSearchFor } from './run-presentation'
+import { RunPresentation, localSearchFor, runtimeBudgetFor } from './run-presentation'
 import { supplementFor } from './supplement-progress'
 import { planRankFor, unresolvedFor } from './plan-ranking'
 import { candidateLabel, planProcesses, RunWorkflow } from './workflow-product'
@@ -678,6 +678,9 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       <div className="side-stack">
         {rankedPlan && <Panel title={`実行時の調査順序（実行 #${selectedExecution?.id}）`} icon={ClipboardList}>
           <div className="panel-body"><RunPresentation section="rankedPlan" execution={selectedExecution} rankingEvents={events}/></div>
+        </Panel>}
+        {runtimeBudgetFor(selectedExecution, events).length > 0 && <Panel title="調査エンジンの実行制限" icon={History}>
+          <div className="panel-body"><RunPresentation section="runtimeBudget" execution={selectedExecution} rankingEvents={events}/></div>
         </Panel>}
         {localSearchFor(selectedExecution, events) && <Panel title="ローカル資料の自動検索" icon={ClipboardList}>
           <div className="panel-body"><RunPresentation section="localSearch" execution={selectedExecution} rankingEvents={events}/></div>

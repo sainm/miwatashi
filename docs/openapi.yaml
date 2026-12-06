@@ -3042,6 +3042,8 @@ components:
             ローカル資料検索の stage は local_search。localSearch に state（matched / no_match / not_selected / limited / source_unavailable）、
             sourceIds（選択した固定資料版）、sources（取得できた版の ID と名称）、queries（label・matchCount・hits）、
             skippedTasks・skippedLines を格納する。hits は調査入力に選んだ sourceId と 1 始まりの line で、確認済み出典ではない。
+            実行制限の stage は runtime_budget。runtimeBudget に phase・reason・timeoutSeconds・maxModelTurns・attemptedModelTurns・taskLabels を格納する。
+            taskLabels は上限の影響を受けた予定観点であり、完了記録ではない。
             execution.finished の openQuestions は実行後も確認できなかった事項。
             途中経過であり、実行が確定したかは execution.finished を参照する。
     LocalSource:

@@ -120,6 +120,56 @@ try {
   await expect(page.getByText('追加結果は不採用', { exact: true })).toBeVisible()
   await expect(page.getByText('補足調査の結果を検証できなかったため、初回結果を保持した')).toBeVisible()
   await expect(page.getByText('追加根拠を確認', { exact: true })).toHaveCount(0)
+  async function budgetRelease(name, budget, dynamic) {
+    const configured = await post(`${project}/engines`, { requestId: randomUUID(), name, draft: { ...draft, dynamic, budget } })
+    const path = `${project}/engines/${configured.id}`
+    const validation = await post(`${path}/validations`, { revision: 1 }, 200)
+    if (name === '無効な実行予算') {
+      assert.equal(validation.result, 'failed')
+      return
+    }
+    assert.equal(validation.result, 'passed')
+    return post(`${path}/releases`, { revision: 1, requestId: randomUUID() })
+  }
+  async function budgetRun(title, engine, expected) {
+    const record = await post('/api/runs', { projectId, requestId: randomUUID(), title, objective: title })
+    await post(`/api/runs/${record.id}/context?projectId=${projectId}`, { requestId: randomUUID(), engineReleaseId: engine.id })
+    const execution = await enqueue(record.id)
+    let detail
+    await expect.poll(async () => {
+      detail = await (await page.request.get(`/api/runs/${record.id}/executions/${execution.id}?projectId=${projectId}`)).json()
+      return detail.execution.status
+    }).toBe(expected)
+    await openRun(record.id)
+    return detail
+  }
+
+  await budgetRelease('無効な実行予算', { maxModelTurns: 4, timeoutSeconds: 0 }, true)
+  const one = await budgetRelease('モデル呼出 1 回の検証', { maxModelTurns: 1, timeoutSeconds: 20 }, true)
+  const limited = await budgetRun('budget-one-turn', one, 'succeeded')
+  assert.equal(limited.execution.resultKind, 'insufficient_evidence')
+  const region = page.getByRole('region', { name: '調査エンジンの実行制限' })
+  await expect(region).toContainText('モデル呼出の試行：1/1 回')
+  await expect(region).toContainText('動的順位付けを行いません')
+  await expect(region).toContainText('補足調査を行わず、初回の結果を保持')
+  await expect(page.getByText('DB 定義との関係は未確認。', { exact: true })).toBeVisible()
+
+  const timed = await budgetRelease('時間制限の検証', { maxModelTurns: 2, timeoutSeconds: 2 }, false)
+  const failed = await budgetRun('budget-main-timeout', timed, 'failed')
+  assert.equal(failed.execution.failureCode, 'engine_timeout')
+  assert.deepEqual(failed.findings, [])
+  await expect(region).toContainText('時間上限：2 秒 ／ モデル呼出の試行：1/2 回')
+  await expect(region).toContainText('本調査のモデル応答を確定できませんでした。')
+  const tasks = region.getByText('本調査：上限の影響を受けた観点', { exact: true })
+  await tasks.click()
+  await expect(region.getByRole('listitem').filter({ hasText: '入力チェック' }).first()).toBeVisible()
+
+  const partial = await budgetRun('budget-supplement-timeout', timed, 'succeeded')
+  assert.equal(partial.execution.resultKind, 'insufficient_evidence')
+  await expect(region).toContainText('モデル呼出の試行：2/2 回')
+  await expect(region).toContainText('補足調査中に時間上限に達したため、初回の結果を保持しました。')
+  await expect(page.getByText('DB 定義との関係は未確認。', { exact: true })).toBeVisible()
+  console.log('製品モード: 実効時間 2 秒、モデル枠 1／2、上限による停止、未確認観点と初回結果の保持を確認')
   console.log('製品モード: JSP 原文の取り込み、不正 UTF-8 の拒否、行と旧版 ID の照合、HTML を展開しないことを確認')
   console.log('製品モード: 補足調査の SSE、採否、再読込、Chat 要約、Run の分離を確認')
 } finally {
