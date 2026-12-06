@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises'
 import { createServer as createSocket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,21 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
 }
 const args = process.argv.slice(2)
 const cisOnly = args.includes('--cis-only')
-if (args.length > 1 || (args.length && !['--sql-contracts', '--cis-only'].includes(args[0]))) {
+const codexOnly = args.includes('--real-codex')
+if (codexOnly) {
+  // Defense in depth: refuse even direct invocations unless only lo is present
+  // and this process cannot add an interface or routing capability.
+  const devices = process.platform === 'linux' ? (await readFile('/proc/net/dev', 'utf8'))
+    .trimEnd().split('\n').slice(2).map(line => line.split(':', 1)[0].trim()) : []
+  const parentNetns = process.env.MIWATASHI_VERIFY_PARENT_NETNS ?? ''
+  if (devices.length !== 1 || devices[0] !== 'lo' || !/^net:\[\d+\]$/.test(parentNetns)
+    || parentNetns === await readlink('/proc/self/ns/net')
+    || !/^CapBnd:\s+0+$/m.test(await readFile('/proc/self/status', 'utf8'))) {
+    console.error('Codex 検証には npm run verify:codex のネットワーク隔離が必要です。')
+    process.exit(2)
+  }
+}
+if (args.length > 1 || (args.length && !['--sql-contracts', '--cis-only', '--real-codex'].includes(args[0]))) {
   console.error('使い方: npm run verify:product [-- --sql-contracts | -- --cis-only]')
   process.exit(2)
 }
@@ -121,7 +135,7 @@ async function productSuite(label, binary, environment, scripts) {
 }
 
 try {
-  for (const port of (cisOnly ? [4319, 4320] : [4180, 4319, 4320])) await portProbe(port)
+  for (const port of (cisOnly || codexOnly ? [4319, 4320] : [4180, 4319, 4320])) await portProbe(port)
   directory = await mkdtemp(join(tmpdir(), 'miwatashi-verify-'))
   pgdata = join(directory, 'db')
   const passwordFile = join(directory, 'password')
@@ -139,7 +153,7 @@ try {
   if (args.includes('--sql-contracts')) {
     await run('python3', ['docs/verify_contracts.py'], { ...env, MIWATASHI_VERIFY_DATABASE_URL: db })
   }
-  if (!cisOnly) {
+  if (!cisOnly && !codexOnly) {
     await run('cargo', ['test', ...cargo], env)
     await run('cargo', ['test', ...cargo, 'seed_readonly_mcp_browser_fixture', '--', '--ignored'], env)
   }
@@ -148,7 +162,7 @@ try {
     cwd: root, env, encoding: 'utf8',
   })).target_directory
   const binary = join(target, 'debug', 'miwatashi-api')
-  if (!cisOnly) {
+  if (!cisOnly && !codexOnly) {
     const demoEnv = { ...localEnv, VITE_MIWATASHI_MODE: 'demo', VITE_MIWATASHI_API_BASE_URL: '' }
     await run('npm', ['run', 'build'], demoEnv)
     await run('npm', ['test'], demoEnv)
@@ -158,7 +172,25 @@ try {
       ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
     }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search'])
   }
-  await productSuite('製品モード（固定 App Server：ナレッジ・Agent・MCP）', binary, {
+  if (codexOnly) {
+    const { startCodexResponsesFixture } = await import('./codex-responses-fixture.mjs')
+    const fixtureServer = await startCodexResponsesFixture(directory)
+    try {
+      await productSuite('製品モード（Codex 実プロセス／ループバック推論応答）', binary, {
+        // Deliberately do not inherit the caller's HOME, credentials, config, or proxy.
+        PATH: localEnv.PATH, LD_LIBRARY_PATH: localEnv.LD_LIBRARY_PATH, CHROMIUM_PATH: localEnv.CHROMIUM_PATH,
+        ...fixtureServer.env, MIWATASHI_DATABASE_URL: db,
+        MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: process.env.MIWATASHI_VERIFY_CODEX_BIN || 'codex',
+        MIWATASHI_CODEX_TIMEOUT_SECS: '20', MIWATASHI_VERIFY_ISOLATED_CODEX: '1',
+        MIWATASHI_KNOWLEDGE_MCP_BINDINGS: JSON.stringify([
+          { projectId: 'cis', refKey: 'synthetic-readonly', command: fixture('knowledge-mcp.py') },
+        ]),
+      }, ['verify-real-codex'])
+      fixtureServer.assertRequests()
+    } finally {
+      await fixtureServer.close()
+    }
+  } else await productSuite('製品モード（固定 App Server：ナレッジ・Agent・MCP）', binary, {
     ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('external-citations-app-server.py'),
     MIWATASHI_KNOWLEDGE_MCP_BINDINGS: JSON.stringify([{ projectId: 'cis', refKey: 'synthetic-readonly', command: fixture('knowledge-mcp.py') }]),
     MIWATASHI_RUN_MCP_BINDINGS: JSON.stringify([{

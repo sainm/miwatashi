@@ -151,7 +151,8 @@ impl CodexAdapter {
         let (prompt, names, scopes) = build_prompt_with_search(input, &sources, &plan, &checks, search.as_ref());
         let schema = output_schema();
         // Retrieval does not grant the model access to files or tools.
-        let text_only = local_search_enabled || input.model_only || input.assets.agent.is_some() || input.mcp_hint.is_some() || !checks.is_empty();
+        let text_only = local_search_enabled || input.model_only || input.assets.agent.is_some()
+            || input.mcp_hint.is_some() || !input.external_evidence.is_empty() || !checks.is_empty();
         if !budget.claim_turn() {
             progress.report_budget("時間上限に達し、本調査を開始できませんでした。",
                 &budget.trace("investigation", "timeout", &plan.tasks)).await?;

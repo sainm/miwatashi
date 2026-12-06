@@ -126,6 +126,6 @@ for frame in sys.stdin:
             }] if refs else [],
         }
         send(id=req["id"], result={})
-        send(method="item/started", params={})
+        send(method="item/started", params={"item": {"type": "reasoning"}})
         send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
         send(method="turn/completed", params={"turn": {"status": "completed"}})
