@@ -119,6 +119,7 @@ async function verifyBackupRestore(pgport, password) {
     ['run_findings', 'id'], ['finding_evidence', 'finding_id, evidence_sequence'],
     ['knowledge_snapshots', 'id'], ['run_external_evidence', 'id'],
     ['run_archives', 'id'], ['run_review_submissions', 'id'], ['run_change_reviews', 'id'],
+    ['project_role_revocations', 'id'],
     ['engine_releases', 'id'], ['eval_results', 'id'],
   ]
   const compare = pinned.map(([table, order]) => `SELECT '${table}', count(*),
@@ -207,7 +208,7 @@ try {
     await run('npm', ['run', 'build'], demoEnv)
     await run('npm', ['test'], demoEnv)
     await productSuite('製品モード（固定応答）', binary, { ...env, MIWATASHI_EXECUTION_ADAPTER: 'fixture' },
-      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-report-execution-scope', 'verify-local-source-diff', 'verify-run-design-diff', 'verify-change-review'])
+      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-report-execution-scope', 'verify-local-source-diff', 'verify-run-design-diff', 'verify-change-review', 'verify-role-revocation'])
     await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
       ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
     }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search', 'verify-release-quality-gate'])

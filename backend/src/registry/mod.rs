@@ -293,6 +293,37 @@ async fn add_member(
         .into()),
         MemberOutcome::MissingProject => Err(not_found("プロジェクトが見つかりません。")),
         MemberOutcome::UnknownSubject => Err(not_found("対象の利用者が見つかりません。")),
+        MemberOutcome::Forbidden => Err(RegistryError::forbidden("プロジェクト管理の権限がありません。")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevokeRoleRequest {
+    request_id: String,
+    subject_id: String,
+    role: String,
+}
+
+async fn revoke_role(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    JsonBody(request): JsonBody<RevokeRoleRequest>,
+) -> Result<Json<store::RoleRevocation>, RegistryError> {
+    use store::RoleRevokeOutcome;
+    validate_identifier(&project_id, "projectId")?;
+    validate_identifier(&request.request_id, "requestId")?;
+    validate_subject(&request.subject_id)?;
+    validate_choice(&request.role, &MEMBER_ROLES, "role")?;
+    authorize(&state, &project_id, &ADMIN_ROLES).await?;
+    match store::revoke_member_role(state.store.pool(), &project_id, &crate::identity::subject(),
+        &request.subject_id, &request.role, &request.request_id).await?
+    {
+        RoleRevokeOutcome::Saved(row) => { state.store.signal(); Ok(Json(row)) }
+        RoleRevokeOutcome::Conflict => Err(ApiError::conflict("同じ requestId の取消内容が異なります。").with_code("request_conflict").into()),
+        RoleRevokeOutcome::LastAdmin => Err(ApiError::conflict("最後の管理者は取り消せません。").with_code("revision_conflict").into()),
+        RoleRevokeOutcome::Missing => Err(not_found("対象の役割が見つかりません。")),
+        RoleRevokeOutcome::Forbidden => Err(RegistryError::forbidden("プロジェクト管理の権限がありません。")),
     }
 }
 
@@ -617,6 +648,7 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{projectId}/members",
             get(list_members).post(add_member),
         )
+        .route("/api/projects/{projectId}/members/revocations", post(revoke_role))
         .route(
             "/api/projects/{projectId}/profiles",
             get(list_profiles).post(create_profile),

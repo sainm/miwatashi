@@ -3034,8 +3034,62 @@ async fn shared_identity_separates_real_subject_records_on_isolated_fixture() {
     let (status, other_preferences) = request(address, "GET", "/api/preferences", None, bt).await;
     assert_eq!(status, 200, "{other_preferences}");
     assert_ne!(other_preferences["displayName"], changed["displayName"]);
-    sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND subject_id = $2")
-        .bind(&project).bind(&bob).execute(h.store.pool()).await.expect("revoke fixture membership");
+    let revocations = format!("{members}/revocations");
+    let remove_reviewer = json!({"requestId":"remove-reviewer","subjectId":bob,"role":"reviewer"});
+    assert_eq!(request(address, "POST", &revocations, Some(remove_reviewer.clone()), bt).await.0, 403);
+    let (status, blocked) = request(address, "POST", &revocations, Some(json!({
+        "requestId":"last-admin", "subjectId":alice,"role":"admin"
+    })), at).await;
+    assert_eq!(status, 409, "{blocked}");
+    let (status, removed) = request(address, "POST", &revocations, Some(remove_reviewer.clone()), at).await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(removed["revokedBy"], alice);
+    assert_eq!(removed["subjectId"], bob);
+    assert_eq!(removed["role"], "reviewer");
+    assert_eq!(request(address, "GET", &endpoint, None, bt).await.0, 200, "reader remains");
+    assert_eq!(request(address, "POST", &members, Some(json!({
+        "requestId": "grant-reviewer-again", "subjectId": bob, "role": "reviewer"
+    })), at).await.0, 201);
+    let (_, replay) = request(address, "POST", &revocations, Some(remove_reviewer), at).await;
+    assert_eq!(replay, removed, "retry cannot remove a later grant");
+    let (_, rows) = request(address, "GET", &members, None, bt).await;
+    assert!(rows.as_array().unwrap().iter().any(|row| row["subjectId"] == bob && row["role"] == "reviewer"));
+
+    let mut stream = TcpStream::connect(address).await.expect("SSE connects");
+    stream.write_all(format!("GET /api/runs/{run_id}/events?projectId={project} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n", tokens[1]).as_bytes())
+        .await.expect("send SSE");
+    let initial = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 1024];
+        loop {
+            let n = stream.read(&mut buffer).await.expect("read");
+            assert_ne!(n, 0);
+            bytes.extend_from_slice(&buffer[..n]);
+            if bytes.windows(b"event:run.event".len()).any(|part| part == b"event:run.event")
+                || bytes.windows(b"event: run.event".len()).any(|part| part == b"event: run.event") { return bytes; }
+        }
+    }).await.expect("SSE replays authenticated events");
+    assert!(String::from_utf8_lossy(&initial).starts_with("HTTP/1.1 200"));
+    for (role, request_id) in [("reader", "remove-reader"), ("reviewer", "remove-reviewer-new")] {
+        let (status, record) = request(address, "POST", &revocations,
+            Some(json!({"requestId":request_id,"subjectId":bob,"role":role})), at).await;
+        assert_eq!(status, 200, "{record}");
+    }
     assert_eq!(request(address, "GET", &endpoint, None, bt).await.0, 404);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut rest = Vec::new();
+        // HTTP keep-alive can keep the connection alive after completion; the
+        // terminating zero-sized chunk proves the authorized stream itself ended.
+        let mut buffer = [0; 1024];
+        loop {
+            let n = stream.read(&mut buffer).await.expect("read stream end");
+            if n == 0 { break; }
+            rest.extend_from_slice(&buffer[..n]);
+            if rest.windows(5).any(|part| part == b"0\r\n\r\n") { break; }
+        }
+    }).await.expect("revocation stops SSE after final role");
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_role_revocations WHERE project_id = $1 AND revoked_by = $2 AND subject_id = $3")
+        .bind(&project).bind(&alice).bind(&bob).fetch_one(h.store.pool()).await.expect("audit rows");
+    assert_eq!(audit_count, 3);
     test_server.abort();
 }

@@ -699,6 +699,46 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/projects/{projectId}/members/revocations:
+    post:
+      tags: [projects]
+      operationId: revokeProjectRole
+      summary: プロジェクト管理者が一つの役割を取り消す
+      description: 他の役割と利用者アカウントは変更しない。最後の管理者を残す。同じ requestId の再送は元の記録を返し、再付与後の役割を取り消さない。
+      parameters:
+        - $ref: '#/components/parameters/ProjectIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [subjectId, role, requestId]
+              properties:
+                subjectId: {type: string, minLength: 1, maxLength: 100}
+                role: {type: string, enum: [reader, investigator, author, reviewer, admin]}
+                requestId: {$ref: '#/components/schemas/RequestId'}
+      responses:
+        '200':
+          description: 取り消した役割と実行者の記録
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, projectId, subjectId, role, revokedBy, revokedAt]
+                properties:
+                  id: {type: integer, minimum: 1}
+                  projectId: {$ref: '#/components/schemas/ProjectId'}
+                  subjectId: {type: string}
+                  role: {type: string}
+                  revokedBy: {type: string}
+                  revokedAt: {type: string, format: date-time}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
   /api/projects/{projectId}/profiles:
     get:
       tags: [registry]

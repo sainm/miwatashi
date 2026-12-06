@@ -130,6 +130,26 @@ pub enum MemberOutcome {
     Conflict,
     MissingProject,
     UnknownSubject,
+    Forbidden,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleRevocation {
+    id: i64,
+    project_id: String,
+    subject_id: String,
+    role: String,
+    revoked_by: String,
+    revoked_at: DateTime<Utc>,
+}
+
+pub enum RoleRevokeOutcome {
+    Saved(RoleRevocation),
+    Conflict,
+    LastAdmin,
+    Missing,
+    Forbidden,
 }
 
 pub enum ProfileOutcome {
@@ -259,6 +279,10 @@ pub async fn add_member(
     role: &str,
 ) -> Result<MemberOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
+    let Some(is_admin) = locked_project_admin(&mut transaction, project_id, subject).await? else {
+        return Ok(MemberOutcome::MissingProject);
+    };
+    if !is_admin { return Ok(MemberOutcome::Forbidden); }
     if let Some((stored_hash, _)) =
         journal_entry(&mut transaction, subject, project_id, OPERATION_ADD_MEMBER, request_id).await?
     {
@@ -271,14 +295,6 @@ pub async fn add_member(
             Some(record) => MemberOutcome::Existing(record),
             None => MemberOutcome::Conflict,
         });
-    }
-    let project_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
-        .bind(project_id)
-        .fetch_one(&mut *transaction)
-        .await?;
-    if !project_exists {
-        transaction.rollback().await?;
-        return Ok(MemberOutcome::MissingProject);
     }
     let subject_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM subjects WHERE id = $1)")
         .bind(member_subject)
@@ -318,6 +334,52 @@ pub async fn add_member(
         Some(record) => MemberOutcome::Created(record),
         None => MemberOutcome::Conflict,
     })
+}
+
+// Serialize role changes per project and check the actor after acquiring the lock.
+async fn locked_project_admin(connection: &mut PgConnection, project_id: &str, actor: &str) -> Result<Option<bool>, sqlx::Error> {
+    let project: Option<String> = sqlx::query_scalar("SELECT id FROM projects WHERE id = $1 FOR UPDATE")
+        .bind(project_id).fetch_optional(&mut *connection).await?;
+    if project.is_none() { return Ok(None); }
+    let admin = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND subject_id = $2 AND role = 'admin')")
+        .bind(project_id).bind(actor).fetch_one(&mut *connection).await?;
+    Ok(Some(admin))
+}
+
+pub async fn revoke_member_role(
+    pool: &PgPool, project_id: &str, actor: &str, subject: &str, role: &str, request_id: &str,
+) -> Result<RoleRevokeOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let Some(is_admin) = locked_project_admin(&mut transaction, project_id, actor).await? else {
+        return Ok(RoleRevokeOutcome::Missing);
+    };
+    if !is_admin { return Ok(RoleRevokeOutcome::Forbidden); }
+
+    let saved = sqlx::query_as::<_, RoleRevocation>(
+        "SELECT id, project_id, subject_id, role, revoked_by, revoked_at FROM project_role_revocations
+         WHERE project_id = $1 AND revoked_by = $2 AND request_id = $3"
+    ).bind(project_id).bind(actor).bind(request_id).fetch_optional(&mut *transaction).await?;
+    if let Some(saved) = saved {
+        return Ok(if saved.subject_id == subject && saved.role == role { RoleRevokeOutcome::Saved(saved) }
+            else { RoleRevokeOutcome::Conflict });
+    }
+    let removed = sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND subject_id = $2 AND role = $3")
+        .bind(project_id).bind(subject).bind(role).execute(&mut *transaction).await?;
+    if removed.rows_affected() == 0 { return Ok(RoleRevokeOutcome::Missing); }
+    if role == "admin" {
+        let any_admin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND role = 'admin')")
+            .bind(project_id).fetch_one(&mut *transaction).await?;
+        if !any_admin {
+            transaction.rollback().await?;
+            return Ok(RoleRevokeOutcome::LastAdmin);
+        }
+    }
+    let row = sqlx::query_as::<_, RoleRevocation>(
+        "INSERT INTO project_role_revocations (project_id, revoked_by, subject_id, role, request_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id, project_id, subject_id, role, revoked_by, revoked_at"
+    ).bind(project_id).bind(actor).bind(subject).bind(role).bind(request_id).fetch_one(&mut *transaction).await?;
+    transaction.commit().await?;
+    Ok(RoleRevokeOutcome::Saved(row))
 }
 
 pub async fn list_profiles(pool: &PgPool, project_id: &str) -> Result<Vec<ProfileRecord>, sqlx::Error> {

@@ -25,6 +25,7 @@ MIGRATIONS = [
     "010_change_review.sql",
     "011_engine_release_quality_gate.sql",
     "012_run_design_diff.sql",
+    "013_project_role_revocations.sql",
 ]
 EXPECTED_TABLES = {
     "runs",
@@ -37,6 +38,7 @@ EXPECTED_TABLES = {
     "subjects",
     "projects",
     "project_members",
+    "project_role_revocations",
     "profiles",
     "profile_versions",
     "knowledge_connections",

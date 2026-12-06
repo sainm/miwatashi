@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useState } from 'react'
-import { RefreshCw, ShieldCheck, UserPlus, Users } from 'lucide-react'
-import { addProjectMember, listProjectMembers } from '../../api/client'
+import { RefreshCw, ShieldCheck, UserMinus, UserPlus, Users } from 'lucide-react'
+import { addProjectMember, listProjectMembers, revokeProjectRole } from '../../api/client'
+import { newRequestId } from '../../api/config'
 import { describeApiError } from '../../api/errors'
 import type { ProjectMember, Role } from '../../api/schemas'
 import { isProductMode } from '../../app/mode'
 import { ModeGate } from '../../app/mode-gate'
-import { useProductProjects } from '../../app/product-projects'
+import { loadProductProjects, useProductProjects } from '../../app/product-projects'
 import { Badge, Button, Empty, Field, Modal, Notice, PageHeader, Panel } from '../../ui/components'
 
 const roles: { value: Role; label: string; note: string }[] = [
@@ -24,6 +25,7 @@ const description = 'プロジェクトに参加する利用者と役割を管�
 export function MembersProduct() {
   const product = useProductProjects()
   const projectId = product.projectId
+  const canAdmin = !!product.projects.find(item => item.id === projectId)?.roles.includes('admin')
   const [members, setMembers] = useState<ProjectMember[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -32,6 +34,7 @@ export function MembersProduct() {
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [dialog, setDialog] = useState(false)
+  const [revokeTarget, setRevokeTarget] = useState<{ member: ProjectMember; requestId: string }>()
   const [subjectId, setSubjectId] = useState('')
   const [role, setRole] = useState<Role>('reader')
 
@@ -53,13 +56,13 @@ export function MembersProduct() {
     return () => controller.abort()
   }, [projectId, token])
 
-  useEffect(() => { setNotice(''); setActionError('') }, [projectId])
+  useEffect(() => { setNotice(''); setActionError(''); setDialog(false); setRevokeTarget(undefined) }, [projectId])
 
   if (!isProductMode) return <ModeGate title={title} description={description} path="/members"/>
 
   const header = <PageHeader title={title} description={description} actions={<>
     <Button icon={RefreshCw} disabled={loading || pending !== ''} onClick={() => setToken(current => current + 1)}>再読み込み</Button>
-    <Button icon={UserPlus} tone="primary" disabled={pending !== '' || !projectId} onClick={() => { setSubjectId(''); setRole('reader'); setDialog(true) }}>メンバーを追加</Button>
+    {canAdmin && <Button icon={UserPlus} tone="primary" disabled={pending !== '' || !projectId} onClick={() => { setSubjectId(''); setRole('reader'); setDialog(true) }}>メンバーを追加</Button>}
   </>}/>
 
   if (!projectId) {
@@ -70,7 +73,7 @@ export function MembersProduct() {
   }
 
   function add() {
-    if (!projectId || !subjectId.trim()) return
+    if (!canAdmin || !projectId || !subjectId.trim()) return
     void (async () => {
       if (pending) return
       setPending('add')
@@ -91,6 +94,25 @@ export function MembersProduct() {
     })()
   }
 
+  async function revoke() {
+    if (!canAdmin || !projectId || !revokeTarget || revokeTarget.member.projectId !== projectId || pending) return
+    const { member, requestId } = revokeTarget
+    setPending('revoke')
+    setActionError('')
+    setNotice('')
+    try {
+      const record = await revokeProjectRole(projectId, { subjectId: member.subjectId, role: member.role, requestId })
+      setRevokeTarget(undefined)
+      setNotice(`${record.subjectId} の「${roleLabel(member.role)}」を取り消しました。`)
+      setToken(value => value + 1)
+      await loadProductProjects()
+    } catch (cause) {
+      setActionError(describeApiError(cause))
+    } finally {
+      setPending('')
+    }
+  }
+
   return <>
     {header}
     {actionError && <Notice tone="red">{actionError}</Notice>}
@@ -99,10 +121,13 @@ export function MembersProduct() {
       <Panel title={`メンバー（${members.length} 件）`} icon={Users}>
         {loading ? <div className="panel-body" role="status">読み込み中…</div>
           : error ? <div className="panel-body"><Notice tone="red">{error}</Notice><Button icon={RefreshCw} onClick={() => setToken(current => current + 1)}>再試行</Button></div>
-          : members.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>利用者</th><th>役割</th></tr></thead><tbody>
+          : members.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>利用者</th><th>役割</th>{canAdmin && <th>操作</th>}</tr></thead><tbody>
             {members.map(member => <tr key={`${member.subjectId}-${member.role}`}>
               <td><strong>{member.displayName || member.subjectId}</strong><small className="block muted">{member.subjectId}</small></td>
               <td><Badge tone={roleTone[member.role]}>{roleLabel(member.role)}</Badge></td>
+              {canAdmin && <td><Button icon={UserMinus}
+                disabled={pending !== '' || (member.role === 'admin' && members.filter(item => item.role === 'admin').length === 1)}
+                onClick={() => { setActionError(''); setRevokeTarget({ member, requestId: newRequestId() }) }}>この役割を取り消す</Button></td>}
             </tr>)}
           </tbody></table></div>
           : <Empty title="メンバーがいません"/>}
@@ -112,11 +137,18 @@ export function MembersProduct() {
           <dl className="key-values">
             {roles.map(item => <Fragment key={item.value}><dt>{item.value}</dt><dd>{item.note}</dd></Fragment>)}
           </dl>
-          <Notice>契約に利用者を作成する操作がないため、存在しない利用者は追加できません（404）。同じ利用者へ別の役割を追加することはできます。</Notice>
+          <Notice>契約に利用者を作成する操作がないため、存在しない利用者は追加できません（404）。同じ利用者へ別の役割を追加できます。最後の管理者の役割は取り消せません。</Notice>
         </div></Panel>
       </aside>
     </div>
-    {dialog && <Modal title="メンバーを追加" close={() => setDialog(false)} actions={<Button tone="primary" disabled={pending !== '' || !subjectId.trim()} onClick={add}>役割を付与</Button>}>
+    {revokeTarget && canAdmin && revokeTarget.member.projectId === projectId && <Modal title="役割の取り消し"
+      close={() => { if (!pending) setRevokeTarget(undefined) }}
+      actions={<Button tone="primary" disabled={pending !== ''} onClick={() => void revoke()}>役割を取り消す</Button>}>
+      <p>{revokeTarget.member.subjectId} から「{roleLabel(revokeTarget.member.role)}」を取り消します。</p>
+      <Notice tone="gold">ほかの役割は残ります。最後の役割を取り消すと、このプロジェクトにアクセスできなくなります。利用者アカウントは削除しません。</Notice>
+      {actionError && <Notice tone="red">{actionError}</Notice>}
+    </Modal>}
+    {dialog && canAdmin && <Modal title="メンバーを追加" close={() => setDialog(false)} actions={<Button tone="primary" disabled={pending !== '' || !subjectId.trim()} onClick={add}>役割を付与</Button>}>
       <Field label="利用者 ID" hint="1〜100 文字。既に存在する利用者を指定してください。"><input autoFocus value={subjectId} onChange={event => setSubjectId(event.target.value)} placeholder="例：local-user"/></Field>
       <Field label="役割"><select value={role} onChange={event => setRole(event.target.value as Role)}>{roles.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></Field>
       <Notice>{roles.find(item => item.value === role)?.note}</Notice>

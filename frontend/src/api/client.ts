@@ -604,6 +604,15 @@ export async function listProjectMembers(projectId: string, signal?: AbortSignal
   return data
 }
 
+export async function revokeProjectRole(projectId: string, body: { subjectId: string; role: Role; requestId: string }) {
+  return (await send(`/api/projects/${projectId}/members/revocations`, {
+    method: 'POST', body, schema: z.object({
+      id: z.number().int().positive(), projectId: z.string(), subjectId: z.string(), role: z.string(),
+      revokedBy: z.string(), revokedAt: z.string(),
+    }),
+  })).data
+}
+
 export async function addProjectMember(
   projectId: string,
   input: { subjectId: string; role: Role; requestId?: string },
