@@ -328,29 +328,44 @@ pub async fn create_validation(
     Ok(ValidationOutcome::Saved(record))
 }
 
-pub async fn resolve_trial_skills(
+#[derive(Default)]
+pub(crate) struct TrialDependencies {
+    pub skills: Vec<crate::runs::engine_assets::PublishedSkill>,
+    pub mcp: Option<crate::runs::readonly_mcp::PublishedMcp>,
+    pub ids: Vec<i64>,
+}
+
+pub(crate) async fn resolve_trial_dependencies(
     pool: &PgPool, project_id: &str, refs: &[(i64, i64)], mut remaining: usize,
-) -> Result<Option<Vec<crate::runs::engine_assets::PublishedSkill>>, sqlx::Error> {
-    let mut skills = std::collections::BTreeMap::new();
+) -> Result<Option<TrialDependencies>, sqlx::Error> {
+    let mut deps = TrialDependencies::default();
     for (asset_id, version) in refs {
         let row = sqlx::query(
-            "SELECT r.id, a.name, r.content_json #>> '{files,SKILL.md}' AS instruction
+            "SELECT r.id, a.name, a.kind, r.content_json
              FROM asset_releases r JOIN assets a ON a.id = r.asset_id
-             WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3 AND a.kind = 'skill'",
+             WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3 AND a.kind IN ('skill', 'mcp')",
         ).bind(project_id).bind(asset_id).bind(version).fetch_optional(pool).await?;
         let Some(row) = row else { return Ok(None) };
         let id: i64 = row.get("id");
-        if skills.contains_key(&id) {
-            continue;
-        }
-        let value: Option<String> = row.get("instruction");
-        let Some(instruction) = value.filter(|text| !text.trim().is_empty() && text.len() <= remaining) else {
-            return Ok(None);
-        };
-        remaining -= instruction.len();
-        skills.insert(id, crate::runs::engine_assets::PublishedSkill { release_id: id, name: row.get("name"), instruction });
+        if deps.ids.contains(&id) { continue; }
+        let content: Value = row.get("content_json");
+        if row.get::<String, _>("kind") == "skill" {
+            let Some(instruction) = content["files"]["SKILL.md"].as_str()
+                .filter(|text| !text.trim().is_empty() && text.len() <= remaining)
+            else { return Ok(None); };
+            remaining -= instruction.len();
+            deps.skills.push(crate::runs::engine_assets::PublishedSkill {
+                release_id: id, name: row.get("name"), instruction: instruction.to_owned(),
+            });
+        } else if deps.mcp.is_none() {
+            let Some(mcp) = crate::runs::readonly_mcp::PublishedMcp::parse(id, &content) else { return Ok(None) };
+            deps.mcp = Some(mcp);
+        } else { return Ok(None); }
+        deps.ids.push(id);
     }
-    Ok(Some(skills.into_values().collect()))
+    deps.ids.sort_unstable();
+    deps.skills.sort_by_key(|skill| skill.release_id);
+    Ok(Some(deps))
 }
 
 /// 試行結果を保存する。実行先の判定は呼び出し側が行う。
@@ -519,6 +534,22 @@ pub async fn create_release(
         if expected.as_deref() != Some(ids.as_slice()) {
             transaction.rollback().await?;
             return Ok(ReleaseOutcome::StaleValidation);
+        }
+        let has_mcp: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM asset_releases r JOIN assets a ON a.id = r.asset_id
+                           WHERE r.id = ANY($1) AND a.kind = 'mcp')",
+        ).bind(&ids).fetch_one(&mut *transaction).await?;
+        if has_mcp {
+            let combined_trial: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM asset_trials
+                               WHERE asset_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed'
+                               AND detail_json->>'trialMode' = 'agent_readonly_mcp'
+                               AND detail_json->'dependencyIds' = $4)",
+            ).bind(asset_id).bind(revision).bind(&content_hash).bind(json!(ids)).fetch_one(&mut *transaction).await?;
+            if !combined_trial {
+                transaction.rollback().await?;
+                return Ok(ReleaseOutcome::TrialRequired);
+            }
         }
     }
     let release_no: i32 =

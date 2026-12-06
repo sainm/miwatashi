@@ -2764,6 +2764,11 @@ async fn profile_versions_are_published_and_referenced() {
 #[ignore = "seeds a synthetic immutable asset in the loopback browser test database"]
 async fn seed_readonly_mcp_browser_fixture() {
     let harness = harness().await;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = 'cis')")
+        .fetch_one(harness.store.pool()).await.unwrap();
+    if !exists {
+        create_project(&harness, "cis").await;
+    }
     let draft = json!({
         "name": "合成調査 MCP", "summary":"ローカル試験だけに使用", "mode":"author",
         "files":{"src/index.py":"# This marketplace source must never be run."},

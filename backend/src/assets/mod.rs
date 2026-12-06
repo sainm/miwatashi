@@ -171,9 +171,17 @@ async fn trial_asset(
     if asset.revision != request.revision {
         return Err(revision_conflict());
     }
+    if request.include_read_only_mcp {
+        if asset.kind != "agent" {
+            return Err(invalid_input("読み取り専用 MCP の組合せ試行は Agent のみです。"));
+        }
+        // The trial must not expose a runtime capability to an author who
+        // cannot make the corresponding read-only request from a Run.
+        authorize_run(&state, &project_id, &crate::support::INVESTIGATOR_ROLES).await?;
+    }
     let report = match (&*asset.kind, state.adapter.as_ref()) {
         ("skill" | "agent", Some(adapter)) if adapter.mode() == "connected" => {
-            trial::run_model(adapter, state.store.pool(), &project_id, &asset.kind, &asset.draft, &request.input, &request.runtime_profile).await
+            trial::run_model(adapter, state.store.pool(), &project_id, &asset.kind, &asset.draft, &request.input, &request.runtime_profile, request.include_read_only_mcp).await
         }
         _ => trial::run(&asset.kind, &asset.draft, &request.input, &request.runtime_profile).await,
     };

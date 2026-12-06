@@ -201,6 +201,8 @@ pub struct TrialAssetRequest {
     #[serde(rename = "runtimeProfile")]
     pub runtime_profile: String,
     pub input: String,
+    #[serde(rename = "includeReadOnlyMcp", default)]
+    pub include_read_only_mcp: bool,
 }
 
 #[derive(Deserialize)]

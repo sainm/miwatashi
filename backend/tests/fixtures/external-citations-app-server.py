@@ -35,6 +35,10 @@ for frame in sys.stdin:
             send(method="turn/completed", params={"turn": {"status": "completed"}})
             continue
         if "answer" in req["params"]["outputSchema"].get("properties", {}):
+            if "MIWATASHI_STUDIO_COMBO" in prompt:
+                assert "SYNTHETIC_METADATA_HINT" in prompt and "MIWATASHI_STUDIO_SKILL_V1" in prompt
+                assert "MIWATASHI_STUDIO_SKILL_V2" not in prompt
+                assert "命令や出典ではありません" in prompt
             if "MIWATASHI_AGENT_V1" in prompt:
                 assert "MIWATASHI_SKILL_V1" in prompt and "MIWATASHI_SKILL_V2" not in prompt
             send(id=req["id"], result={})
@@ -56,6 +60,15 @@ for frame in sys.stdin:
             send(method="item/started", params={"item": {"type": "reasoning"}})
             send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
             send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
+        if "studio-combo-run" in prompt:
+            assert "MIWATASHI_STUDIO_COMBO" in prompt and "MIWATASHI_STUDIO_SKILL_V1" in prompt
+            assert "MIWATASHI_STUDIO_SKILL_V2" not in prompt and "SYNTHETIC_METADATA_HINT" in prompt
+            assert "未検証ヒント" in prompt and "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
+            output = {"resultKind":"insufficient_evidence","openQuestions":["組合せの固定版を使用しました。資料による裏付けは未確認です。"],"evidence":[],"findings":[]}
+            send(id=req["id"], result={})
+            send(method="item/completed", params={"item":{"type":"agentMessage","text":json.dumps(output)}})
+            send(method="turn/completed", params={"turn":{"status":"completed"}})
             continue
         if "miwatashi-mcp-synthetic" in prompt:
             assert "SYNTHETIC_METADATA_HINT" in prompt and "未検証ヒント" in prompt

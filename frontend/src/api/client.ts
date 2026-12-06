@@ -397,13 +397,13 @@ export async function validateAsset(
 export async function trialAsset(
   projectId: string,
   assetId: number,
-  input: { revision: number; runtimeProfile: string; input: string },
+  input: { revision: number; runtimeProfile: string; input: string; includeReadOnlyMcp?: boolean },
   signal?: AbortSignal,
 ): Promise<AssetTrial> {
   const { data } = await send(`/api/projects/${projectId}/assets/${assetId}/trials`, {
     method: 'POST',
     schema: assetTrialSchema,
-    body: { revision: input.revision, runtimeProfile: input.runtimeProfile, input: input.input },
+    body: { revision: input.revision, runtimeProfile: input.runtimeProfile, input: input.input, includeReadOnlyMcp: input.includeReadOnlyMcp },
     signal,
   })
   return data

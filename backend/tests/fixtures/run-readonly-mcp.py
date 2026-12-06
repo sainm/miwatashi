@@ -16,7 +16,7 @@ for frame in sys.stdin:
         assert request["params"]["name"] == "check_metadata"
         args = request["params"]["arguments"]
         assert set(args) == {"objective"}
-        assert args["objective"] in {"miwatashi-mcp-synthetic", "miwatashi-mcp-invalid"}
+        assert args["objective"] in {"miwatashi-mcp-synthetic", "miwatashi-mcp-invalid", "studio-combo-trial", "studio-combo-run"}
         payload = {"hint": "SYNTHETIC_METADATA_HINT"}
         if args["objective"] == "miwatashi-mcp-invalid":
             payload["unexpected"] = True

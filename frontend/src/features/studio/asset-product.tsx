@@ -153,6 +153,7 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
   const [instruction, setInstruction] = useState('')
   const [runtimeProfile, setRuntimeProfile] = useState(kind === 'mcp' ? 'isolated-worker' : 'codex-app-server')
   const [trialInput, setTrialInput] = useState('')
+  const [includeTrialMcp, setIncludeTrialMcp] = useState(false)
 
   useEffect(() => {
     if (!projectId) { setLoading(false); return }
@@ -204,6 +205,7 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
   useEffect(() => {
     setNotice('')
     setActionError('')
+    setIncludeTrialMcp(false)
   }, [projectId, id])
 
   const dirty = useMemo(() => asset !== null && JSON.stringify(draft) !== JSON.stringify(asset.draft), [draft, asset])
@@ -215,6 +217,8 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
   const files = filesOf(draft)
   const tools = toolsOf(draft)
   const agent = agentOf(draft)
+  const hasMcpDependency = kind === 'agent' && agent.refs.some(ref =>
+    refOptions.some(option => option.asset.id === ref.id && option.asset.kind === 'mcp'))
   const runtime = runtimeOf(draft)
   const connection = text(draft.mode) === 'connection'
   const currentTool = tools[toolIndex]
@@ -275,16 +279,19 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
 
   function runTrial() {
     if (!asset || !projectId) return
+    const optedIn = hasMcpDependency && includeTrialMcp
+    setIncludeTrialMcp(false)
     void run('trial', async () => {
       const result = await trialAsset(projectId, asset.id, {
         revision: asset.revision,
         runtimeProfile: runtimeProfile.trim(),
         input: trialInput.trim(),
+        includeReadOnlyMcp: optedIn,
       })
       setTrial(result)
       const reason = text(result.detail.message) || text(result.detail.reason)
       setNotice(result.result === 'passed'
-        ? '隔離試行に成功しました。公開できます。'
+        ? 'この revision の試行に成功しました。検証結果とあわせて公開できます。'
         : result.result === 'blocked'
           ? `試行は実行されませんでした。${reason}`.trim()
           : '隔離試行に失敗しました。')
@@ -414,7 +421,7 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
         <aside className="side-stack">
           <Panel title="公開の条件" icon={FlaskConical}><div className="panel-body">
             <p>公開には、同じ revision・同じ内容ハッシュでの検証合格と隔離試行の成功の両方が必要です。</p>
-            <Notice>隔離実行先は未接続のため、試行は blocked として記録され、公開はまだできません。</Notice>
+            <Notice>必要なモデル、隔離環境、読み取り専用接続が未設定の場合は試行できず、公開されません。</Notice>
           </div></Panel>
         </aside>
       </div>
@@ -555,9 +562,16 @@ export function AssetStudioProduct({ kind, id }: { kind: AssetKind; id?: string 
         <Panel title="隔離試行" icon={Play}><div className="panel-body">
           <Field label="実行プロファイル"><input value={runtimeProfile} onChange={event => setRuntimeProfile(event.target.value)}/></Field>
           <Field label="テスト入力"><textarea rows={3} value={trialInput} onChange={event => setTrialInput(event.target.value)} placeholder="例：入力チェックの変更を確認する"/></Field>
+          {hasMcpDependency && <label className="filter-row">
+            <input type="checkbox" checked={includeTrialMcp} onChange={event => setIncludeTrialMcp(event.target.checked)}/>
+            固定した読み取り専用 MCP にテスト入力を送って組合せを試行する
+          </label>}
           <Button icon={Play} disabled={pending !== '' || dirty || !trialInput.trim() || !runtimeProfile.trim()} onClick={runTrial}>試行を記録</Button>
           {trial && <Notice tone={trial.result === 'passed' ? 'green' : trial.result === 'blocked' ? 'gold' : 'red'}>
             結果 {trial.result} ／ {text(trial.detail.message) || text(trial.detail.reason) || '詳細なし'}
+            {trial.detail.trialMode === 'agent_readonly_mcp' && <div>組合せ試行 ／ MCP 版 {Number(trial.detail.mcpReleaseId) || '—'} ／ {text(trial.detail.mcpTool) || '—'}</div>}
+            {trial.detail.trialMode === 'model_text' && <div>モデル試行（ツール利用なし）</div>}
+            {trial.detail.trialMode === 'mcp_isolated' && <div>隔離ツール試行（MCP の実装）</div>}
             {text(trial.detail.answer) && <pre className="note-block">{text(trial.detail.answer)}</pre>}
             <div><small className="muted">{formatDateTime(trial.createdAt)} ／ hash {trial.contentHash.slice(0, 12)}…</small></div>
           </Notice>}

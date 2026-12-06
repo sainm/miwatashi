@@ -3682,6 +3682,10 @@ components:
         input:
           type: string
           maxLength: 4000
+        includeReadOnlyMcp:
+          type: boolean
+          default: false
+          description: Agent が参照する固定版の読み取り専用 MCP を 1 回だけ試行する明示許可。参照版と運用設定が一致する場合のみ。
     AssetTrial:
       type: object
       required: [assetId, revision, contentHash, runtimeProfile, result]

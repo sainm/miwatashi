@@ -380,6 +380,14 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
         engine: claimed.engine,
     };
     let progress = ProgressSink::new(state.store.clone(), &input, cancellation.clone());
+    if !input.assets.skills.is_empty() {
+        let skill_versions = input.assets.skills.iter().map(|skill| skill.release_id.to_string()).collect::<Vec<_>>().join("、");
+        if let Err(error) = progress.report("plan", &format!("固定 Skill 版：{skill_versions}")).await {
+            watcher.abort();
+            let _ = state.store.settle_execution(input.run_id, input.execution_id, Some(error.code())).await;
+            return;
+        }
+    }
     if let Some(asset) = &input.assets.mcp {
         let prepare = async {
             if !claimed.include_read_only_mcp {
@@ -389,6 +397,8 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
                 return Err("engine_asset_unsupported");
             }
             let binding = super::readonly_mcp::Binding::configured(&input.project_id, asset)?;
+            progress.report("search", &format!("読み取り専用 MCP 版 {} を照会する", asset.release_id))
+                .await.map_err(|error| error.code())?;
             // Verify market consent again immediately before calling the fixed operator binding.
             let release = input.engine.as_ref().ok_or("engine_mcp_unconfigured")?;
             let mut connection = state.store.pool().acquire().await.map_err(|_| "storage_failed")?;
@@ -397,8 +407,6 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
                 return Err("plugin_unauthorized");
             }
             drop(connection);
-            progress.report("search", &format!("読み取り専用 MCP 版 {} を照会する", asset.release_id))
-                .await.map_err(|error| error.code())?;
             let hint = binding.read(asset, &input.objective).await?;
             progress.report("verify", &format!("MCP 版 {} ／ {} の応答を受領（未検証ヒント）", hint.asset_release_id, hint.tool))
                 .await.map_err(|error| error.code())?;
