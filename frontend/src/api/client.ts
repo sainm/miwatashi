@@ -31,6 +31,8 @@ import {
   localSourceSchema,
   localSourceVersionsSchema,
   localSourceDiffSchema,
+  changeReviewListSchema,
+  changeReviewSchema,
   marketPackageSchema,
   marketReleaseSchema,
   marketSubmissionSchema,
@@ -49,7 +51,7 @@ import {
   runSchema,
   searchResultSchema,
 } from './schemas'
-import type { Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, EvalCase, EvalCaseVersion, EvalRun, EvalRunDetail, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunArchive, RunEvent, RunReviewSubmission, SearchResult, SubmissionState, Target } from './schemas'
+import type { ChangeReviewInput, Asset, AssetKind, AssetRelease, AssetSuggestion, AssetTrial, AssetValidation, Engine, EngineRelease, EngineValidation, EvalCase, EvalCaseVersion, EvalRun, EvalRunDetail, Execution, ExecutionDetail, Finding, Health, ImpactState, LocalSource, MarketPackage, MarketRelease, MarketSubmission, PluginGrant, Profile, ProfileVersion, ProjectMember, ProjectSettings, Role, Run, RunArchive, RunEvent, RunReviewSubmission, SearchResult, SubmissionState, Target } from './schemas'
 
 export type WriteResult<T> = { status: number; created: boolean; data: T }
 
@@ -235,6 +237,18 @@ export async function compareLocalSourceVersions(projectId: string, beforeId: nu
   return (await send('/api/local-sources/diff', { schema: localSourceDiffSchema, query: { projectId, beforeId, afterId }, signal })).data
 }
 
+export async function listChangeReviews(projectId: string, runId: number, beforeId: number, afterId: number, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/change-reviews`, {
+    schema: changeReviewListSchema, query: { projectId, beforeId, afterId }, signal,
+  })).data
+}
+
+export async function recordChangeReview(projectId: string, runId: number, body: ChangeReviewInput, signal?: AbortSignal) {
+  return (await send(`/api/runs/${runId}/change-reviews`, {
+    method: 'POST', schema: changeReviewSchema, query: { projectId }, body, signal,
+  })).data
+}
+
 export async function importLocalSource(
   input: { projectId: string; name: string; content: string },
   signal?: AbortSignal,
@@ -310,13 +324,19 @@ export async function listEngineReleases(projectId: string, engineId: number, si
 export async function publishEngineRelease(
   projectId: string,
   engineId: number,
-  input: { revision: number; assetVersionIds?: number[]; requestId?: string },
+  input: {
+    revision: number; assetVersionIds?: number[]; requestId?: string; stageForEvaluation?: boolean
+    promote?: { candidateReleaseId: number; evalRunId: number; maxLatencyMs: number; reviewedCaseVersionIds: number[] }
+  },
   signal?: AbortSignal,
 ): Promise<WriteResult<EngineRelease>> {
   const { status, data } = await send(`/api/projects/${projectId}/engines/${engineId}/releases`, {
     method: 'POST',
     schema: engineReleaseSchema,
-    body: { requestId: input.requestId ?? newRequestId(), revision: input.revision, assetVersionIds: input.assetVersionIds ?? [] },
+    body: {
+      requestId: input.requestId ?? newRequestId(), revision: input.revision, assetVersionIds: input.assetVersionIds ?? [],
+      stageForEvaluation: input.stageForEvaluation, promote: input.promote,
+    },
     signal,
   })
   return { status, created: created(status), data }

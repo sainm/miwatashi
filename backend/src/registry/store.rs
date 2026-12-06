@@ -27,9 +27,9 @@ const VALIDATION_COLUMNS: &str =
     "v.id, v.engine_id, v.revision, v.content_hash, v.result, v.detail_json, v.created_at";
 const VALIDATION_RETURN: &str = "id, engine_id, revision, content_hash, result, detail_json, created_at";
 const RELEASE_COLUMNS: &str =
-    "r.id, r.engine_id, r.release_no, r.revision, r.content_hash, r.content_json, r.budget_json, r.published_at";
+    "r.id, r.engine_id, r.release_no, r.revision, r.content_hash, r.content_json, r.budget_json, r.published_at, r.stage_pending, r.quality_gate_json";
 const RELEASE_RETURN: &str =
-    "id, engine_id, release_no, revision, content_hash, content_json, budget_json, published_at";
+    "id, engine_id, release_no, revision, content_hash, content_json, budget_json, published_at, stage_pending, quality_gate_json";
 const SETTINGS_COLUMNS: &str =
     "project_id, engine_release_id, profile_version_id, knowledge_connection_id, revision, updated_at";
 
@@ -113,6 +113,8 @@ pub struct ReleaseRecord {
     pub content: Value,
     pub budget: Value,
     pub asset_version_ids: Vec<i64>,
+    pub candidate: bool,
+    pub quality_gate: Option<Value>,
     pub published_at: DateTime<Utc>,
 }
 
@@ -177,6 +179,8 @@ pub enum ReleaseOutcome {
     Missing,
     Stale,
     UnknownAssetVersion,
+    GateRequired,
+    GateRejected(String),
 }
 
 pub async fn list_projects(pool: &PgPool, subject: &str) -> Result<Vec<ProjectRecord>, sqlx::Error> {
@@ -597,7 +601,7 @@ pub async fn update_settings(
     let knowledge_connection_id = patch.knowledge_connection_id.unwrap_or(current_knowledge);
     if let Some(release_id) = engine_release_id {
         let found: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE e.project_id = $1 AND r.id = $2)",
+            "SELECT EXISTS(SELECT 1 FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE e.project_id = $1 AND r.id = $2 AND NOT r.stage_pending)",
         )
         .bind(project_id)
         .bind(release_id)
@@ -955,8 +959,13 @@ pub async fn create_release(
     request_hash: &str,
     revision: i32,
     asset_version_ids: &[i64],
+    stage: bool,
+    promotion: Option<&super::models::PromoteCandidate>,
 ) -> Result<ReleaseOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
+    let lock_key = json!([subject, project_id, OPERATION_CREATE_RELEASE, request_id]).to_string();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_key).execute(&mut *transaction).await?;
     if let Some((stored_hash, resource_id)) =
         journal_entry(&mut transaction, subject, project_id, OPERATION_CREATE_RELEASE, request_id).await?
     {
@@ -990,6 +999,35 @@ pub async fn create_release(
         return Ok(ReleaseOutcome::RevisionConflict);
     }
     let content_hash = hash::content_hash(&engine.draft);
+    if let Some(promotion) = promotion {
+        let Some(candidate) = release_record(&mut transaction, engine_id, promotion.candidate_release_id).await? else {
+            return Ok(ReleaseOutcome::Missing);
+        };
+        if !candidate.candidate || candidate.revision != revision || candidate.content_hash != content_hash {
+            return Ok(ReleaseOutcome::GateRejected("現在のリビジョンに対応する未公開候補を指定してください。".into()));
+        }
+        if !crate::runs::engine_assets::permits_market_assets(&mut transaction, project_id, candidate.id, true).await? {
+            return Ok(ReleaseOutcome::GateRejected("参照する市場資産の利用許可が現在無効です。".into()));
+        }
+        let proof = match super::quality_gate::proof(&mut transaction, project_id, subject, &candidate, promotion).await? {
+            Ok(proof) => proof,
+            Err(reason) => return Ok(ReleaseOutcome::GateRejected(reason)),
+        };
+        sqlx::query("UPDATE engine_releases SET stage_pending = false, quality_gate_json = $2, published_at = now() WHERE id = $1")
+            .bind(candidate.id).bind(proof).execute(&mut *transaction).await?;
+        record_request(&mut transaction, subject, project_id, OPERATION_CREATE_RELEASE, request_id, request_hash, Some(candidate.id)).await?;
+        let record = release_record(&mut transaction, engine_id, candidate.id).await?.expect("updated candidate exists");
+        transaction.commit().await?;
+        return Ok(ReleaseOutcome::Created(record));
+    }
+    if !stage {
+        let gated: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM engine_releases WHERE engine_id = $1 AND (stage_pending OR quality_gate_json IS NOT NULL))",
+        ).bind(engine_id).fetch_one(&mut *transaction).await?;
+        if gated {
+            return Ok(ReleaseOutcome::GateRequired);
+        }
+    }
     let validation: Option<Value> = sqlx::query_scalar(
         "SELECT detail_json FROM engine_validations WHERE engine_id = $1 AND revision = $2 AND content_hash = $3 AND result = 'passed'",
     )
@@ -1032,7 +1070,7 @@ pub async fn create_release(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let row = sqlx::query(&format!(
-        "INSERT INTO engine_releases (engine_id, release_no, revision, content_hash, content_json, budget_json) VALUES ($1, $2, $3, $4, $5, $6) RETURNING {RELEASE_RETURN}"
+        "INSERT INTO engine_releases (engine_id, release_no, revision, content_hash, content_json, budget_json, stage_pending) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {RELEASE_RETURN}"
     ))
     .bind(engine_id)
     .bind(release_no)
@@ -1040,6 +1078,7 @@ pub async fn create_release(
     .bind(&content_hash)
     .bind(&engine.draft)
     .bind(&budget)
+    .bind(stage)
     .fetch_one(&mut *transaction)
     .await?;
     let mut record = release_from_row(row);
@@ -1122,7 +1161,7 @@ async fn latest_validation(
 }
 
 async fn latest_release_id(connection: &mut PgConnection, engine_id: i64) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT r.id FROM engine_releases r WHERE r.engine_id = $1 ORDER BY r.release_no DESC LIMIT 1")
+    sqlx::query_scalar("SELECT r.id FROM engine_releases r WHERE r.engine_id = $1 AND NOT r.stage_pending ORDER BY r.release_no DESC LIMIT 1")
         .bind(engine_id)
         .fetch_optional(&mut *connection)
         .await
@@ -1158,7 +1197,7 @@ async fn latest_release_ids(
         return Ok(HashMap::new());
     }
     let rows = sqlx::query(
-        "SELECT DISTINCT ON (r.engine_id) r.id, r.engine_id FROM engine_releases r WHERE r.engine_id = ANY($1) ORDER BY r.engine_id, r.release_no DESC",
+        "SELECT DISTINCT ON (r.engine_id) r.id, r.engine_id FROM engine_releases r WHERE r.engine_id = ANY($1) AND NOT r.stage_pending ORDER BY r.engine_id, r.release_no DESC",
     )
     .bind(engine_ids.to_vec())
     .fetch_all(&mut *connection)
@@ -1377,6 +1416,8 @@ fn release_from_row(row: PgRow) -> ReleaseRecord {
         content: row.get("content_json"),
         budget: row.get("budget_json"),
         asset_version_ids: Vec::new(),
+        candidate: row.get("stage_pending"),
+        quality_gate: row.get("quality_gate_json"),
         published_at: row.get("published_at"),
     }
 }

@@ -25,7 +25,7 @@ EDGES = [
 def trace(snapshot, args):
     root = args["sourceId"]
     frontier, seen, selected = {root}, {root}, []
-    pool = EDGES[:1] if snapshot == "synthetic-partial" else EDGES
+    pool = EDGES[:1] if snapshot in ("synthetic-partial", "synthetic-revised") else EDGES
     if snapshot == "synthetic-source-conflict":
         pool = [EDGES[0], {**EDGES[1], "excerpt": "同じ出典位置ですが別の抜粋です。"}]
     for _ in range(args["depth"]):
@@ -65,7 +65,8 @@ for frame in sys.stdin:
         tool = request["params"]["name"]
         args = request["params"]["arguments"]
         snapshot = args["snapshotKey"]
-        if snapshot not in ("synthetic-complete", "synthetic-partial", "synthetic-empty", "synthetic-wrong-snapshot", "synthetic-source-conflict"):
+        if snapshot not in ("synthetic-complete", "synthetic-partial", "synthetic-empty", "synthetic-wrong-snapshot", "synthetic-source-conflict",
+                            "synthetic-revised"):
             send(request, {"isError": True, "content": [{"type": "text", "text": "資料が取得できません。"}]})
         elif tool == "trace_knowledge":
             assert args["limit"] == 24
@@ -81,6 +82,13 @@ for frame in sys.stdin:
                     hits = HITS
                 elif snapshot == "synthetic-partial":
                     hits = HITS[:2]
+                elif snapshot == "synthetic-revised":
+                    hits = [
+                        HITS[0],
+                        {**HITS[1], "excerpt": "checkRule は更新された入力条件を参照する。"},
+                        {"sourceId": "notes.md", "title": "更新メモ", "locator": "notes.md:1",
+                         "excerpt": "入力チェックの判定条件を見直した。"},
+                    ]
             send(request, {"content": [], "structuredContent": {
                 "snapshotKey": "other-version" if snapshot == "synthetic-wrong-snapshot" else snapshot,
                 "hits": hits,

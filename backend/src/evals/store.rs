@@ -104,6 +104,7 @@ pub enum RunOutcome {
     Conflict,
     Missing,
     UnknownRelease,
+    UnsupportedSelfComparison,
     UnknownCaseVersion,
     UnknownSourceVersion,
 }
@@ -354,16 +355,20 @@ pub async fn create_run(
             None => RunOutcome::Missing,
         });
     }
-    let releases: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE e.project_id = $1 AND r.id = ANY($2)",
+    let single = baseline_release_id == comparison_release_id;
+    let releases: Vec<bool> = sqlx::query_scalar(
+        "SELECT r.stage_pending OR r.quality_gate_json IS NOT NULL FROM engine_releases r
+         JOIN engines e ON e.id = r.engine_id WHERE e.project_id = $1 AND r.id = ANY($2)",
     )
     .bind(project_id)
     .bind(vec![baseline_release_id, comparison_release_id])
-    .fetch_one(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await?;
-    if releases != 2 {
-        transaction.rollback().await?;
+    if releases.len() != if single { 1 } else { 2 } {
         return Ok(RunOutcome::UnknownRelease);
+    }
+    if single && !releases[0] {
+        return Ok(RunOutcome::UnsupportedSelfComparison);
     }
     let mut ids = case_version_ids.to_vec();
     ids.sort_unstable();

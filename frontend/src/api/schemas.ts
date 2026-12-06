@@ -84,6 +84,19 @@ export const localSourceDiffSchema = z.object({
 })
 export type LocalSourceDiff = z.infer<typeof localSourceDiffSchema>
 
+export const changeReviewDecisionSchema = z.enum(['confirmed', 'rejected', 'needs_more_evidence'])
+export const changeReviewSchema = z.object({
+  id: positiveInteger, beforeId: positiveInteger, afterId: positiveInteger,
+  sourceId: positiveInteger, sourceLine: positiveInteger, sourceName: z.string(),
+  excerpt: z.string(), evidenceSequence: positiveInteger, candidateId: positiveInteger,
+  candidateRevision: positiveInteger, candidateLabel: z.string(), candidateState: z.enum(['impact', 'no_impact', 'unknown', 'not_examined']), candidateRationale: z.string(),
+  decision: changeReviewDecisionSchema, reason: z.string(), reviewerId: z.string(), reviewedAt: timestamp,
+})
+export const changeReviewListSchema = z.object({ reviews: z.array(changeReviewSchema).max(500), truncated: z.boolean() })
+export type ChangeReview = z.infer<typeof changeReviewSchema>
+export type ChangeReviewInput = Pick<ChangeReview, 'beforeId' | 'afterId' | 'sourceId' | 'sourceLine' | 'candidateId' | 'candidateRevision' | 'decision' | 'reason'>
+
+
 
 export const searchHitSchema = z.object({ source: eventSourceSchema, text: z.string() })
 
@@ -189,6 +202,13 @@ export const engineReleaseSchema = z.object({
   content: jsonObject,
   budget: jsonObject,
   assetVersionIds: z.array(positiveInteger),
+  candidate: z.literal(true).optional(),
+  qualityGate: z.object({
+    evalRunId: positiveInteger,
+    maxLatencyMs: positiveInteger,
+    reviewedCaseVersionIds: z.array(positiveInteger),
+    caseResults: z.array(z.object({ caseVersionId: positiveInteger, adapterElapsedMs: positiveInteger })),
+  }).passthrough().optional(),
   publishedAt: timestamp,
 })
 

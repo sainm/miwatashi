@@ -323,7 +323,7 @@ impl Store {
         };
         if let Some(release_id) = engine_release_id {
             let owned: Option<i64> = sqlx::query_scalar(
-                "SELECT r.id FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE r.id = $1 AND e.project_id = $2",
+                "SELECT r.id FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE r.id = $1 AND e.project_id = $2 AND NOT r.stage_pending",
             )
             .bind(release_id)
             .bind(project_id)
@@ -626,7 +626,7 @@ impl Store {
 
     pub async fn active_engine_release(&self, project_id: &str) -> Result<Option<i64>, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT r.id FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE e.project_id = $1 AND (r.id = (SELECT engine_release_id FROM project_settings WHERE project_id = $1) OR NOT EXISTS (SELECT 1 FROM project_settings WHERE project_id = $1 AND engine_release_id IS NOT NULL)) ORDER BY r.published_at DESC, r.id DESC LIMIT 1",
+            "SELECT r.id FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE e.project_id = $1 AND NOT r.stage_pending AND (r.id = (SELECT engine_release_id FROM project_settings WHERE project_id = $1) OR NOT EXISTS (SELECT 1 FROM project_settings WHERE project_id = $1 AND engine_release_id IS NOT NULL)) ORDER BY r.published_at DESC, r.id DESC LIMIT 1",
         )
         .bind(project_id)
         .fetch_optional(self.pool())

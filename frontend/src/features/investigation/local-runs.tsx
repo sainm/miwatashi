@@ -20,6 +20,7 @@ import {
 } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, SearchBox, Tabs } from '../../ui/components'
 
+import { SnapshotComparison } from './snapshot-comparison'
 import { evidenceLabel } from './evidence-label'
 import { RunPresentation, localSearchFor, runtimeBudgetFor } from './run-presentation'
 import { supplementFor } from './supplement-progress'
@@ -51,7 +52,10 @@ function escapeMarkdown(value: string) {
   return value.replace(/[`*_{}\[\]()#+.!|<>\\]/g, '\\$&')
 }
 
-function ExternalRunEvidence({ projectId, runId, token }: { projectId: string; runId: number; token: number }) {
+function ExternalRunEvidence({ projectId, runId, token, connectionId, objective, baselineId, executionId, snapshotTrace, planReady }: {
+  projectId: string; runId: number; token: number; connectionId?: number; objective: string;
+  baselineId?: number; executionId?: number; snapshotTrace?: ReturnType<typeof executionEventPayloadSchema.parse>['externalSnapshotSearch']; planReady: boolean;
+}) {
   const [items, setItems] = useState<RunExternalEvidence[]>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -72,6 +76,9 @@ function ExternalRunEvidence({ projectId, runId, token }: { projectId: string; r
           <small className="block">{item.verifiedSourceId ? `接続先で再確認済み：${item.verifiedSourceId}` : '手動引用（未検証）'}</small>
           <p>{item.excerpt}</p><small>SHA-256：<code>{item.contentHash}</code></small>
         </details>)}
+      {planReady && <SnapshotComparison key={connectionId ?? 'not-configured'} projectId={projectId} runId={runId}
+        connectionId={connectionId} objective={objective} baselineId={baselineId} evidence={items} evidenceError={error}
+        storedSearch={executionId && snapshotTrace ? { executionId, ...snapshotTrace } : undefined}/>}
     </div>
   </Panel>
 }
@@ -673,7 +680,9 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
             <RunPresentation section="evidence" evidence={evidenceEvents}/>
           </div>
         </Panel>
-        {investigation && <ExternalRunEvidence key={`${project.id}:${runId}`} projectId={project.id} runId={runId} token={token}/>}
+        {investigation && <ExternalRunEvidence key={`${project.id}:${runId}`} projectId={project.id} runId={runId} token={token}
+          connectionId={connectionId ?? undefined} objective={run.objective} baselineId={selectedExecution?.externalSnapshotId ?? pinnedSnapshotId}
+          executionId={selectedExecution?.id} snapshotTrace={snapshotTrace} planReady={!!plan && !planError}/>}
 
       </div>
     </div>}

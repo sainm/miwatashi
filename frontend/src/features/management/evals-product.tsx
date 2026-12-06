@@ -41,7 +41,7 @@ const impactStates = [
   { value: 'not_examined', label: 'not_examined（未調査）' },
 ]
 
-type ReleaseOption = { id: number; label: string }
+type ReleaseOption = { id: number; label: string; canEvaluateAlone: boolean }
 type Check = { condition: string; status: string; required: unknown; observed: unknown; missing: unknown; reason: string }
 
 function textOf(value: unknown): string {
@@ -155,7 +155,10 @@ export function EvalsProduct() {
         if (controller.signal.aborted) return
         setCases(caseList)
         setReleases(releaseLists.flatMap(({ engine, releases: list }) =>
-          list.map(item => ({ id: item.id, label: `${engine.name} v${item.releaseNo}` }))))
+          list.map(item => ({
+            id: item.id, label: `${engine.name} v${item.releaseNo}${item.candidate ? '（未公開候補）' : ''}`,
+            canEvaluateAlone: Boolean(item.candidate || item.qualityGate),
+          }))))
       } catch (cause) {
         if (!controller.signal.aborted) setError(describeApiError(cause))
       } finally {
@@ -342,10 +345,11 @@ export function EvalsProduct() {
     ...selectedVersions,
   ])]
   const sameRelease = baselineId !== null && baselineId === comparisonId
+  const invalidSameRelease = sameRelease && !releases.some(item => item.id === comparisonId && item.canEvaluateAlone)
   const explicitVersions = sourceVersions.trim().split(/[、,\s]+/).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN)
   const validSources = sourceMode !== 'local_sources' || (explicitVersions.length <= 32
     && explicitVersions.every(id => Number.isSafeInteger(id) && id > 0))
-  const canStart = validSources && baselineId !== null && comparisonId !== null && !sameRelease
+  const canStart = validSources && baselineId !== null && comparisonId !== null && !invalidSameRelease
     && runtimeProfile.trim() !== '' && selectedVersions.length > 0
   const conditionCount = (taskKinds.trim() ? 1 : 0) + (targetRefs.trim() ? 1 : 0)
     + (minEvidence.trim() ? 1 : 0) + Number(allowedStates.length > 0) + Number(!!expectedResultKind) + Number(!!maxUnverified.trim())
@@ -423,6 +427,9 @@ export function EvalsProduct() {
                   {typeof item.detail.verifiedEvidenceCount === 'number' && <small className="block muted">
                     照合済み出典 {item.detail.verifiedEvidenceCount} 件 ／ 照合できない出典 {Number(item.detail.unverifiedEvidenceCount ?? 0)} 件
                   </small>}
+                  {typeof item.detail.adapterElapsedMs === 'number' && <small className="block muted">
+                    実測実行時間 {item.detail.adapterElapsedMs} ms
+                  </small>}
                   {typeof item.detail.localSearchState === 'string' && <small className="block muted">
                     ローカル資料検索：{item.detail.localSearchState}
                   </small>}
@@ -465,7 +472,8 @@ export function EvalsProduct() {
                 {releases.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
               </select>
             </Field>
-            {sameRelease && <Notice tone="gold">基準版と比較版は異なる版を指定してください。</Notice>}
+            {invalidSameRelease && <Notice tone="gold">基準版と比較版は異なる版を指定してください。</Notice>}
+            {sameRelease && !invalidSameRelease && <Notice>同じ版を指定した場合は絶対条件のみを確認でき、旧版との差は判定できません。</Notice>}
             <Field label="実行プロファイル" hint="サーバー側の実行先と一致しない場合は結果に runtimeMismatch として記録されます。">
               <input value={runtimeProfile} onChange={event => setRuntimeProfile(event.target.value)}/>
             </Field>

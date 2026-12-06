@@ -17,6 +17,7 @@ import {
   validateEngine,
 } from '../../api/client'
 import { describeApiError } from '../../api/errors'
+import { ReleaseQualityGate } from './release-quality-gate'
 import type { Engine, EngineRelease, EngineValidation, ProjectSettings } from '../../api/schemas'
 import { useProductProjects } from '../../app/product-projects'
 import { go } from '../../app/store'
@@ -67,7 +68,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
   const [pending, setPending] = useState('')
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
-  const [dialog, setDialog] = useState<'publish' | 'activate' | 'create'>()
+  const [dialog, setDialog] = useState<'publish' | 'activate' | 'create' | 'promote'>()
   const [target, setTarget] = useState<EngineRelease | null>(null)
   const [name, setName] = useState('')
 
@@ -164,7 +165,9 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
   const problems = problemsOf(validation)
   const activeReleaseId = settings?.engineReleaseId ?? null
   const yaml = schemaView(draft)
-  const baselineRelease = releases.find(item => String(item.id) === baseline) ?? releases[0] ?? null
+  const published = releases.filter(release => !release.candidate)
+  const qualityGateRequired = releases.some(release => release.candidate || release.qualityGate)
+  const baselineRelease = published.find(item => String(item.id) === baseline) ?? published[0] ?? null
 
   function edit(change: Record<string, unknown>) {
     setDraft(current => ({ ...current, ...change }))
@@ -207,21 +210,22 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
     })
   }
 
-  function publish() {
+  function publish(stageForEvaluation: boolean) {
     if (!engine || !projectId || !validation) return
     void run('publish', async () => {
       const result = await publishEngineRelease(projectId, engine.id, {
         revision: engine.revision,
         assetVersionIds: numbers(validation.detail.assetVersionIds),
+        stageForEvaluation,
       })
       setDialog(undefined)
-      setNotice(`release ${result.data.releaseNo} を公開しました。`)
+      setNotice(result.data.candidate ? `未公開候補 ${result.data.id} を登録しました。Evals で確認してください。` : `release ${result.data.releaseNo} を公開しました。`)
       setToken(current => current + 1)
     })
   }
 
   function activate() {
-    if (!projectId || !settings || !target) return
+    if (!projectId || !settings || !target || target.candidate) return
     void run('activate', async () => {
       const updated = await updateProjectSettings(projectId, { revision: settings.revision, engineReleaseId: target.id })
       setSettings(updated)
@@ -282,12 +286,12 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
       <div className="page-grid engine-layout">
         <Panel title="構成の差分" icon={GitCompare}><div className="panel-body">
           {selector}
-          {releases.length ? <>
-            <Field label="比較元の公開版"><select value={baseline || String(releases[0].id)} onChange={event => setBaseline(event.target.value)}>{releases.map(release => <option key={release.id} value={release.id}>release {release.releaseNo}（revision {release.revision}）</option>)}</select></Field>
+          {published.length ? <>
+            <Field label="比較元の公開版"><select value={baseline || String(published[0].id)} onChange={event => setBaseline(event.target.value)}>{published.map(release => <option key={release.id} value={release.id}>release {release.releaseNo}（revision {release.revision}）</option>)}</select></Field>
             <Diff before={schemaView(baselineRelease?.content ?? {})} after={yaml}/>
           </> : <Notice>公開版がありません。先に検証して公開してください。</Notice>}
         </div></Panel>
-        <Panel title="公開版の履歴" icon={CloudUpload}>{releases.length ? releases.map(release => <div key={release.id} className="side-record">
+        <Panel title="公開版の履歴" icon={CloudUpload}>{published.length ? published.map(release => <div key={release.id} className="side-record">
           <strong>release {release.releaseNo}</strong><small className="muted">revision {release.revision} ／ {formatDateTime(release.publishedAt)}</small>
           {release.id === activeReleaseId ? <Badge tone="green">有効</Badge> : <Button disabled={pending !== ''} onClick={() => { setTarget(release); setDialog('activate') }}>有効版にする</Button>}
         </div>) : <div className="panel-body"><Notice>まだ公開していません。</Notice></div>}</Panel>
@@ -406,10 +410,15 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
             {tab === 'finish' && <Field label="調査の完了条件"><textarea rows={7} value={text(draft.completion)} onChange={event => edit({ completion: event.target.value })}/></Field>}
           </div>
         </Panel>
-        <Panel title="公開版の履歴" icon={CloudUpload} action={<Badge tone="blue">{releases.length} 件</Badge>}>
+        <Panel title="公開候補と公開版" icon={CloudUpload} action={<Badge tone="blue">{releases.length} 件</Badge>}>
           {releases.length ? releases.map(release => <div key={release.id} className="side-record">
-            <strong>release {release.releaseNo}</strong><small className="muted">revision {release.revision} ／ {formatDateTime(release.publishedAt)}</small>
-            {release.id === activeReleaseId ? <Badge tone="green">有効</Badge> : <Button disabled={pending !== ''} onClick={() => { setTarget(release); setDialog('activate') }}>有効版にする</Button>}
+            <strong>{release.candidate ? `未公開候補 ${release.id}` : `release ${release.releaseNo}`}</strong>
+            <small className="muted">revision {release.revision} ／ {formatDateTime(release.publishedAt)}</small>
+            {release.qualityGate && <small className="muted">品質ゲート合格 ／ Evals #{release.qualityGate.evalRunId}</small>}
+            {release.candidate ? <Button disabled={pending !== '' || dirty || engine.revision !== release.revision} onClick={() => {
+              setTarget(release); setDialog('promote')
+            }}>品質ゲートを確認</Button>
+            : release.id === activeReleaseId ? <Badge tone="green">有効</Badge> : <Button disabled={pending !== ''} onClick={() => { setTarget(release); setDialog('activate') }}>有効版にする</Button>}
           </div>) : <div className="panel-body"><Notice>まだ公開していません。検証に合格すると公開できます。</Notice></div>}
         </Panel>
       </div>
@@ -429,10 +438,18 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
       <Button icon={FlaskConical} disabled={pending !== '' || dirty} onClick={check}>検証を実行</Button>
       <Button icon={CloudUpload} tone="primary" disabled={pending !== '' || dirty || !validated} onClick={() => setDialog('publish')}>公開候補を確認</Button>
     </div>
-    {dialog === 'publish' && <Modal title="エンジン構成を公開" close={() => setDialog(undefined)} actions={<Button tone="primary" disabled={pending !== ''} onClick={publish}>確認して公開</Button>}>
-      <p>{engine.name} の revision {engine.revision} を新しい公開版として記録します。公開後、「有効版にする」で切り替えるまで新規調査には適用されません。</p>
+    {dialog === 'publish' && <Modal title="エンジン構成を公開" close={() => setDialog(undefined)} actions={<>
+      {!qualityGateRequired && <Button disabled={pending !== ''} onClick={() => publish(false)}>確認して公開</Button>}
+      <Button tone="primary" disabled={pending !== ''} onClick={() => publish(true)}>品質ゲート用の候補に登録</Button>
+    </>}>
+      <p>{engine.name} の revision {engine.revision}。候補を登録すると、このエンジンの以降の公開には品質ゲートを通過する必要があります。未公開候補は Evals でのみ使用できます。</p>
       <Diff before={schemaView(baselineRelease?.content ?? {})} after={yaml}/>
     </Modal>}
+    {dialog === 'promote' && target?.candidate && projectId && <ReleaseQualityGate
+      key={`${projectId}/${target.id}`} projectId={projectId} candidate={target}
+      close={() => setDialog(undefined)}
+      onPublished={release => { setDialog(undefined); setNotice(`品質ゲートに合格し release ${release.releaseNo} を公開しました。`); setToken(current => current + 1) }}
+    />}
     {activateDialog()}
     {createDialog()}
   </>

@@ -4,7 +4,7 @@
 //! 結果の分類は P09 に従う: 評価条件の不一致は `failed`、実行先の障害は `error`、
 //! 実行できなかったケースは `not_evaluated`。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -94,7 +94,7 @@ async fn evaluate(
     source_ids: &[i64],
 ) -> (&'static str, Value) {
     let pool = state.store.pool();
-    let base = base_detail(adapter, claimed, case, release_id, source_ids);
+    let mut base = base_detail(adapter, claimed, case, release_id, source_ids);
     let engine = match store::engine_spec(pool, &claimed.project_id, release_id).await {
         Ok(Some(spec)) => spec,
         Ok(None) => {
@@ -149,7 +149,11 @@ async fn evaluate(
         external_evidence: Vec::new(),
         engine: Some(engine),
     };
+    let started = Instant::now();
     let output = adapter.execute(&input, &progress, &cancellation).await;
+    // Round up to avoid treating a sub-millisecond measurement as absent or free.
+    let elapsed_ms = started.elapsed().as_nanos().div_ceil(1_000_000).max(1);
+    base["adapterElapsedMs"] = json!(u64::try_from(elapsed_ms).unwrap_or(u64::MAX));
     let search = stages.local_search();
     match output {
         Ok(output) => {
@@ -417,6 +421,7 @@ mod tests {
             assert_eq!(status, "passed", "{detail}");
             assert_eq!(detail["adapter"], "fixture");
             assert_eq!(detail["runtimeMismatch"], false);
+            assert!(detail["adapterElapsedMs"].as_u64().is_some_and(|elapsed| elapsed > 0));
             assert_eq!(detail["sourceIds"], json!(pins));
             assert_eq!(detail["unverifiedEvidenceCount"], 0);
             assert_eq!(detail["verifiedEvidence"].as_array().expect("refs").len(), 2);

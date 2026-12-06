@@ -966,7 +966,8 @@ paths:
     post:
       tags: [registry]
       operationId: createEngineRelease
-      summary: エンジン版の公開
+      summary: エンジン版の公開、評価候補の固定、または審査済み候補の昇格
+      description: 品質ゲートを有効化したエンジンは、候補を固定し、同じ候補を使用した評価の合格証跡を確認してから公開する。
       parameters:
         - $ref: '#/components/parameters/ProjectIdPath'
         - $ref: '#/components/parameters/EngineIdPath'
@@ -1400,6 +1401,70 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/runs/{runId}/change-reviews:
+    get:
+      tags: [runs]
+      operationId: listChangeReviews
+      summary: 同一 Run・固定資料版ペアについて変更行の審査履歴を取得する
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+        - {name: beforeId, in: query, required: true, schema: {type: integer, minimum: 1}}
+        - {name: afterId, in: query, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: 最新 500 件と省略有無
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reviews, truncated]
+                properties:
+                  reviews:
+                    type: array
+                    maxItems: 500
+                    items: {$ref: '#/components/schemas/ChangeReview'}
+                  truncated: {type: boolean}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    post:
+      tags: [runs]
+      operationId: recordChangeReview
+      summary: 審査者が変更行・根拠・影響候補の固定版に判定を記録する
+      description: 記録は上書き不可。同じ内容の再送は同一の判定を返す。所見の確定および知識庫への書き込みは行わない。
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [beforeId, afterId, sourceId, sourceLine, candidateId, candidateRevision, decision, reason]
+              properties:
+                beforeId: {type: integer, minimum: 1}
+                afterId: {type: integer, minimum: 1}
+                sourceId: {type: integer, minimum: 1}
+                sourceLine: {type: integer, minimum: 1}
+                candidateId: {type: integer, minimum: 1}
+                candidateRevision: {type: integer, minimum: 1}
+                decision: {type: string, enum: [confirmed, rejected, needs_more_evidence]}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200':
+          description: 固定された審査記録
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChangeReview'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422':
+          description: 根拠未登録または判定が記録済み
   /api/runs/{runId}/assessments:
     get:
       tags: [runs]
@@ -3692,6 +3757,13 @@ components:
           items:
             type: integer
             minimum: 1
+        candidate:
+          type: boolean
+          description: true の場合は評価専用。調査で有効化できない。
+        qualityGate:
+          type: [object, 'null']
+          additionalProperties: true
+          description: 公開時に固定した評価・資料版・審査・実測の証跡
         publishedAt:
           type: string
           format: date-time
@@ -3709,6 +3781,24 @@ components:
           items:
             type: integer
             minimum: 1
+        stageForEvaluation:
+          type: boolean
+          default: false
+          description: 管理者が通常実行に使えない評価専用候補を固定する。promote とは同時指定不可。
+        promote:
+          type: object
+          additionalProperties: false
+          required: [candidateReleaseId, evalRunId, maxLatencyMs, reviewedCaseVersionIds]
+          properties:
+            candidateReleaseId: {type: integer, minimum: 1}
+            evalRunId: {type: integer, minimum: 1}
+            maxLatencyMs: {type: integer, minimum: 1, maximum: 300000}
+            reviewedCaseVersionIds:
+              type: array
+              minItems: 2
+              maxItems: 50
+              uniqueItems: true
+              items: {type: integer, minimum: 1}
     Asset:
       type: object
       required: [id, projectId, kind, name, revision]
@@ -4016,6 +4106,27 @@ components:
           type: string
           minLength: 1
           maxLength: 2000
+    ChangeReview:
+      type: object
+      required: [id, beforeId, afterId, sourceId, sourceLine, sourceName, excerpt, evidenceSequence, candidateId, candidateRevision, candidateLabel, candidateState, candidateRationale, decision, reason, reviewerId, reviewedAt]
+      properties:
+        id: {type: integer, minimum: 1}
+        beforeId: {type: integer, minimum: 1}
+        afterId: {type: integer, minimum: 1}
+        sourceId: {type: integer, minimum: 1}
+        sourceLine: {type: integer, minimum: 1}
+        sourceName: {type: string}
+        excerpt: {type: string}
+        evidenceSequence: {type: integer, minimum: 1}
+        candidateId: {type: integer, minimum: 1}
+        candidateRevision: {type: integer, minimum: 1}
+        candidateLabel: {type: string}
+        candidateState: {type: string, enum: [impact, no_impact, unknown, not_examined]}
+        candidateRationale: {type: string}
+        decision: {type: string, enum: [confirmed, rejected, needs_more_evidence]}
+        reason: {type: string}
+        reviewerId: {type: string}
+        reviewedAt: {type: string, format: date-time}
     RunAssessment:
       type: object
       required: [runId, processKey, state, revision]

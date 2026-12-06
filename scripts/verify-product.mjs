@@ -167,10 +167,10 @@ try {
     await run('npm', ['run', 'build'], demoEnv)
     await run('npm', ['test'], demoEnv)
     await productSuite('製品モード（固定応答）', binary, { ...env, MIWATASHI_EXECUTION_ADAPTER: 'fixture' },
-      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-local-source-diff'])
+      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-local-source-diff', 'verify-change-review'])
     await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
       ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
-    }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search'])
+    }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search', 'verify-release-quality-gate'])
   }
   if (codexOnly) {
     const { startCodexResponsesFixture } = await import('./codex-responses-fixture.mjs')
@@ -197,7 +197,7 @@ try {
       projectId: 'cis', assetReleaseId: 77101, tool: 'check_metadata', command: fixture('run-readonly-mcp.py'), readOnly: true, sendObjective: true,
     }]),
     MIWATASHI_VERIFY_EXTERNAL_EXECUTION: '1',
-  }, cisOnly ? ['verify-cis-simulation', 'verify-knowledge-gaps'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-knowledge-gaps', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination'])
+  }, cisOnly ? ['verify-cis-simulation', 'verify-knowledge-gaps', 'verify-snapshot-comparison'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-knowledge-gaps', 'verify-snapshot-comparison', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination', 'verify-market-copilot'])
   console.log('\n合成データによる製品受入が完了しました。実モデル・企業環境への接続はしていません。')
 } catch (error) {
   console.error(error.message)

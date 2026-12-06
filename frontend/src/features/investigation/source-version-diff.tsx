@@ -4,6 +4,7 @@ import { addRunEvidence, compareLocalSourceVersions, listLocalSourceVersions } f
 import { describeApiError } from '../../api/errors'
 import type { LocalSource, LocalSourceDiff } from '../../api/schemas'
 import { formatDateTime } from '../../app/strings'
+import { ChangeReviewChecklist } from './change-review'
 import { Button, Field, LinkButton, Notice, Panel } from '../../ui/components'
 
 type Pair = { beforeId: number; afterId: number }
@@ -88,7 +89,8 @@ export function SourceVersionDiff({ projectId, sources, runId }: {
     版 #{version.id} ／ {formatDateTime(version.importedAt)}
   </option>
 
-  return <Panel title="ローカル資料の版差分" icon={History}>
+  return <>
+  <Panel title="ローカル資料の版差分" icon={History}>
     <section aria-label="ローカル資料の版差分" className="form-rows">
       <Field label="比較する資料名"><select value={name} disabled={attaching} onChange={event => {
         resetComparison()
@@ -149,4 +151,7 @@ export function SourceVersionDiff({ projectId, sources, runId }: {
       </>}
     </section>
   </Panel>
+  {runId && result?.diff.rows.length ? <ChangeReviewChecklist key={`${projectId}:${runId}:${result.before.id}:${result.after.id}`}
+    projectId={projectId} runId={runId} result={result}/> : null}
+  </>
 }

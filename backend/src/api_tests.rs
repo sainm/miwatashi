@@ -178,6 +178,15 @@ async fn run_and_source_routes_enforce_project_roles_without_granting_admin() {
     }))).await;
     assert_eq!(created, 201);
     let source = doc["id"].as_i64().expect("source id");
+    let (created, doc) = call(h.address, "POST", "/api/local-sources", Some(json!({
+        "projectId": project, "name": "Role fixture.md", "content": "Synthetic document version two."
+    }))).await;
+    assert_eq!(created, 201);
+    let next_source = doc["id"].as_i64().expect("new source id");
+    let change_review = json!({
+        "beforeId": source, "afterId": next_source, "sourceId": next_source, "sourceLine": 1,
+        "candidateId": 1, "candidateRevision": 1, "decision": "needs_more_evidence", "reason": "Synthetic note"
+    });
 
     sqlx::query("DELETE FROM project_members WHERE project_id IN ($1, $2) AND subject_id = 'local-user'")
         .bind(&project).bind(&outside).execute(h.store.pool()).await.expect("set membership fixtures");
@@ -189,6 +198,7 @@ async fn run_and_source_routes_enforce_project_roles_without_granting_admin() {
         format!("/api/runs{here}"),
         format!("/api/runs/{run}{here}"),
         format!("/api/runs/{run}/executions{here}"),
+        format!("/api/runs/{run}/change-reviews{here}&beforeId={source}&afterId={next_source}"),
         format!("/api/local-sources{here}"),
         format!("/api/local-sources/search{here}&q=Synthetic"),
     ] {
@@ -216,6 +226,7 @@ async fn run_and_source_routes_enforce_project_roles_without_granting_admin() {
         ("POST", "/api/local-sources".to_owned(), source_request.clone()),
         ("POST", format!("/api/runs/{run}/notes{here}"), json!({"requestId":"write-note","text":"合成メモ"})),
         ("POST", format!("/api/runs/{run}/evidence{here}"), json!({"sourceId":source,"line":1})),
+        ("POST", format!("/api/runs/{run}/change-reviews{here}"), change_review.clone()),
         ("POST", format!("/api/runs/{run}/executions{here}"), json!({"requestId":"write-execution"})),
         ("POST", format!("/api/runs/{run}/executions/1/cancel{here}"), json!({})),
         ("PATCH", format!("/api/runs/{run}/findings/1{here}"), json!({
@@ -242,6 +253,7 @@ async fn run_and_source_routes_enforce_project_roles_without_granting_admin() {
 
     sqlx::query("UPDATE project_members SET role = 'investigator' WHERE project_id = $1 AND subject_id = 'local-user' AND role = 'reader'")
         .bind(&project).execute(h.store.pool()).await.expect("investigator");
+    assert_eq!(call(h.address, "POST", &format!("/api/runs/{run}/change-reviews{here}"), Some(change_review)).await.0, 403);
     assert_eq!(call(h.address, "POST", "/api/runs", Some(run_request)).await.0, 201);
     assert_eq!(call(h.address, "POST", "/api/local-sources", Some(source_request)).await.0, 201);
     assert_eq!(h.store.member_roles(&project).await.expect("roles").unwrap(), ["investigator"]);

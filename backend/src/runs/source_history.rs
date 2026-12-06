@@ -40,25 +40,25 @@ pub(super) struct VersionsBody {
 pub(super) struct CompareBody {
     before: SourceBody,
     after: SourceBody,
-    diff: Diff,
+    pub(super) diff: Diff,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Diff {
-    algorithm: &'static str,
+pub(super) struct Diff {
+    pub(super) algorithm: &'static str,
     additions: usize,
     removals: usize,
     omitted_rows: usize,
-    rows: Vec<DiffRow>,
+    pub(super) rows: Vec<DiffRow>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DiffRow {
+pub(super) struct DiffRow {
     kind: &'static str,
-    source_id: i64,
-    line: usize,
+    pub(super) source_id: i64,
+    pub(super) line: usize,
     text: String,
     clipped: bool,
 }
@@ -91,15 +91,20 @@ pub(super) async fn compare(
     validate_positive(query.before_id, "比較元の資料版 ID")?;
     validate_positive(query.after_id, "比較先の資料版 ID")?;
     support::authorize_run(&state, &query.project_id, &support::READ_ROLES).await?;
-    if query.before_id == query.after_id {
+    let result = compare_pair(&state, &query.project_id, query.before_id, query.after_id).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)))
+}
+
+pub(super) async fn compare_pair(state: &AppState, project_id: &str, before_id: i64, after_id: i64) -> Result<CompareBody, ApiError> {
+    if before_id == after_id {
         return Err(support::invalid_input("異なる 2 つの資料版を選んでください。"));
     }
     let rows = sqlx::query(
         "SELECT id, name, imported_at, content FROM local_sources WHERE project_id = $1 AND id = ANY($2)",
-    ).bind(&query.project_id).bind([query.before_id, query.after_id].as_slice())
+    ).bind(project_id).bind([before_id, after_id].as_slice())
         .fetch_all(state.store.pool()).await?;
-    let before = rows.iter().find(|row| row.get::<i64, _>("id") == query.before_id);
-    let after = rows.iter().find(|row| row.get::<i64, _>("id") == query.after_id);
+    let before = rows.iter().find(|row| row.get::<i64, _>("id") == before_id);
+    let after = rows.iter().find(|row| row.get::<i64, _>("id") == after_id);
     let (Some(before), Some(after)) = (before, after) else { return Err(support::not_found("資料版が見つかりません。")); };
     let before_meta = metadata(before);
     let after_meta = metadata(after);
@@ -107,9 +112,9 @@ pub(super) async fn compare(
         return Err(support::invalid_input("同じ資料名の版を選んでください。"));
     }
     let (a, b) = (before.get::<String, _>("content"), after.get::<String, _>("content"));
-    let diff = tokio::task::spawn_blocking(move || changes(query.before_id, &a, query.after_id, &b))
+    let diff = tokio::task::spawn_blocking(move || changes(before_id, &a, after_id, &b))
         .await.map_err(|_| ApiError::internal("資料の差分を計算できません。"))?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(CompareBody { before: before_meta, after: after_meta, diff })))
+    Ok(CompareBody { before: before_meta, after: after_meta, diff })
 }
 
 fn metadata(row: &sqlx::postgres::PgRow) -> SourceBody {

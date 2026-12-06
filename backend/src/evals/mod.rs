@@ -157,9 +157,6 @@ async fn create_run(
     support::validate_identifier(&request.request_id, "requestId")?;
     support::validate_positive(request.baseline_release_id, "baselineReleaseId")?;
     support::validate_positive(request.comparison_release_id, "comparisonReleaseId")?;
-    if request.baseline_release_id == request.comparison_release_id {
-        return Err(support::invalid_input("baselineReleaseId と comparisonReleaseId は異なる版を指定してください。").into());
-    }
     support::validate_required_text(&request.runtime_profile, 100, "runtimeProfile")?;
     for case_version_id in &request.case_version_ids {
         support::validate_positive(*case_version_id, "caseVersionIds")?;
@@ -251,6 +248,9 @@ fn run_response(outcome: RunOutcome) -> Result<(StatusCode, Json<EvalRunBody>), 
             Err(support::request_conflict("同じ requestId で異なる内容が送信されました。").into())
         }
         RunOutcome::Missing => Err(support::not_found("プロジェクトが見つかりません。").into()),
+        RunOutcome::UnsupportedSelfComparison => Err(support::invalid_input(
+            "基準版と比較版は異なる版を指定してください。ただし品質ゲート用の版は同じ版を指定できます。"
+        ).into()),
         RunOutcome::UnknownRelease => Err(support::not_found("指定された Engine 版が見つかりません。").into()),
         RunOutcome::UnknownSourceVersion => Err(support::not_found("指定された資料版が見つかりません。").into()),
         RunOutcome::UnknownCaseVersion => Err(support::not_found("指定されたケース版が見つかりません。").into()),

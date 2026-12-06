@@ -1,6 +1,7 @@
 mod error;
 pub(crate) mod hash;
 mod models;
+mod quality_gate;
 pub(crate) mod store;
 mod validate;
 
@@ -551,11 +552,35 @@ async fn create_release(
     if request.asset_version_ids.iter().any(|id| *id < 1) {
         return Err(invalid_input("参照する資産版は正の整数で指定してください。"));
     }
-    authorize(&state, &project_id, &AUTHOR_ROLES).await?;
-    let request_hash = hash::content_hash(&json!({
+    let mut request = request;
+    if let Some(promotion) = request.promote.as_mut() {
+        if request.stage_for_evaluation || !request.asset_version_ids.is_empty()
+            || promotion.candidate_release_id <= 0 || promotion.eval_run_id <= 0
+            || !(1..=300_000).contains(&promotion.max_latency_ms)
+            || !(2..=50).contains(&promotion.reviewed_case_version_ids.len())
+            || promotion.reviewed_case_version_ids.iter().any(|id| *id <= 0)
+        {
+            return Err(invalid_input("候補版・評価実行・確認済みのケース版 2～50 件と、1～300000 ms の上限を指定してください。"));
+        }
+        promotion.reviewed_case_version_ids.sort_unstable();
+        if promotion.reviewed_case_version_ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(invalid_input("確認済みケース版 ID が重複しています。"));
+        }
+        authorize(&state, &project_id, &ADMIN_ROLES).await?;
+    } else {
+        authorize(&state, &project_id, if request.stage_for_evaluation { &ADMIN_ROLES } else { &AUTHOR_ROLES }).await?;
+    }
+    let mut canonical = json!({
         "revision": request.revision,
         "assetVersionIds": request.asset_version_ids,
-    }));
+    });
+    if request.stage_for_evaluation {
+        canonical["stageForEvaluation"] = json!(true);
+    }
+    if let Some(promotion) = &request.promote {
+        canonical["promote"] = json!(promotion);
+    }
+    let request_hash = hash::content_hash(&canonical);
     match store::create_release(
         state.store.pool(),
         SUBJECT_ID,
@@ -565,6 +590,8 @@ async fn create_release(
         &request_hash,
         request.revision,
         &request.asset_version_ids,
+        request.stage_for_evaluation,
+        request.promote.as_ref(),
     )
     .await?
     {
@@ -578,6 +605,8 @@ async fn create_release(
         ReleaseOutcome::Missing => Err(not_found("エンジンが見つかりません。")),
         ReleaseOutcome::Stale => Err(stale_validation()),
         ReleaseOutcome::UnknownAssetVersion => Err(not_found("指定された資産版が見つかりません。")),
+        ReleaseOutcome::GateRequired => Err(crate::support::invalid_transition("このエンジンは公開前の品質ゲートが必須です。候補を登録して評価してください。").into()),
+        ReleaseOutcome::GateRejected(reason) => Err(crate::support::invalid_transition(reason).into()),
     }
 }
 
@@ -860,6 +889,43 @@ mod tests {
         .await
         .expect("journal");
         assert_eq!(journal, 1);
+        cleanup(&harness, &project_id).await;
+    }
+
+    #[tokio::test]
+    async fn staged_engine_requires_admin_and_cannot_enter_runtime_fallback() {
+        let harness = harness().await;
+        let project_id = unique_id("registry-gate");
+        create_project(&harness, &project_id).await;
+        let engine = create_engine(&harness, &project_id, "engine", draft()).await;
+        let engine_id = engine["id"].as_i64().unwrap();
+        let releases = format!("/api/projects/{project_id}/engines/{engine_id}/releases");
+        let validations = format!("/api/projects/{project_id}/engines/{engine_id}/validations");
+        assert_eq!(call(harness.address, "POST", &validations, Some(json!({"revision":1}))).await.0, 200);
+        let staged = json!({"requestId":"staged","revision":1,"stageForEvaluation":true});
+        sqlx::query("UPDATE project_members SET role = 'author' WHERE project_id = $1 AND subject_id = 'local-user'")
+            .bind(&project_id).execute(harness.store.pool()).await.unwrap();
+        assert_eq!(call(harness.address, "POST", &releases, Some(staged.clone())).await.0, 403);
+        sqlx::query("UPDATE project_members SET role = 'admin' WHERE project_id = $1 AND subject_id = 'local-user'")
+            .bind(&project_id).execute(harness.store.pool()).await.unwrap();
+        let (status, candidate) = call(harness.address, "POST", &releases, Some(staged)).await;
+        assert_eq!(status, 201, "{candidate}");
+        assert_eq!(candidate["candidate"], true);
+        assert_eq!(harness.store.active_engine_release(&project_id).await.unwrap(), None);
+        let candidate_id = candidate["id"].as_i64().unwrap();
+        assert_eq!(call(harness.address, "PUT", &format!("/api/projects/{project_id}/settings"), Some(json!({
+            "revision":1,"engineReleaseId":candidate_id,
+        }))).await.0, 404);
+        sqlx::query("UPDATE project_members SET role = 'author' WHERE project_id = $1 AND subject_id = 'local-user'")
+            .bind(&project_id).execute(harness.store.pool()).await.unwrap();
+        let promotion = json!({
+            "requestId":"promote","revision":1,"promote":{
+                "candidateReleaseId":candidate_id,"evalRunId":1,
+                "reviewedCaseVersionIds":[10,20],"maxLatencyMs":2000,
+            }
+        });
+        assert_eq!(call(harness.address, "POST", &releases, Some(promotion)).await.0, 403);
+        assert_eq!(call(harness.address, "POST", &releases, Some(json!({"requestId":"direct","revision":1}))).await.0, 422);
         cleanup(&harness, &project_id).await;
     }
 

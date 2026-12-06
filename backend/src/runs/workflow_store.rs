@@ -639,7 +639,7 @@ async fn references_resolved(
 ) -> Result<bool, sqlx::Error> {
     if let Some(release_id) = engine_release_id {
         let found: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE r.id = $1 AND e.project_id = $2)",
+            "SELECT EXISTS(SELECT 1 FROM engine_releases r JOIN engines e ON e.id = r.engine_id WHERE r.id = $1 AND e.project_id = $2 AND NOT r.stage_pending)",
         )
         .bind(release_id)
         .bind(project_id)

@@ -1,4 +1,5 @@
 pub(crate) mod engine_assets;
+mod change_review;
 mod dashboard;
 mod error;
 mod execution;
@@ -406,6 +407,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/local-sources/diff", get(source_history::compare))
         .merge(workflow::routes())
         .merge(review::routes())
+        .merge(change_review::routes())
         .with_state(state)
 }
 

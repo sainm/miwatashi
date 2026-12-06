@@ -62,7 +62,7 @@ async function loadBindings(projectId: string, signal: AbortSignal) {
     getProjectSettings(projectId, signal), listEngines(projectId, signal), listProfiles(projectId, signal), listKnowledgeConnections(projectId, signal),
   ])
   const [engineReleases, profileVersions] = await Promise.all([
-    Promise.all(engines.map(async engine => (await listEngineReleases(projectId, engine.id, signal)).map(release => ({
+    Promise.all(engines.map(async engine => (await listEngineReleases(projectId, engine.id, signal)).filter(release => !release.candidate).map(release => ({
       id: release.id, label: `${engine.name} / release ${release.releaseNo}`,
     })))),
     Promise.all(profiles.map(async profile => (await listProfileVersions(projectId, profile.id, signal)).map(version => ({

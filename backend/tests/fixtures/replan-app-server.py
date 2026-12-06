@@ -64,7 +64,17 @@ for line in sys.stdin:
             event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
             event("turn/completed", {"turn": {"status": "completed"}})
             continue
+        if "件名: gate-abstention" in prompt:
+            assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
+            output = {"resultKind": "insufficient_evidence", "openQuestions": ["配下の処理は未確認です。"],
+                      "evidence": [], "findings": []}
+            send({"id": request["id"], "result": {}})
+            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            event("turn/completed", {"turn": {"status": "completed"}})
+            continue
         if "件名: eval-local-evidence-" in prompt:
+            if "gate-positive" in prompt:
+                time.sleep(0.05)
             assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
             if "キーワード検索で選んだ固定ローカル資料" in prompt:
                 quoted = [json.loads(line) for line in prompt.splitlines()

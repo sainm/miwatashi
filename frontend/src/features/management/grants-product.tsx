@@ -7,6 +7,7 @@ import { useProductProjects } from '../../app/product-projects'
 import { go } from '../../app/store'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, LinkButton, Modal, Notice, PageHeader, Panel } from '../../ui/components'
+import { CopilotExport } from './market-copilot-export'
 import { releaseContent, strings } from './market-shared'
 
 const stateLabel: Record<PluginGrant['state'], string> = { enabled: '有効', disabled: '無効', revoked: '撤回済み' }
@@ -108,6 +109,7 @@ export function GrantDialog({ projectId, release, grant, close, onDone }: Dialog
       <Notice>許可はプロジェクト単位です。撤回した配布版は再導入できません。</Notice>
     </>}
     {grant && step === 'revoke' && <Notice tone="red">撤回するとこの配布版は再導入できません。この許可を使う新規実行は拒否されます。既存の実行記録は残ります。</Notice>}
+    {step === 'detail' && <CopilotExport key={`${projectId}:${release.id}`} projectId={projectId} release={release}/>}
     {error && <Notice tone="red">{error}</Notice>}
   </Modal>
 }

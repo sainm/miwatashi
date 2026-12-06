@@ -22,6 +22,8 @@ MIGRATIONS = [
     "007_verified_external_evidence.sql",
     "008_execution_external_evidence.sql",
     "009_eval_source_pin.sql",
+    "010_change_review.sql",
+    "011_engine_release_quality_gate.sql",
 ]
 EXPECTED_TABLES = {
     "runs",
@@ -51,6 +53,7 @@ EXPECTED_TABLES = {
     "request_journal",
     "run_contexts",
     "run_candidates",
+    "run_change_reviews",
     "run_process_assessments",
     "threads",
     "messages",
@@ -86,6 +89,7 @@ EXPECTED_INDEXES = {
 EXPECTED_CONSTRAINTS = {
     "run_events_kind_check",
     "run_executions_product_mode_check",
+    "engine_release_quality_gate_check",
 }
 EXPECTED_FOREIGN_KEYS = {
     "runs->projects",
