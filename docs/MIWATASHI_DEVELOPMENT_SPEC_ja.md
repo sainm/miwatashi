@@ -26,6 +26,8 @@
 
 ## 1. 開発着手と実装範囲
 
+対象はブラウザーで利用する業務影響調査・ナレッジ探索の Web アプリとサーバー側の処理に限る。別工程の PG／UT Agent、IDE 拡張、デスクトップ実行環境の設計や受入条件は引き継がない。製品の実ランタイムは Codex App Server のみ。以下の OS 条件は開発・検証ホスト用であり、Web 利用者の端末要件ではない。
+
 最初の作業は `backend/migrations/003_run_execution.sql`、`backend/src/runs/`、`frontend/src/features/investigation/`。既存の Run 作成・資料取り込み・行の引用を起点に、実行の開始／停止、経過表示、根拠付きの所見、担当者の確認を同じ Run に追加する。PostgreSQL と合成テキストで実装・試験を完結できる。実際の推論は、実行先が利用可能になった時点で同じ契約に接続する。
 
 | 区分 | 現時点の到達点 | 開発中の扱い |
@@ -51,7 +53,7 @@
 
 ### 2.1 実行前に用意するもの
 
-Node.js 22.12 以上、npm、rustup、Rust 1.90.0、C コンパイラとリンカー。保存先は PostgreSQL 18 以上とし、sqlx の postgres 機能から接続する。Windows を使う場合は MSVC の C++ ビルド環境を用意し、下記の Windows 手順も検証する。基準版の動作検証環境は Linux。
+Node.js 22.12 以上、npm、rustup、Rust 1.90.0、C コンパイラとリンカー。保存先は PostgreSQL 18 以上とし、sqlx の postgres 機能から接続する。基準版のサーバー動作検証環境は Linux。
 
 | 構成 | 基準版の固定値・参照先 |
 |---|---|
@@ -79,13 +81,6 @@ npm run dev
 | `npx playwright install chromium`、`npm test` | 静的 UI の回帰テスト。手元に Chromium がある場合は `CHROMIUM_PATH` を指定可能 |
 | `cargo test --locked --manifest-path backend/Cargo.toml` | ローカル Run／資料の Rust 回帰テスト |
 | `npm run dev:poc` | 独立 PoC の画面。別端末で Rust の PoC サーバーを起動して `#/chat?poc=1` を開く |
-
-Windows PowerShell で、検証用 DB を明示する場合。
-
-```powershell
-$env:MIWATASHI_DATABASE_URL = "postgres://postgres@127.0.0.1:5432/miwatashi-dev"
-npm run dev
-```
 
 ### 2.3 ソースを開く順番
 
@@ -358,10 +353,9 @@ sequenceDiagram
 
 サンドボックス初期化に失敗した環境は、固定応答を利用して UI と業務状態を検証する。正常系・停止・障害・再接続とツール制限を、採用 CLI と実行環境の組み合わせで別々に検証する。既存 PoC は正常系のローカル接続の証跡として使用する。
 
-Copilot SDK の利用だけが許可される環境では、選定した SDK の呼び出しを `ExecutionAdapter` に変換する。session の ID、通知、停止をこの契約に正規化し、Run、確認、出典、権限は Miwatashi 側に保持する。SDK 言語・バージョン・資格情報・読み取りツールの制限は採用前の PoC 項目。既存の Codex PoC の結果を Copilot の合否として扱わない。OpenCode はセッションとイベントの設計参照として扱い、現行工程に追加の実行依存は入っていない。
+Codex App Server の通知、停止、結果を `ExecutionAdapter` の契約に正規化し、Run、確認、出典、権限は Miwatashi 側に保持する。OpenCode はセッションとイベントの設計参照に限り、実行依存や導入タスクには含めない。
 
 - [Codex App Server 公式仕様](https://learn.chatgpt.com/docs/app-server)
-- [GitHub Copilot SDK のイベント仕様](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events)
 - [OpenCode API](https://opencode.ai/docs/api)
 
 ## 7. 動的調査・業務影響・人の確認
@@ -544,11 +538,11 @@ DB-01、RUN-01～06、EVD-01～02、WEB-01、REV-01 を最初のローカル実�
 |---|---|---|
 | 静的な日本語 UI、ビルド | 基準版の Playwright 11 ケースとビルドが合格 | 実接続へ移した画面の受入を追加 |
 | ローカル Run と資料 | Rust 4 テストが合格。ブラウザーで 3 状態・出典・SSE・再起動を確認 | 実行と確認は章 4～5 を実装後に受入 |
-| 資料の API サンプル | 本仕様の作成時、合成テキストと一時 PostgreSQL データベースで、Vite 経由の Run 作成・取込・検索・引用・SSE 再送を再確認 | Windows での受入は未実施 |
+| 資料の API サンプル | 本仕様の作成時、合成テキストと一時 PostgreSQL データベースで、Vite 経由の Run 作成・取込・検索・引用・SSE 再送を再確認 | 製品のブラウザー操作で回帰確認 |
 | 付録の SQL 案 | 基準版のマイグレーションで作った PostgreSQL スキーマ（001/002 適用済み）に適用。旧イベントの保存、外部キー、同一 Run の未終端実行の一意制約を確認 | Rust サーバーへの組込みと実行 API の受入は未実施 |
 | Codex 0.125.0 の技術 PoC | ローカル固定モデルと合成 MCP で正常系を実測 | 実モデルの権限、実行の中断・失敗・回復は未実測 |
 | Codex 0.174.0 | 初期化と MCP 検出まで。対象 Linux 環境では thread 作成に失敗 | 採用環境で改めて最小検証。PoC 失敗の原因は既存 PoC 文書に記録済み |
-| 外部ナレッジ、Copilot SDK、共有運用 | 未接続。認証、企業データ、正式な公開処理は未実装 | 利用できる実行先・事業データが決まってから実施 |
+| 実環境の外部ナレッジ、共有運用 | 認証、企業データ、正式な公開処理は実環境で未確認 | 接続許可と検証範囲を決めてから実施 |
 | AI 制作・配布・承認 | 画面と状態遷移はデモ | モデル利用・隔離試行・署名・実配布・識別可能な権限は後続 |
 
 基準 ZIP の既存資料は、ローカル API と実装の裏付けに `docs/LOCAL_RUNS_ja.md` と `docs/LOCAL_KNOWLEDGE_ja.md`、プロトコル実測に `docs/TECHNICAL_POC_ja.md`、動的調査の詳細に `docs/DYNAMIC_ENGINE_DESIGN_ja.md`、画面の設計に `docs/UI_PROTOTYPE_DESIGN_ja.md`、既存の受入履歴に `docs/VERIFICATION_ja.md` を参照する。版 3 のテーブル名、実行 API、待ち時間と件数の上限は本書で置いた初期設計値とする。

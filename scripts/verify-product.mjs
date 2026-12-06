@@ -10,7 +10,7 @@ import { createServer as createVite } from 'vite'
 
 // Always create our own password-protected loopback database. Never use an existing URL.
 if (process.platform === 'win32' || process.getuid?.() === 0) {
-  console.error('Linux / macOS の一般ユーザーで実行してください。Windows では WSL 上の Linux 環境を使用してください。')
+  console.error('合成回帰は Linux / macOS の開発・検証ホストの一般ユーザーで実行してください。')
   process.exit(2)
 }
 const args = process.argv.slice(2)

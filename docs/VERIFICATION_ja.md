@@ -55,7 +55,7 @@ Chrome 系 Chromium 158.0.8127.0 と Playwright 1.58.2 で、静的ビルドを�
 | 実行先未設定 | 合格。503 `runtime_unconfigured` を受付前に返す |
 | SSE | 合格。`execution.queued`／`started`／`progress`／`finished` と `finding.proposed`／`updated`／`confirmed` を `id`＝連番で配信 |
 | 画面 | 未接続。実行・所見の UI とレポート・アーカイブは次段階 |
-| 実ランタイム | 未検証。Codex App Server／Copilot SDK への接続は未実施で、固定応答アダプターでの契約確認まで |
+| 実ランタイム | 未検証。当時は Codex App Server への接続は未実施で、固定応答アダプターでの契約確認まで |
 
 ## 契約とマイグレーション（2026-12-05）
 
