@@ -244,6 +244,7 @@ async fn list_runs(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<Vec<RunBody>>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     let runs = state.store.list_runs(&query.project_id).await?;
     Ok(Json(runs.into_iter().map(RunBody::from).collect()))
 }
@@ -253,6 +254,7 @@ async fn create_run(
     Json(request): Json<CreateRunRequest>,
 ) -> Result<(StatusCode, Json<RunBody>), ApiError> {
     validate_identifier(&request.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &request.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_length(&request.title, 160, "件名")?;
     validate_length(&request.objective, 4000, "目的")?;
@@ -275,6 +277,7 @@ async fn get_run(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<RunBody>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     validate_positive(run_id, "Run ID")?;
     match state.store.get_run(&query.project_id, run_id).await? {
         Some(run) => Ok(Json(RunBody::from(run))),
@@ -289,6 +292,7 @@ async fn add_note(
     Json(request): Json<NoteRequest>,
 ) -> Result<(StatusCode, Json<EventBody>), ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_positive(run_id, "Run ID")?;
     validate_length(&request.text, 4000, "メモ")?;
@@ -334,6 +338,7 @@ async fn list_sources(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<Vec<SourceBody>>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     let sources = state.store.list_sources(&query.project_id).await?;
     Ok(Json(sources.into_iter().map(SourceBody::from).collect()))
 }
@@ -343,6 +348,7 @@ async fn import_source(
     Json(request): Json<ImportSourceRequest>,
 ) -> Result<(StatusCode, Json<SourceBody>), ApiError> {
     validate_identifier(&request.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &request.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     sources::validate(&request.name, &request.content).map_err(ApiError::bad_request)?;
     match state
         .store
@@ -360,6 +366,7 @@ async fn search_sources(
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<SearchBody>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     if query.q.is_empty() || query.q.chars().count() > 120 {
         return Err(ApiError::bad_request("検索語は 1～120 文字で指定してください。"));
     }

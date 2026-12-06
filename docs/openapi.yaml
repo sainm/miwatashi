@@ -53,6 +53,8 @@ paths:
                   $ref: '#/components/schemas/Run'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags: [runs]
       operationId: createRun
@@ -80,6 +82,10 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/runs/{runId}:
     get:
       tags: [runs]
@@ -132,6 +138,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/runs/{runId}/evidence:
     post:
       tags: [runs]
@@ -163,6 +171,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/runs/{runId}/events:
     get:
       tags: [runs]
@@ -252,7 +262,8 @@ paths:
           $ref: '#/components/responses/Unavailable'
         '422':
           $ref: '#/components/responses/Unprocessable'
-
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/runs/{runId}/executions/{executionId}:
     get:
       tags: [executions]
@@ -301,6 +312,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/runs/{runId}/findings/{findingId}:
     patch:
       tags: [findings]
@@ -331,6 +344,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/runs/{runId}/findings/{findingId}/confirm:
     post:
       tags: [findings]
@@ -361,6 +376,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/local-sources:
     get:
       tags: [sources]
@@ -379,6 +396,8 @@ paths:
                   $ref: '#/components/schemas/LocalSource'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       tags: [sources]
       operationId: importLocalSource
@@ -404,6 +423,10 @@ paths:
                 $ref: '#/components/schemas/LocalSource'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/local-sources/search:
     get:
       tags: [sources]
@@ -427,6 +450,8 @@ paths:
                 $ref: '#/components/schemas/SearchResult'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/local-sources/versions:
     get:
       tags: [sources]

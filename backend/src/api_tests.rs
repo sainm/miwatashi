@@ -164,6 +164,120 @@ async fn create_run(harness: &Harness, project_id: &str, request_id: &str) -> i6
     body["id"].as_i64().expect("run id")
 }
 
+#[tokio::test]
+async fn run_and_source_routes_enforce_project_roles_without_granting_admin() {
+    let h = harness().await;
+    let project = unique_id("run-roles");
+    let outside = unique_id("run-outside");
+    create_project(&h, &project).await;
+    create_project(&h, &outside).await;
+    let run = create_run(&h, &project, "run-owner").await;
+    let outside_run = create_run(&h, &outside, "run-outside").await;
+    let (created, doc) = call(h.address, "POST", "/api/local-sources", Some(json!({
+        "projectId": project, "name": "Role fixture.md", "content": "Synthetic document."
+    }))).await;
+    assert_eq!(created, 201);
+    let source = doc["id"].as_i64().expect("source id");
+
+    sqlx::query("DELETE FROM project_members WHERE project_id IN ($1, $2) AND subject_id = 'local-user'")
+        .bind(&project).bind(&outside).execute(h.store.pool()).await.expect("set membership fixtures");
+    sqlx::query("INSERT INTO project_members (project_id, subject_id, role) VALUES ($1, 'local-user', 'reader')")
+        .bind(&project).execute(h.store.pool()).await.expect("reader");
+    let here = format!("?projectId={project}");
+    let there = format!("?projectId={outside}");
+    for endpoint in [
+        format!("/api/runs{here}"),
+        format!("/api/runs/{run}{here}"),
+        format!("/api/runs/{run}/executions{here}"),
+        format!("/api/local-sources{here}"),
+        format!("/api/local-sources/search{here}&q=Synthetic"),
+    ] {
+        assert_eq!(call(h.address, "GET", &endpoint, None).await.0, 200, "{endpoint}");
+    }
+    for endpoint in [
+        format!("/api/runs{there}"),
+        format!("/api/runs/{outside_run}{there}"),
+        format!("/api/runs/{outside_run}/events{there}"),
+        format!("/api/runs/{outside_run}/executions{there}"),
+        format!("/api/runs/{outside_run}{here}"),
+        format!("/api/local-sources{there}"),
+        format!("/api/local-sources/search{there}&q=Synthetic"),
+    ] {
+        assert_eq!(call(h.address, "GET", &endpoint, None).await.0, 404, "{endpoint}");
+    }
+    let run_request = json!({
+        "projectId": project, "requestId": "run-new", "title": "合成調査", "objective": "入力項目を確認"
+    });
+    let source_request = json!({
+        "projectId": project, "name": "New.md", "content": "Synthetic data only."
+    });
+    for (method, endpoint, data) in [
+        ("POST", "/api/runs".to_owned(), run_request.clone()),
+        ("POST", "/api/local-sources".to_owned(), source_request.clone()),
+        ("POST", format!("/api/runs/{run}/notes{here}"), json!({"requestId":"write-note","text":"合成メモ"})),
+        ("POST", format!("/api/runs/{run}/evidence{here}"), json!({"sourceId":source,"line":1})),
+        ("POST", format!("/api/runs/{run}/executions{here}"), json!({"requestId":"write-execution"})),
+        ("POST", format!("/api/runs/{run}/executions/1/cancel{here}"), json!({})),
+        ("PATCH", format!("/api/runs/{run}/findings/1{here}"), json!({
+            "revision":1,"rationale":"合成","impactState":"unknown",
+            "target":{"kind":"technical_asset","label":"合成資料"},
+            "evidenceSequences":[],"openQuestions":[]
+        })),
+        ("POST", format!("/api/runs/{run}/findings/1/confirm{here}"), json!({"revision":1,"requestId":"finding-check"})),
+    ] {
+        let (status, body) = call(h.address, method, &endpoint, Some(data)).await;
+        assert_eq!(status, 403, "{endpoint}: {body}");
+    }
+
+    for (endpoint, mut data) in [("/api/runs", run_request.clone()), ("/api/local-sources", source_request.clone())] {
+        data["projectId"] = json!(outside);
+        assert_eq!(call(h.address, "POST", endpoint, Some(data.clone())).await.0, 404, "{endpoint}");
+        let unknown = unique_id("unregistered");
+        data["projectId"] = json!(unknown);
+        assert_eq!(call(h.address, "POST", endpoint, Some(data)).await.0, 404, "{endpoint}");
+        let registered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)")
+            .bind(unknown).fetch_one(h.store.pool()).await.expect("project existence");
+        assert!(!registered);
+    }
+
+    sqlx::query("UPDATE project_members SET role = 'investigator' WHERE project_id = $1 AND subject_id = 'local-user' AND role = 'reader'")
+        .bind(&project).execute(h.store.pool()).await.expect("investigator");
+    assert_eq!(call(h.address, "POST", "/api/runs", Some(run_request)).await.0, 201);
+    assert_eq!(call(h.address, "POST", "/api/local-sources", Some(source_request)).await.0, 201);
+    assert_eq!(h.store.member_roles(&project).await.expect("roles").unwrap(), ["investigator"]);
+
+    // Initially authorized stream gets replay, then closes on membership loss.
+    let mut stream = TcpStream::connect(h.address).await.expect("SSE connect");
+    let request = format!(
+        "GET /api/runs/{run}/events{here} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.expect("SSE subscribe");
+    let mut initial = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut buf).await.expect("initial event");
+            assert_ne!(n, 0, "authorized stream closed before replay");
+            initial.extend_from_slice(&buf[..n]);
+            if String::from_utf8_lossy(&initial).contains("run.created") {
+                break;
+            }
+        }
+    }).await.expect("initial SSE replay");
+    assert!(String::from_utf8_lossy(&initial).starts_with("HTTP/1.1 200"));
+    sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND subject_id = 'local-user'")
+        .bind(&project).execute(h.store.pool()).await.expect("remove membership");
+    h.store.add_note(&project, run, "after-revocation", "SSE_REVOKED_TEST_VALUE")
+        .await.expect("new test event");
+    let mut remaining = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3), stream.read_to_end(&mut remaining))
+        .await.expect("SSE closes on next update").expect("read until close");
+    assert!(!String::from_utf8_lossy(&remaining).contains("SSE_REVOKED_TEST_VALUE"));
+
+    cleanup(&h, &project).await;
+    cleanup(&h, &outside).await;
+}
+
 async fn publish_engine(harness: &Harness, project_id: &str) -> (i64, i64) {
     let (status, engine) = call(
         harness.address,
@@ -2764,11 +2878,12 @@ async fn profile_versions_are_published_and_referenced() {
 #[ignore = "seeds a synthetic immutable asset in the loopback browser test database"]
 async fn seed_readonly_mcp_browser_fixture() {
     let harness = harness().await;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = 'cis')")
-        .fetch_one(harness.store.pool()).await.unwrap();
-    if !exists {
-        create_project(&harness, "cis").await;
-    }
+    // Earlier storage tests may create the fixture project without membership.
+    // This dedicated seeder runs only in the disposable browser test database.
+    harness.store.seed_project_for_tests("cis").await.expect("browser fixture project");
+    sqlx::query("INSERT INTO project_members (project_id, subject_id, role)
+                 VALUES ('cis', 'local-user', 'admin') ON CONFLICT DO NOTHING")
+        .execute(harness.store.pool()).await.expect("browser fixture membership");
     let draft = json!({
         "name": "合成調査 MCP", "summary":"ローカル試験だけに使用", "mode":"author",
         "files":{"src/index.py":"# This marketplace source must never be run."},

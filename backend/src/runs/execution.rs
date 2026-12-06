@@ -149,12 +149,10 @@ pub async fn create_execution(
     Json(request): Json<CreateExecutionRequest>,
 ) -> Result<(StatusCode, Json<ExecutionBody>), ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_positive(run_id, "Run ID")?;
     if let Some(id) = request.external_snapshot_id { validate_positive(id, "Snapshot ID")?; }
-    if request.include_read_only_mcp || request.external_snapshot_id.is_some() {
-        crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
-    }
     let source_ids = normalize_source_ids(request.source_ids)?;
     // 冪等再送は実行先や Engine 版の設定より先に判定する。公開版を切り替えたあとの
     // 同じ requestId・同じ本文の再送は、既存の実行を返す。
@@ -238,6 +236,7 @@ pub async fn list_executions(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<Vec<ExecutionBody>>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     validate_positive(run_id, "Run ID")?;
     let Some(executions) = state.store.list_executions(&query.project_id, run_id).await? else {
         return Err(ApiError::not_found("Run が見つかりません。"));
@@ -251,6 +250,7 @@ pub async fn get_execution(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<ExecutionDetailBody>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     validate_positive(run_id, "Run ID")?;
     validate_positive(execution_id, "実行 ID")?;
     let Some((execution, findings)) = state
@@ -272,6 +272,7 @@ pub async fn cancel_execution(
     Query(query): Query<ProjectQuery>,
 ) -> Result<(StatusCode, Json<ExecutionBody>), ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     validate_positive(run_id, "Run ID")?;
     validate_positive(execution_id, "実行 ID")?;
     match state

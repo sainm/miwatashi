@@ -36,6 +36,7 @@ pub async fn patch_finding(
     Json(request): Json<PatchFindingRequest>,
 ) -> Result<Json<FindingBody>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     validate_positive(run_id, "Run ID")?;
     validate_positive(finding_id, "所見 ID")?;
     validate_positive(i64::from(request.revision), "revision")?;
@@ -73,6 +74,7 @@ pub async fn confirm_finding(
     Json(request): Json<ConfirmFindingRequest>,
 ) -> Result<Json<FindingBody>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_positive(run_id, "Run ID")?;
     validate_positive(finding_id, "所見 ID")?;

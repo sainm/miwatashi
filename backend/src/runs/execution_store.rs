@@ -1324,6 +1324,9 @@ mod tests {
             std::env::var("MIWATASHI_TEST_DATABASE_URL").expect("MIWATASHI_TEST_DATABASE_URL を設定してください。");
         let store = Store::connect(&url).await.expect("connect");
         store.initialize().await.expect("migrate");
+        for project in ["cis", "other"] {
+            store.seed_project_for_tests(project).await.expect("project");
+        }
         sqlx::query("TRUNCATE run_events, runs, local_sources RESTART IDENTITY CASCADE")
             .execute(store.pool())
             .await
@@ -1351,6 +1354,7 @@ mod tests {
     }
 
     async fn prepare(store: &Store, project: &str, request: &str) -> (i64, i64) {
+        store.seed_project_for_tests(project).await.expect("project");
         let WriteOutcome::Created(run) = store
             .create_run(project, request, "受付入力の確認", OBJECTIVE)
             .await

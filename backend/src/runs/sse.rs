@@ -20,6 +20,7 @@ pub async fn run_events(
     headers: HeaderMap,
 ) -> Result<Sse<KeepAliveStream<ReceiverStream<Result<Event, Infallible>>>>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
+    crate::support::authorize_run(&state, &query.project_id, &crate::support::READ_ROLES).await?;
     validate_positive(run_id, "Run ID")?;
     let store = state.store;
     if store.get_run(&query.project_id, run_id).await?.is_none() {
@@ -38,6 +39,11 @@ pub async fn run_events(
     let project_id = query.project_id;
     tokio::spawn(async move {
         loop {
+            // A long-lived stream must not keep reading after project access is removed.
+            match store.member_roles(&project_id).await {
+                Ok(Some(roles)) if crate::support::permitted(&roles, &crate::support::READ_ROLES) => {}
+                _ => return,
+            }
             let notified = notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();

@@ -1178,6 +1178,7 @@ mod tests {
         let url = std::env::var("MIWATASHI_TEST_DATABASE_URL").expect("MIWATASHI_TEST_DATABASE_URL");
         let store = Store::connect(&url).await.unwrap();
         store.initialize().await.unwrap();
+        store.seed_project_for_tests("cis").await.expect("project");
         let mut ids = Vec::new();
         for (name, content) in [
             ("screen.jsp", "<%@ page pageEncoding=\"UTF-8\" %>\n<form action=\"Check.java\">"),

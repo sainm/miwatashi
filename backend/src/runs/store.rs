@@ -120,17 +120,13 @@ impl Store {
         Ok(row.map(run_from_row))
     }
 
-    async fn ensure_project(&self, project_id: &str) -> Result<(), sqlx::Error> {
+    /// Storage tests explicitly register their synthetic projects; no production write creates a project.
+    #[cfg(test)]
+    pub(crate) async fn seed_project_for_tests(&self, project_id: &str) -> Result<(), sqlx::Error> {
         sqlx::query("INSERT INTO projects (id, display_name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING")
             .bind(project_id)
             .execute(&self.pool)
             .await?;
-        sqlx::query(
-            "INSERT INTO project_members (project_id, subject_id, role) VALUES ($1, 'local-user', 'admin') ON CONFLICT (project_id, subject_id, role) DO NOTHING",
-        )
-        .bind(project_id)
-        .execute(&self.pool)
-        .await?;
         Ok(())
     }
 
@@ -141,7 +137,6 @@ impl Store {
         title: &str,
         objective: &str,
     ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
-        self.ensure_project(project_id).await?;
         let mut transaction = self.pool.begin().await?;
         let outcome = Self::create_run_in(&mut transaction, project_id, request_id, title, objective).await?;
         transaction.commit().await?;
@@ -323,7 +318,6 @@ impl Store {
         name: &str,
         content: &str,
     ) -> Result<WriteOutcome<SourceRecord>, sqlx::Error> {
-        self.ensure_project(project_id).await?;
         let mut transaction = self.pool.begin().await?;
         let latest = sqlx::query(
             "SELECT id, name, content, imported_at FROM local_sources WHERE project_id = $1 AND name = $2 ORDER BY id DESC LIMIT 1",
@@ -510,6 +504,7 @@ mod tests {
         let url = std::env::var("MIWATASHI_TEST_DATABASE_URL").expect("MIWATASHI_TEST_DATABASE_URL を設定してください。");
         let store = Store::connect(&url).await.expect("connect");
         store.initialize().await.expect("migrate");
+        store.seed_project_for_tests("cis").await.expect("project");
         sqlx::query("TRUNCATE run_events, runs, local_sources RESTART IDENTITY CASCADE")
             .execute(&store.pool)
             .await
