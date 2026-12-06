@@ -3,6 +3,7 @@
 //! 指定された条件を AND で評価する。
 //! 未知のキーは黙って無視せず、ケース版の公開時に拒否する。
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::runtime::{ExecutionOutput, EvidenceRef, scope_covers};
@@ -11,13 +12,16 @@ const IMPACT_STATES: [&str; 4] = ["impact", "no_impact", "unknown", "not_examine
 const MAX_CONDITION_ITEMS: usize = 20;
 const MAX_CONDITION_CHARS: usize = 100;
 
-pub const SUPPORTED_KEYS: [&str; 6] = [
+pub const SUPPORTED_KEYS: [&str; 9] = [
     "requiredTaskKinds",
     "requiredTargetRefs",
     "minVerifiedEvidence",
     "allowedImpactStates",
     "expectedResultKind",
     "maxUnverifiedEvidence",
+    "expectedLocalSearchState",
+    "requiredFindingEvidence",
+    "maxUnsupportedImpactClaims",
 ];
 
 #[derive(Debug, Default)]
@@ -28,6 +32,18 @@ pub struct Expectation {
     pub allowed_impact_states: Option<Vec<String>>,
     pub expected_result_kind: Option<String>,
     pub max_unverified_evidence: Option<usize>,
+    expected_local_search_state: Option<String>,
+    required_finding_evidence: Vec<ExpectedFindingEvidence>,
+    max_unsupported_impact_claims: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExpectedFindingEvidence {
+    target_ref: String,
+    impact_state: String,
+    source_id: i64,
+    line: i64,
 }
 
 #[derive(Debug)]
@@ -46,6 +62,9 @@ impl Expectation {
             + usize::from(self.allowed_impact_states.is_some())
             + usize::from(self.expected_result_kind.is_some())
             + usize::from(self.max_unverified_evidence.is_some())
+            + usize::from(self.expected_local_search_state.is_some())
+            + usize::from(!self.required_finding_evidence.is_empty())
+            + usize::from(self.max_unsupported_impact_claims.is_some())
     }
 }
 
@@ -88,6 +107,15 @@ pub fn parse(value: &Value) -> Result<Expectation, ExpectationError> {
                 matches!(*kind, "findings_proposed" | "no_match" | "source_unavailable" | "insufficient_evidence")
             }).ok_or_else(|| ExpectationError::Invalid("expectedResultKind は有効な実行結果を指定してください。".to_owned()))?.to_owned()),
         },
+        expected_local_search_state: object.get("expectedLocalSearchState").filter(|item| !item.is_null()).map(|value|
+            value.as_str().filter(|kind| matches!(*kind, "matched" | "no_match" | "not_selected" | "limited" | "not_run"))
+                .map(str::to_owned).ok_or_else(|| ExpectationError::Invalid("expectedLocalSearchState が不正です。".to_owned()))
+        ).transpose()?,
+        required_finding_evidence: finding_evidence(object.get("requiredFindingEvidence"))?,
+        max_unsupported_impact_claims: object.get("maxUnsupportedImpactClaims").filter(|item| !item.is_null()).map(|value|
+            value.as_u64().filter(|count| *count <= 65_535).map(|count| count as usize)
+                .ok_or_else(|| ExpectationError::Invalid("maxUnsupportedImpactClaims は 0～65535 の整数で指定してください。".to_owned()))
+        ).transpose()?,
         max_unverified_evidence: match object.get("maxUnverifiedEvidence") {
             None | Some(Value::Null) => None,
             Some(value) => Some(value.as_u64().filter(|count| *count <= 65_535)
@@ -118,6 +146,27 @@ pub fn parse(value: &Value) -> Result<Expectation, ExpectationError> {
         return Err(ExpectationError::Empty);
     }
     Ok(expectation)
+}
+
+fn finding_evidence(value: Option<&Value>) -> Result<Vec<ExpectedFindingEvidence>, ExpectationError> {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(vec![]); };
+    let invalid = || ExpectationError::Invalid(
+        "requiredFindingEvidence は targetRef・impactState・正の sourceId と line を持つ、重複のない最大 20 件の配列です。".to_owned()
+    );
+    let items = value.as_array().filter(|items| items.len() <= MAX_CONDITION_ITEMS).ok_or_else(invalid)?;
+    let mut result = Vec::new();
+    for item in items {
+        let item: ExpectedFindingEvidence = serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+        if item.target_ref.trim() != item.target_ref || item.target_ref.is_empty()
+            || item.target_ref.chars().count() > MAX_CONDITION_CHARS || item.target_ref.chars().any(char::is_control)
+            || !IMPACT_STATES.contains(&item.impact_state.as_str()) || item.source_id <= 0 || item.line <= 0
+            || result.contains(&item)
+        {
+            return Err(invalid());
+        }
+        result.push(item);
+    }
+    Ok(result)
 }
 
 fn string_list(value: Option<&Value>, label: &str) -> Result<Vec<String>, ExpectationError> {
@@ -287,6 +336,56 @@ pub fn judge_with_mode(
             "openQuestions": output.open_questions,
             "checks": checks,
         }),
+    }
+}
+
+/// Compare an explicit gold mapping, not free-form semantic entailment.
+pub(crate) fn judge_pinned_retrieval(
+    judgement: &mut Judgement, expectation: &Expectation, output: &ExecutionOutput,
+    source_ids: &[i64], trace: Option<&crate::runtime::local_search::SearchTrace>,
+) {
+    let observed_state = trace.map_or("not_run", |trace| trace.state);
+    judgement.detail["localSearchState"] = json!(observed_state);
+    if let Some(trace) = trace { judgement.detail["localSearch"] = json!(trace); }
+    if judgement.status == "not_evaluated" { return; }
+    let matches = |gold: &ExpectedFindingEvidence, finding: &crate::runtime::FindingDraft| {
+        finding.target.asset_ref.as_deref() == Some(gold.target_ref.as_str())
+            && finding.impact_state == gold.impact_state
+            && source_ids.contains(&gold.source_id)
+            && finding.evidence_refs.iter().any(|reference| reference.source_id == gold.source_id
+                && reference.line == gold.line && scope_covers(&output.evidence_scopes, reference))
+    };
+    let mut add = |condition: &str, ok: bool, required: Value, observed: Value| {
+        if !ok { judgement.status = "failed"; }
+        if let Some(checks) = judgement.detail["checks"].as_array_mut() {
+            checks.push(json!({"condition":condition,"status":if ok {"passed"} else {"failed"},"required":required,"observed":observed}));
+        }
+    };
+    if let Some(expected) = &expectation.expected_local_search_state {
+        add("expectedLocalSearchState", expected == observed_state, json!(expected), json!(observed_state));
+    }
+    let expected = &expectation.required_finding_evidence;
+    let supported = expected.iter().filter(|gold| output.findings.iter().any(|finding| matches(gold, finding))).count();
+    if !expected.is_empty() {
+        add("requiredFindingEvidence", supported == expected.len(), json!(expected.len()), json!(supported));
+    }
+    let unsupported = output.findings.iter().filter(|finding| {
+        if !matches!(finding.impact_state.as_str(), "impact" | "no_impact") { return false; }
+        let requirements: Vec<_> = expected.iter().filter(|gold| {
+            finding.target.asset_ref.as_deref() == Some(gold.target_ref.as_str()) && finding.impact_state == gold.impact_state
+        }).collect();
+        requirements.is_empty() || !requirements.into_iter().all(|gold| matches(gold, finding))
+    }).count();
+    if let Some(maximum) = expectation.max_unsupported_impact_claims {
+        add("maxUnsupportedImpactClaims", unsupported <= maximum, json!(maximum), json!(unsupported));
+        judgement.detail["unsupportedImpactClaims"] = json!(unsupported);
+    }
+    if !expected.is_empty() {
+        judgement.detail["findingEvidenceMatched"] = json!(supported);
+        judgement.detail["findingEvidenceRequired"] = json!(expected.len());
+        judgement.detail["missingFindingEvidence"] = json!(expected.iter().filter(|gold| {
+            !output.findings.iter().any(|finding| matches(gold, finding))
+        }).collect::<Vec<_>>());
     }
 }
 

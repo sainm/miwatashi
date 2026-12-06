@@ -93,6 +93,54 @@ try {
   const invalid = await run('local-task-search-invalid-fixture', [pinned.id])
   assert.equal(invalid.detail.execution.failureCode, 'engine_invalid_output')
   assert.deepEqual(invalid.detail.findings, [])
+  await api('PATCH', enginePath, { revision: 1, draft: { ...draft, localSearch: false } })
+  await post(`${enginePath}/validations`, { revision: 2 }, 200)
+  const baseline = await post(`${enginePath}/releases`, { requestId: requestId(), revision: 2 })
+  const evals = `${project}/evals`
+  async function caseVersion(key, expectedLine) {
+    const entry = await post(`${evals}/cases`, { requestId: requestId(), key })
+    return post(`${evals}/cases/${entry.id}/versions`, {
+      requestId: requestId(), objective,
+      expected: {
+        expectedLocalSearchState: 'matched', maxUnsupportedImpactClaims: 0, minVerifiedEvidence: 1,
+        requiredFindingEvidence: [{ targetRef: 'jsp-to-java', impactState: 'impact', sourceId: pinned.id, line: expectedLine }],
+      },
+    })
+  }
+  const positive = await caseVersion('eval-local-evidence-positive', 120)
+  const negative = await caseVersion('eval-local-evidence-wrong-line', 1)
+  const measured = await post(`${evals}/runs`, {
+    requestId: requestId(), baselineReleaseId: baseline.id, comparisonReleaseId: release.id,
+    runtimeProfile: 'codex-app-server', sourceMode: 'local_sources', caseVersionIds: [positive.id, negative.id], sourceIds: [pinned.id],
+  }, 202)
+  let result
+  await expect.poll(async () => {
+    result = await api('GET', `${evals}/runs/${measured.id}`)
+    return result.evalRun.state
+  }).toMatch(/^(succeeded|failed)$/)
+  assert.equal(result.evalRun.state, 'succeeded')
+  assert.equal(result.results.length, 4)
+  const side = (version, name) => result.results.find(item => item.caseVersionId === version && item.side === name)
+  const legacy = side(positive.id, 'baseline')
+  assert.equal(legacy.status, 'failed')
+  assert.equal(legacy.detail.localSearchState, 'not_run')
+  const measuredPositive = side(positive.id, 'comparison')
+  assert.equal(measuredPositive.status, 'passed')
+  assert.equal(measuredPositive.detail.localSearchState, 'matched')
+  assert.ok(measuredPositive.detail.localSearch.queries.some(query => query.label === '入力チェック'))
+  assert.equal(measuredPositive.detail.findingEvidenceMatched, 1)
+  assert.equal(measuredPositive.detail.unsupportedImpactClaims, 0)
+  const measuredNegative = side(negative.id, 'comparison')
+  assert.equal(measuredNegative.status, 'failed')
+  assert.equal(measuredNegative.detail.verifiedEvidenceCount, 1)
+  assert.equal(measuredNegative.detail.findingEvidenceMatched, 0)
+  assert.equal(measuredNegative.detail.unsupportedImpactClaims, 1)
+  await page.goto('/#/evals')
+  await page.getByRole('row').filter({ has: page.getByText(`#${measured.id}`, { exact: true }) })
+    .getByRole('button', { name: /結果を見る|表示中/ }).click()
+  await expect(page.getByText('所見と根拠の一致 1/1', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('正解表で裏付けられない影響断定 1 件', { exact: true }).first()).toBeVisible()
+  console.log('Evals: 同じ固定版で検索あり／なしを比較し、正しい引用件数でも所見との位置対応が誤れば不合格')
   console.log('製品モード: 固定版の末尾を観点別に検索、行と出典を再表示、未提示の行は引用不可、正常 0 件と資料未選択を区別')
 } finally {
   await browser.close()

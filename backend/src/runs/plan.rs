@@ -30,6 +30,11 @@ pub(crate) struct PlanTask {
 }
 
 impl InvestigationPlan {
+    /// Evals pin the published Engine, not a mutable project profile.
+    pub(crate) fn for_eval(objective: &str, engine: &crate::runtime::EngineSpec) -> Self {
+        Self::build(objective, Some(engine.release_id), None, None, Some(&engine.content), None)
+    }
+
     fn build(
         objective: &str,
         engine_release_id: Option<i64>,

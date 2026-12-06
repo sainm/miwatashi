@@ -134,11 +134,12 @@ async fn evaluate(
     // 実行レコードを持たないので、進捗は保存せずタスク種別だけ記録する。
     let cancellation = CancellationSignal::new();
     let (progress, stages) = ProgressSink::recording(cancellation.clone());
+    let plan = crate::runs::plan::InvestigationPlan::for_eval(&case.objective, &engine);
     let input = ExecutionInput {
         assets,
         mcp_hint: None,
         model_only: true,
-        plan: Default::default(),
+        plan,
         run_id: 0,
         execution_id: 0,
         project_id: claimed.project_id.clone(),
@@ -148,15 +149,22 @@ async fn evaluate(
         external_evidence: Vec::new(),
         engine: Some(engine),
     };
-    match adapter.execute(&input, &progress, &cancellation).await {
+    let output = adapter.execute(&input, &progress, &cancellation).await;
+    let search = stages.local_search();
+    match output {
         Ok(output) => {
-            let judgement = expectation::judge_with_mode(&expectation, &output, &stages.kinds(), source_ids, claimed.source_mode == "agent_only");
+            let mut judgement = expectation::judge_with_mode(&expectation, &output, &stages.kinds(), source_ids, claimed.source_mode == "agent_only");
+            expectation::judge_pinned_retrieval(&mut judgement, &expectation, &output, source_ids, search.as_ref());
             (judgement.status, merge(base, judgement.detail))
         }
-        Err(failure) => (
-            "error",
-            with_reason(base, failure.code(), "実行先で障害が発生しました。"),
-        ),
+        Err(failure) => {
+            let mut detail = with_reason(base, failure.code(), "実行先で障害が発生しました。");
+            if let Some(trace) = search {
+                detail["localSearchState"] = json!(trace.state);
+                detail["localSearch"] = json!(trace);
+            }
+            ("error", detail)
+        },
     }
 }
 

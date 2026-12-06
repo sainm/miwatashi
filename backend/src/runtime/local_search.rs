@@ -11,7 +11,7 @@ const HITS_PER_QUERY: usize = 3;
 const MAX_LINE_BYTES: usize = 1600;
 const MAX_QUOTE_CHARS: usize = 1200;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchTrace {
     pub state: &'static str,
@@ -22,7 +22,7 @@ pub(crate) struct SearchTrace {
     pub skipped_lines: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchedSource {
     source_id: i64,
@@ -36,7 +36,7 @@ pub(crate) struct Hit {
     pub line: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct QueryTrace {
     label: String,

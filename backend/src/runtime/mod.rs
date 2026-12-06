@@ -201,11 +201,14 @@ impl CancellationSignal {
 
 /// 実行レコードを持たない呼び出し（Evals）で、報告されたタスク種別を後から読むための記録。
 #[derive(Clone, Default)]
-pub struct StageLog(Arc<Mutex<Vec<String>>>);
+pub struct StageLog {
+    kinds: Arc<Mutex<Vec<String>>>,
+    local_search: Arc<Mutex<Option<local_search::SearchTrace>>>,
+}
 
 impl StageLog {
     fn push(&self, stage: &str) {
-        self.0
+        self.kinds
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(stage.to_owned());
@@ -213,10 +216,14 @@ impl StageLog {
 
     /// 報告されたタスク種別を報告順に重複を除いて返す。
     pub fn kinds(&self) -> Vec<String> {
-        let mut kinds = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let mut kinds = self.kinds.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         kinds.dedup();
         kinds
     }
+    pub(crate) fn local_search(&self) -> Option<local_search::SearchTrace> {
+        self.local_search.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
 }
 
 enum Sink {
@@ -314,6 +321,9 @@ impl ProgressSink {
             }
             Sink::Recording { stages } => {
                 stages.push(stage);
+                if let Some(search) = search {
+                    *stages.local_search.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(search.clone());
+                }
                 Ok(())
             }
         }

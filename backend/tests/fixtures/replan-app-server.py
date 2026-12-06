@@ -45,6 +45,28 @@ for line in sys.stdin:
             event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps({"order": order, "checks": checks})}})
             event("turn/completed", {"turn": {"status": "completed"}})
             continue
+        if "件名: eval-local-evidence-" in prompt:
+            assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
+            if "キーワード検索で選んだ固定ローカル資料" in prompt:
+                quoted = [json.loads(line) for line in prompt.splitlines()
+                          if line.startswith('{') and '"excerpt"' in line]
+                chosen = next(line for line in quoted if line["excerpt"] == "XXX4110G 入力チェックは Java を呼び出す。")
+                ref = {"sourceId": chosen["sourceId"], "line": chosen["line"]}
+            else:
+                source_id = re.search(r"### 資料 ID=(\d+) 名前=XXX4110G.jsp", prompt).group(1)
+                ref = {"sourceId": int(source_id), "line": 120}
+            output = {
+                "resultKind": "findings_proposed", "openQuestions": [], "evidence": [],
+                "findings": [{
+                    "target": {"kind": "technical_asset", "label": "入力チェック", "assetRef": "jsp-to-java"},
+                    "impactState": "impact", "rationale": "合成範囲で呼出先を確認しました。",
+                    "openQuestions": [], "evidence": [ref],
+                }],
+            }
+            send({"id": request["id"], "result": {}})
+            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            event("turn/completed", {"turn": {"status": "completed"}})
+            continue
         if "件名: local-task-search" in prompt:
             assert "local-task-search-no-model" not in prompt
             assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv

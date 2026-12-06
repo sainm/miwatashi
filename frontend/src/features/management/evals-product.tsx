@@ -106,6 +106,9 @@ export function EvalsProduct() {
   const [minEvidence, setMinEvidence] = useState('')
   const [maxUnverified, setMaxUnverified] = useState('')
   const [expectedResultKind, setExpectedResultKind] = useState('')
+  const [expectedSearchState, setExpectedSearchState] = useState('')
+  const [requiredFindingEvidence, setRequiredFindingEvidence] = useState('')
+  const [maxUnsupportedClaims, setMaxUnsupportedClaims] = useState('')
   const [allowedStates, setAllowedStates] = useState<string[]>([])
   const [versionLabels, setVersionLabels] = useState<Record<number, string>>({})
   const [historyFor, setHistoryFor] = useState<EvalCase | null>(null)
@@ -266,6 +269,18 @@ export function EvalsProduct() {
     if (allowedStates.length) expected.allowedImpactStates = allowedStates
     if (expectedResultKind) expected.expectedResultKind = expectedResultKind
     if (maxUnverified.trim()) expected.maxUnverifiedEvidence = Number(maxUnverified)
+    if (expectedSearchState) expected.expectedLocalSearchState = expectedSearchState
+    if (maxUnsupportedClaims.trim()) expected.maxUnsupportedImpactClaims = Number(maxUnsupportedClaims)
+    if (requiredFindingEvidence.trim()) {
+      try {
+        const rows: unknown = JSON.parse(requiredFindingEvidence)
+        if (!Array.isArray(rows) || rows.length === 0) throw new Error('empty')
+        expected.requiredFindingEvidence = rows
+      } catch {
+        setActionError('所見と根拠の対応を空でない JSON 配列で入力してください。')
+        return
+      }
+    }
     void run('version', async () => {
       const result = await createEvalCaseVersion(projectId!, versionFor!.id, { objective: objective.trim(), expected })
       setVersionLabels(current => ({ ...current, [result.data.id]: `${versionFor!.key} v${result.data.versionNo}` }))
@@ -276,6 +291,9 @@ export function EvalsProduct() {
       setMinEvidence('')
       setMaxUnverified('')
       setExpectedResultKind('')
+      setExpectedSearchState('')
+      setRequiredFindingEvidence('')
+      setMaxUnsupportedClaims('')
       setAllowedStates([])
       setNotice(`ケース「${versionFor!.key}」の v${result.data.versionNo} を公開しました。`)
       setToken(current => current + 1)
@@ -331,6 +349,7 @@ export function EvalsProduct() {
     && runtimeProfile.trim() !== '' && selectedVersions.length > 0
   const conditionCount = (taskKinds.trim() ? 1 : 0) + (targetRefs.trim() ? 1 : 0)
     + (minEvidence.trim() ? 1 : 0) + Number(allowedStates.length > 0) + Number(!!expectedResultKind) + Number(!!maxUnverified.trim())
+    + Number(!!expectedSearchState) + Number(!!requiredFindingEvidence.trim()) + Number(!!maxUnsupportedClaims.trim())
   const result = detail ? tally(detail.results) : null
 
   return <>
@@ -404,6 +423,19 @@ export function EvalsProduct() {
                   {typeof item.detail.verifiedEvidenceCount === 'number' && <small className="block muted">
                     照合済み出典 {item.detail.verifiedEvidenceCount} 件 ／ 照合できない出典 {Number(item.detail.unverifiedEvidenceCount ?? 0)} 件
                   </small>}
+                  {typeof item.detail.localSearchState === 'string' && <small className="block muted">
+                    ローカル資料検索：{item.detail.localSearchState}
+                  </small>}
+                  {typeof item.detail.findingEvidenceMatched === 'number' && <small className="block muted">
+                    所見と根拠の一致 {item.detail.findingEvidenceMatched}/{Number(item.detail.findingEvidenceRequired)}
+                  </small>}
+                  {typeof item.detail.unsupportedImpactClaims === 'number' && <small className="block muted">
+                    正解表で裏付けられない影響断定 {item.detail.unsupportedImpactClaims} 件
+                  </small>}
+                  {Array.isArray(item.detail.missingFindingEvidence) && item.detail.missingFindingEvidence.length > 0 && <details>
+                    <summary>一致しなかった出典</summary>
+                    <pre className="code">{JSON.stringify(item.detail.missingFindingEvidence, null, 2)}</pre>
+                  </details>}
                   {textOf(item.detail.message) && <small className="block">{textOf(item.detail.message)}</small>}
                   {checks.map(check => <small className="block muted" key={check.condition}>
                     {check.condition}：{check.status === 'passed' ? '一致' : '不一致'}
@@ -536,6 +568,19 @@ export function EvalsProduct() {
             <span>{item.label}</span>
           </label>)}
         </div>
+      </Field>
+      <Field label="expectedLocalSearchState" hint="ローカル資料を検索しなかった処理と、検索した結果 0 件だった処理を区別します。">
+        <select value={expectedSearchState} onChange={event => setExpectedSearchState(event.target.value)}>
+          <option value="">指定なし</option>
+          {['matched', 'no_match', 'not_selected', 'limited', 'not_run'].map(state => <option key={state}>{state}</option>)}
+        </select>
+      </Field>
+      <Field label="requiredFindingEvidence" hint="正解表：所見の対象参照 (assetRef)、影響状態、固定資料版 ID、行の対応。">
+        <textarea rows={3} value={requiredFindingEvidence} onChange={event => setRequiredFindingEvidence(event.target.value)}
+          placeholder='[{"targetRef":"jsp-to-java","impactState":"unknown","sourceId":12,"line":4}]'/>
+      </Field>
+      <Field label="maxUnsupportedImpactClaims" hint="正解表で裏付けられない影響あり／なしの所見を数えます。意味の妥当性は人が確認します。">
+        <input type="number" min={0} max={65535} value={maxUnsupportedClaims} onChange={event => setMaxUnsupportedClaims(event.target.value)}/>
       </Field>
       {conditionCount === 0
         ? <Notice tone="gold">判定条件を 1 件以上指定してください。条件がない版は公開できません（サーバーも 422 を返します）。</Notice>
