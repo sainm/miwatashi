@@ -4,7 +4,7 @@
 
 ## 開発を始める
 
-Node.js 22.12 以降、npm、Rust 1.90.0（rustup）、PostgreSQL 18 を用意して、このディレクトリで実行します。バックエンドは起動時に PostgreSQL へ接続し、マイグレーション（`backend/migrations/001`〜`005`）を適用してから待受を開始します。接続先は環境変数 `MIWATASHI_DATABASE_URL` で指定し、未指定は `postgres://sainm@127.0.0.1:5432/miwatashi` です。テストは `MIWATASHI_TEST_DATABASE_URL` の指定が必要です。
+Node.js 22.12 以降、npm、Rust 1.90.0（rustup）、PostgreSQL 18 を用意して、このディレクトリで実行します。バックエンドは起動時に PostgreSQL へ接続し、マイグレーション（`backend/migrations/`）を適用してから待受を開始します。接続先は環境変数 `MIWATASHI_DATABASE_URL` で指定し、未指定は `postgres://sainm@127.0.0.1:5432/miwatashi` です。テストは `MIWATASHI_TEST_DATABASE_URL` の指定が必要です。
 
 ```sh
 npm ci
@@ -59,6 +59,10 @@ CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、�
 - 補足調査を有効にすると、条件を満たす場合に同じ固定資料を一度だけ再確認します。調査ワークスペースと Chat の Run 要約に、開始理由と候補の採否を表示します。採用は人による所見確認やナレッジへの反映を意味しません。
 - Evals は同一ランタイム上で二つの Engine 版を比較します。要求したプロファイルと実際のアダプターが異なる場合は実行を失敗として記録します。
 - 「版の履歴」では目的と判定条件を確認し、過去のケース版も新規評価に選べます。「同じ条件で再実行」は、元の Engine 版・実行プロファイル・ケース版・資料条件と資料版を使って別の実行を作成します。資料を固定していない旧実行は再実行できません。実行先の状態やモデル出力の一致までは保証しません。
+
+## 合成データで製品モードを検証
+
+`npm run verify:product` で、一時 PostgreSQL を作成して Rust、画面、製品モードの一連の検証を実行します。実モデルや企業システムには接続しません。必要なツールと、実環境で確認すべき項目は [受入手順（日文）](docs/PRODUCT_ACCEPTANCE_ja.md) を参照してください。
 
 ## UI 原型だけを起動
 

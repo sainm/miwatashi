@@ -25,6 +25,15 @@ for frame in sys.stdin:
         send(id=req["id"], result={"thread": {"id": "synthetic-citations"}})
     elif method == "turn/start":
         prompt = req["params"]["input"][0]["text"]
+        if prompt.startswith("動的な調査計画の順位付けです。"):
+            assert "mcp_servers={}" in sys.argv and "SYNTHETIC_METADATA_HINT" not in prompt
+            assert '"contentHash"' not in prompt
+            plan = json.loads(prompt.splitlines()[-1])
+            output = {"order": list(range(len(plan["tasks"]))), "checks": []}
+            send(id=req["id"], result={})
+            send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
         if "answer" in req["params"]["outputSchema"].get("properties", {}):
             if "MIWATASHI_AGENT_V1" in prompt:
                 assert "MIWATASHI_SKILL_V1" in prompt and "MIWATASHI_SKILL_V2" not in prompt

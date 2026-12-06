@@ -14,7 +14,8 @@
     "typecheck": "npm run typecheck --workspace frontend",
     "build": "npm run build --workspace frontend",
     "preview": "npm run preview --workspace frontend",
-    "test": "npm test --workspace frontend"
+    "test": "npm test --workspace frontend",
+    "verify:product": "node scripts/verify-product.mjs"
   },
   "engines": {
     "node": ">=22.12"

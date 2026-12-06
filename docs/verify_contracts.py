@@ -19,6 +19,9 @@ MIGRATIONS = [
     "004_projects_registry.sql",
     "005_workflows.sql",
     "006_asset_suggestion_input.sql",
+    "007_verified_external_evidence.sql",
+    "008_execution_external_evidence.sql",
+    "009_eval_source_pin.sql",
 ]
 EXPECTED_TABLES = {
     "runs",
@@ -68,6 +71,8 @@ EXPECTED_TABLES = {
     "eval_case_versions",
     "eval_runs",
     "eval_run_cases",
+    "execution_external_evidence",
+    "eval_run_sources",
     "eval_results",
     "user_preferences",
 }
@@ -96,6 +101,8 @@ EXPECTED_FOREIGN_KEYS = {
     "market_releases->market_submissions",
     "finding_evidence->run_events",
     "run_findings->run_executions",
+    "execution_external_evidence->run_external_evidence",
+    "eval_run_sources->local_sources",
 }
 
 LEGACY_SEED = """
@@ -402,7 +409,18 @@ class SubsetYaml:
         first = self.peek()
         if first is None:
             return None
-        return self.parse_value(first[0])
+        result = self.parse_value(first[0])
+        if self.peek() is not None:
+            raise ValueError(f"未解析の行: {self.peek()[1]}")
+        return result
+
+    def parse_block(self, marker, indent):
+        # Schema checks only need the scalar to consume its indented lines.
+        rows = []
+        while (line := self.peek()) is not None and line[0] > indent:
+            rows.append(line[1])
+            self.position += 1
+        return (" " if marker.startswith(">") else "\n").join(rows)
 
     def parse_value(self, indent):
         line = self.peek()
@@ -461,7 +479,7 @@ class SubsetYaml:
             key, value = pair
             self.position += 1
             if value != "":
-                result[key] = parse_scalar(value)
+                result[key] = self.parse_block(value, indent) if re.fullmatch(r"[|>][+-]?", value) else parse_scalar(value)
                 continue
             nxt = self.peek()
             if nxt is None:
@@ -753,7 +771,14 @@ def main():
         default=os.environ.get("MIWATASHI_VERIFY_DATABASE_URL", "postgres://sainm@127.0.0.1:5432/postgres"),
     )
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--openapi-only", action="store_true", help="DB に接続せず、OpenAPI と SQL 文書を確認する")
     arguments = parser.parse_args()
+
+    if arguments.openapi_only:
+        report = Report()
+        check_document_parity(report)
+        check_openapi(report)
+        return int(bool(report.failures))
 
     psql = os.environ.get("MIWATASHI_PSQL") or shutil.which("psql") or "/opt/homebrew/opt/postgresql@18/bin/psql"
     if not Path(psql).exists():
