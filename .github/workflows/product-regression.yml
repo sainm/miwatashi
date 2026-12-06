@@ -1,0 +1,82 @@
+name: Product regression
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-regression-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  product-regression:
+    name: Product regression (Ubuntu / PostgreSQL 18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CI: 'true'
+      LC_ALL: C.UTF-8
+    steps:
+      - name: Check out the revision under test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install the repository's pinned Rust toolchain
+        shell: bash
+        run: |
+          toolchain="$(python3 -c 'import tomllib; print(tomllib.load(open("backend/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          rustup toolchain install "$toolchain" --profile minimal
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$toolchain" >> "$GITHUB_ENV"
+
+      - name: Install PostgreSQL 18 tools
+        shell: bash
+        run: |
+          # Ubuntu 24.04 defaults to PostgreSQL 16. Use the official PGDG packages for 18.
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          # Do not create a system cluster; the verifier owns a private temporary cluster.
+          printf 'create_main_cluster = false\n' | sudo tee -a /etc/postgresql-common/createcluster.conf >/dev/null
+          sudo apt-get install --yes postgresql-18 postgresql-client-18
+          printf '%s\n' /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+
+      - name: Clean-install locked frontend dependencies
+        run: npm ci
+
+      - name: Install the locked Playwright Chromium and system libraries
+        run: npm exec -- playwright install --with-deps chromium
+
+      - name: Verify API, migration, Rust, browser and product workflows
+        id: verify
+        shell: bash
+        run: |
+          {
+            echo '### Synthetic product regression'
+            echo
+            printf -- '- Tested commit: `%s`\n' "$(git rev-parse HEAD)"
+            printf -- '- Node.js: `%s`\n' "$(node --version)"
+            printf -- '- Rust: `%s`\n' "$(rustc --version)"
+            printf -- '- PostgreSQL: `%s`\n' "$(postgres --version)"
+            printf -- '- Playwright: `%s`\n' "$(npm exec -- playwright --version)"
+            echo '- No live model or enterprise knowledge base.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          npm run verify:product -- --sql-contracts
+
+      - name: Record the regression result
+        if: always()
+        env:
+          REGRESSION_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          printf -- '\n- Regression step: **%s**\n' "$REGRESSION_OUTCOME" >> "$GITHUB_STEP_SUMMARY"

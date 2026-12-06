@@ -832,6 +832,23 @@ async fn resolve_market_reference(
     Ok(market_release_id.map(|market_release_id| MarketReference { grant_id, market_release_id, asset_version_id }))
 }
 
+/// Share this lookup so cached PostgreSQL statements always bind the same types.
+pub(crate) async fn resolve_asset_release_id(
+    connection: &mut PgConnection,
+    project_id: &str,
+    asset_id: i64,
+    release_no: i32,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(release_no)
+    .fetch_optional(connection)
+    .await
+}
+
 pub async fn create_validation(
     pool: &PgPool,
     project_id: &str,
@@ -859,14 +876,7 @@ pub async fn create_validation(
     let mut check = validate::inspect(&engine.draft);
     let mut asset_version_ids = Vec::new();
     for (asset_id, release_no) in check.refs.clone() {
-        let resolved: Option<i64> = sqlx::query_scalar(
-            "SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3",
-        )
-        .bind(project_id)
-        .bind(asset_id)
-        .bind(release_no)
-        .fetch_optional(&mut *transaction)
-        .await?;
+        let resolved = resolve_asset_release_id(&mut transaction, project_id, asset_id, release_no).await?;
         match resolved {
             Some(version_id) => asset_version_ids.push(version_id),
             None => check.problems.push("存在する公開版の Skill／MCP／Agent を選択してください。".to_owned()),

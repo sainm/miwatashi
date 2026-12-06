@@ -62,7 +62,7 @@ CIS / Java Web と CRM / Batch の合成データで、業務影響の調査、�
 
 ## 合成データで製品モードを検証
 
-`npm run verify:product` で、一時 PostgreSQL を作成して Rust、画面、製品モードの一連の検証を実行します。実モデルや企業システムには接続しません。必要なツールと、実環境で確認すべき項目は [受入手順（日文）](docs/PRODUCT_ACCEPTANCE_ja.md) を参照してください。
+`npm run verify:product` で、一時 PostgreSQL を作成して Rust、画面、製品モードの一連の検証を実行します。実モデルや企業システムには接続しません。[GitHub Actions の Product regression](https://github.com/sainm/miwatashi/actions/workflows/product-regression.yml) では PR と `main` への push ごとに SQL の旧版更新も含めて実行します。必要なツールと、実環境で確認すべき項目は [受入手順（日文）](docs/PRODUCT_ACCEPTANCE_ja.md) を参照してください。
 
 ## UI 原型だけを起動
 

@@ -7,7 +7,7 @@ use sqlx::{PgPool, Row, postgres::PgConnection, postgres::PgRow};
 use super::consent;
 use super::draft;
 use crate::registry::hash;
-use crate::registry::store::{journal_entry, record_request};
+use crate::registry::store::{journal_entry, record_request, resolve_asset_release_id};
 
 pub const OPERATION_CREATE_PACKAGE: &str = "market.packages.create";
 pub const OPERATION_CREATE_SUBMISSION: &str = "market.submissions.create";
@@ -645,14 +645,7 @@ async fn resolve_asset_versions(
 ) -> Result<Vec<i64>, sqlx::Error> {
     let mut ids = Vec::new();
     for (asset_id, release_no) in references {
-        let resolved: Option<i64> = sqlx::query_scalar(
-            "SELECT r.id FROM asset_releases r JOIN assets a ON a.id = r.asset_id WHERE a.project_id = $1 AND a.id = $2 AND r.release_no = $3",
-        )
-        .bind(project_id)
-        .bind(asset_id)
-        .bind(release_no)
-        .fetch_optional(&mut *connection)
-        .await?;
+        let resolved = resolve_asset_release_id(connection, project_id, *asset_id, *release_no).await?;
         match resolved {
             Some(id) => ids.push(id),
             None => problems.push(format!(
@@ -749,6 +742,60 @@ fn grant_from_row(row: PgRow) -> PluginGrantRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn market_lookup_can_reuse_an_engine_statement_on_the_same_connection() {
+        let _guard = crate::runs::TEST_LOCK.lock().await;
+        let url = std::env::var("MIWATASHI_TEST_DATABASE_URL").expect("test database URL");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .expect("connect");
+        sqlx::migrate!().run(&pool).await.expect("migrate");
+        let project = "market-prepared-statement-test";
+        sqlx::query("INSERT INTO projects (id, display_name) VALUES ($1, $1) ON CONFLICT DO NOTHING")
+            .bind(project)
+            .execute(&pool)
+            .await
+            .expect("project");
+        let asset_id: i64 = sqlx::query_scalar(
+            "INSERT INTO assets (project_id, kind, name, draft_json) VALUES ($1, 'skill', 'Release type test', '{}') RETURNING id",
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await
+        .expect("asset");
+        let release_id: i64 = sqlx::query_scalar(
+            "INSERT INTO asset_releases (asset_id, release_no, revision, content_hash, content_json) VALUES ($1, 1, 1, 'hash', '{}') RETURNING id",
+        )
+        .bind(asset_id)
+        .fetch_one(&pool)
+        .await
+        .expect("asset release");
+        let engine: i64 = sqlx::query_scalar(
+            "INSERT INTO engines (project_id, name, draft_json) VALUES ($1, 'Release type test', $2) RETURNING id",
+        )
+        .bind(project)
+        .bind(json!({
+            "objective": "検証", "layers": "画面", "relations": "uses", "steps": 1, "depth": 1,
+            "viewpoints": ["入力確認"], "evidence": "引用する", "completion": "確認する",
+            "refs": [{ "id": asset_id, "version": 1 }],
+        }))
+        .fetch_one(&pool)
+        .await
+        .expect("engine");
+        assert!(matches!(
+            crate::registry::store::create_validation(&pool, project, engine, 1).await.expect("validate"),
+            crate::registry::store::ValidationOutcome::Saved(record) if record.result == "passed",
+        ));
+        let mut problems = Vec::new();
+        let resolved = resolve_asset_versions(&mut *pool.acquire().await.expect("same connection"), project,
+            &[(asset_id, 1)], &mut problems).await.expect("market lookup");
+        assert_eq!(resolved, vec![release_id]);
+        assert!(problems.is_empty());
+        sqlx::query("DELETE FROM projects WHERE id = $1").bind(project).execute(&pool).await.expect("clean project");
+    }
 
     #[test]
     fn like_patterns_escape_wildcards() {

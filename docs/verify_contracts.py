@@ -171,6 +171,9 @@ VALUES ('probe', (SELECT id FROM engine_releases WHERE release_no = 1),
         (SELECT id FROM engine_releases WHERE release_no = 2), 'codex', 'queued');
 """
 
+# RESTRICT violations can be reported as 23001 rather than 23503 on PostgreSQL 18.
+RESTRICT_DELETE_SQLSTATE = ("23503:", "23001:")
+
 PROBES = [
     (
         "one_active_execution_per_run",
@@ -261,17 +264,17 @@ PROBES = [
     (
         "published_market_release_is_not_deletable",
         "DELETE FROM market_releases",
-        ["23503", "foreign key constraint", "plugin_grants"],
+        [RESTRICT_DELETE_SQLSTATE, "foreign key constraint", 'on table "plugin_grants"'],
     ),
     (
         "referenced_asset_release_is_not_deletable",
         "DELETE FROM asset_releases",
-        ["23503", "foreign key constraint", "engine_release_assets"],
+        [RESTRICT_DELETE_SQLSTATE, "foreign key constraint", 'on table "engine_release_assets"'],
     ),
     (
         "referenced_engine_release_is_not_deletable",
         "DELETE FROM engine_releases",
-        ["23503", "foreign key constraint", "eval_runs"],
+        [RESTRICT_DELETE_SQLSTATE, "foreign key constraint", 'on table "eval_runs"'],
     ),
     (
         "product_event_requires_payload",
@@ -734,7 +737,10 @@ def run_probes(report, database):
         if result.returncode == 0:
             report.fail(name, "拒否されるはずの操作が成功しました")
             continue
-        missing = [token for token in expected if token.lower() not in stderr]
+        missing = [
+            token for token in expected
+            if not any(marker.lower() in stderr for marker in (token if isinstance(token, tuple) else (token,)))
+        ]
         if missing:
             report.fail(name, f"想定した制約違反ではありません: {missing} / {stderr.strip().splitlines()[:1]}")
             continue

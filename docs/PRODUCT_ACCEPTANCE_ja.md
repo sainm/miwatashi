@@ -16,6 +16,21 @@ npm run verify:product
 
 検証用の PostgreSQL は新しい一時ディレクトリに作成し、ランダムなパスワードでループバックにのみ待ち受けます。既存の Miwatashi 用 DB・環境設定・モデル認証は再利用しません。Rust の検証にはテーブルの初期化・削除が含まれるため、個別コマンドであっても業務データベースを指定しないでください。終了時は一時 DB を停止して削除し、停止を確認できなければその場所を表示して保全します。
 
+### GitHub Actions での自動回帰
+
+[Product regression](https://github.com/sainm/miwatashi/actions/workflows/product-regression.yml) は Pull Request、`main` への push、および手動実行が対象です。GitHub の Ubuntu 24.04 runner で、ロックファイルから Node.js の依存を入れ直し、指定した Rust、PostgreSQL 18、Playwright の Chromium を用意して `npm run verify:product -- --sql-contracts` を実行します。PR はチェックアウトされた検証用マージコミット、push は push されたコミットを検証します。実際の SHA とツール版を実行の Summary で、各検証の成否をジョブログで確認できます。
+
+| 追跡したい動作 | チェック箇所 |
+|---|---|
+| 空の DB 初期化とマイグレーション | `docs/verify_contracts.py` の `empty` および Rust API の起動 |
+| 旧版 DB を更新して過去の記録を保持 | 同スクリプトの `v2`。001／002 の旧 Run・イベント・資料と引用を入れてから現行へ更新 |
+| 中断後の実行状態と履歴 | Rust の `cancel_and_recovery_follow_the_state_machine`。中断実行・取消要求を回復し、二重回復を防止 |
+| Engine 検証後の市場承認 | 同じ DB 接続で資産版の検索を再利用し、Engine と市場で同じ型の公開版番号を照合 |
+| 固定資料の版と調査結果の追跡 | `scripts/verify-local-source-diff.mjs`、`scripts/verify-run-workflow.mjs`、`scripts/verify-eval-source-pin.mjs` |
+| エンジン、外部 Snapshot、Studio の合成受入 | `scripts/verify-cis-simulation.mjs`、`scripts/verify-knowledge-mcp.mjs`、`scripts/verify-studio-combination.mjs` |
+
+Actions には企業接続用の認証情報を渡しません。この設定は PR に検証結果を表示するもので、失敗時にマージを止める必須チェックの設定とは別です。DB バックアップからの復元、Windows ネイティブ、実環境はこのジョブの範囲外です。
+
 ### 合成テストで確認する内容
 
 | 検証 | 主な確認内容 |

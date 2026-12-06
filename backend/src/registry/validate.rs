@@ -7,7 +7,7 @@ const MAX_REFS: usize = 100;
 
 pub struct DraftCheck {
     pub problems: Vec<String>,
-    pub refs: Vec<(i64, i64)>,
+    pub refs: Vec<(i64, i32)>,
     pub market_refs: Vec<(i64, i64)>,
 }
 
@@ -115,14 +115,14 @@ fn viewpoints_present(value: Option<&Value>) -> bool {
         })
 }
 
-fn parse_ref(item: &Value) -> Option<(i64, i64)> {
+fn parse_ref(item: &Value) -> Option<(i64, i32)> {
     let object = item.as_object()?;
     let id = match object.get("id")? {
         Value::Number(number) => number.as_i64()?,
         Value::String(text) => text.parse::<i64>().ok()?,
         _ => return None,
     };
-    let version = object.get("version")?.as_i64()?;
+    let version = i32::try_from(object.get("version")?.as_i64()?).ok()?;
     if id < 1 || version < 1 {
         return None;
     }
@@ -163,6 +163,17 @@ mod tests {
         assert_eq!(check.problems.len(), 6);
         assert!(check.refs.is_empty());
         assert!(inspect(&json!([])).problems.len() == 1);
+    }
+
+    #[test]
+    fn asset_release_numbers_must_fit_the_database_column() {
+        let mut draft = complete_draft();
+        draft["refs"] = json!([{ "id": 7, "version": i32::MAX }]);
+        assert_eq!(inspect(&draft).refs, vec![(7, i32::MAX)]);
+        draft["refs"] = json!([{ "id": 7, "version": i64::from(i32::MAX) + 1 }]);
+        let check = inspect(&draft);
+        assert!(check.refs.is_empty());
+        assert_eq!(check.problems.len(), 1);
     }
 
     #[test]
