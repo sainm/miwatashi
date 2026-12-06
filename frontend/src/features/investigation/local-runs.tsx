@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, Check, ClipboardList, FileText, History, Layers3, 
 import { newRequestId } from '../../api/config'
 import {
   addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun, importLocalSource,
-  getInvestigationPlan, getRunReport, listExecutions, listLocalSources, listRunExternalEvidence, listRuns, patchFinding, searchLocalSources,
+  getInvestigationPlan, getRunReport, listExecutions, listKnowledgeSnapshots, listLocalSources, listRunExternalEvidence, listRuns, patchFinding, searchLocalSources,
 } from '../../api/client'
 import { describeApiError, errorCodeOf } from '../../api/errors'
 import { subscribeRunEvents } from '../../api/events'
@@ -236,7 +236,21 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const sourceSelectionInitialized = useRef(false)
   const [includeExternal, setIncludeExternal] = useState(false)
   const [includeMcp, setIncludeMcp] = useState(false)
-  useEffect(() => { setIncludeExternal(false); setIncludeMcp(false) }, [project.id, runId])
+  const [snapshotId, setSnapshotId] = useState(0)
+  const [snapshots, setSnapshots] = useState<Awaited<ReturnType<typeof listKnowledgeSnapshots>>>([])
+  const [snapshotError, setSnapshotError] = useState('')
+  const connectionId = plan?.knowledgeConnectionId
+  useEffect(() => { setIncludeExternal(false); setIncludeMcp(false); setSnapshotId(0) }, [project.id, runId])
+  useEffect(() => {
+    setSnapshots([])
+    setSnapshotError('')
+    if (!investigation || !canEditWorkflow || !connectionId) return
+    const controller = new AbortController()
+    listKnowledgeSnapshots(project.id, connectionId, controller.signal)
+      .then(items => { if (!controller.signal.aborted) setSnapshots(items) })
+      .catch(cause => { if (!controller.signal.aborted) setSnapshotError(describeApiError(cause)) })
+    return () => controller.abort()
+  }, [project.id, runId, investigation, canEditWorkflow, connectionId])
   const [executions, setExecutions] = useState<Execution[]>([])
   const [detail, setDetail] = useState<ExecutionDetail | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -392,6 +406,13 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   const evidenceEvents = events.filter(event => event.kind === 'run.evidence_added')
   const noteEvents = events.filter(event => event.kind === 'run.note_added')
   const selectedExecution = executions.find(item => item.id === selected)
+  const pinnedSnapshotId = executions.find(item => item.externalSnapshotId)?.externalSnapshotId
+  const snapshotTrace = [...events].reverse().flatMap(event => {
+    if (!selectedExecution || event.kind !== 'execution.progress') return []
+    const result = executionEventPayloadSchema.safeParse(event.payload)
+    return result.success && result.data.executionId === selectedExecution.id && result.data.externalSnapshotSearch
+      ? [result.data.externalSnapshotSearch] : []
+  })[0]
   const supplement = supplementFor(selectedExecution, events)
   const rankedPlan = planRankFor(selectedExecution, events)
   const quoted = (sourceId: number, line: number) => evidenceEvents.some(event => event.source?.id === sourceId && event.source.line === line)
@@ -460,10 +481,11 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
     setPendingAction('execute')
     setActionError('')
     try {
-      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current, includeVerifiedExternalEvidence: includeExternal, includeReadOnlyMcp: includeMcp })
+      const result = await createExecution(project.id, runId, { sourceIds, requestId: executionRequestId.current, includeVerifiedExternalEvidence: includeExternal, includeReadOnlyMcp: includeMcp, externalSnapshotId: snapshotId || undefined })
       executionRequestId.current = newRequestId()
       setIncludeExternal(false)
       setIncludeMcp(false)
+      setSnapshotId(0)
       await loadExecutions()
       await selectExecution(result.data.id)
       setNotice(localRunsText.executions.starting)
@@ -675,13 +697,23 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
               </label>)}
             </>}
             {pinned.filter(id => selectableIds.has(id)).length >= 32 && <Notice>固定する資料は最大 32 版です。選択を外して入れ替えられます。</Notice>}
+            {investigation && canEditWorkflow && connectionId && <Field label="外部 Snapshot を読み取り専用で検索"
+              hint="選択した版に調査目的の先頭 500 文字までを送信します。一致した根拠を最大 8 件固定し、入力上限内でモデルに渡します。0 件または取得不可では所見を作りません。">
+              <select value={snapshotId || ''} disabled={pendingAction !== '' || includeExternal || includeMcp}
+                onChange={event => setSnapshotId(Number(event.target.value))}>
+                <option value="">自動検索しない</option>
+                {snapshots.filter(item => !pinnedSnapshotId || item.id === pinnedSnapshotId).map(item =>
+                  <option key={item.id} value={item.id}>{item.snapshotKey} ／ #{item.id}</option>)}
+              </select>
+              {snapshotError && <Notice tone="red">{snapshotError}</Notice>}
+            </Field>}
             {investigation && <label className="filter-row">
-              <input type="checkbox" checked={includeExternal} disabled={pendingAction !== ''} onChange={event => setIncludeExternal(event.target.checked)}/>
+              <input type="checkbox" checked={includeExternal} disabled={pendingAction !== '' || snapshotId !== 0} onChange={event => setIncludeExternal(event.target.checked)}/>
               <span>再確認済みの外部根拠を使用</span>
               <small>接続モードで、この Run の固定版の引用を最大 8 件、設定済みのモデルに送ります。</small>
             </label>}
             {investigation && <label className="filter-row">
-              <input type="checkbox" checked={includeMcp} disabled={pendingAction !== ''} onChange={event => setIncludeMcp(event.target.checked)}/>
+              <input type="checkbox" checked={includeMcp} disabled={pendingAction !== '' || snapshotId !== 0} onChange={event => setIncludeMcp(event.target.checked)}/>
               <span>読み取り専用 MCP を照会</span>
               <small>運用設定によっては調査の問いのみを外部に送ります。資料・引用は送られません。応答は根拠にしません。</small>
             </label>}
@@ -690,7 +722,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
             <thead><tr><th>{localRunsText.executions.status}</th><th>{localRunsText.executions.mode}</th><th>{localRunsText.executions.result}</th><th>{localRunsText.executions.queuedAt}</th><th>{localRunsText.executions.title}</th></tr></thead>
             <tbody>{executions.map(execution => <tr key={execution.id} className={execution.id === selected ? 'active-row' : ''}>
               <td><Badge tone={executionTone(execution.status)}>{executionStatusLabels[execution.status]}</Badge></td>
-              <td>{executionModeLabels[execution.mode]}<small className="block">{execution.adapter} v{execution.adapterVersion}</small>{!!execution.externalEvidenceIds?.length && <small className="block">外部引用 {execution.externalEvidenceIds.length} 件固定</small>}</td>
+              <td>{executionModeLabels[execution.mode]}<small className="block">{execution.adapter} v{execution.adapterVersion}</small>{execution.externalSnapshotId && <small className="block">固定 Snapshot #{execution.externalSnapshotId}</small>}{!!execution.externalEvidenceIds?.length && <small className="block">外部引用 {execution.externalEvidenceIds.length} 件固定</small>}</td>
               <td>{execution.resultKind ? executionResultLabels[execution.resultKind] : '—'}{execution.failureCode && <small className="block">{executionFailureLabels[execution.failureCode]}</small>}</td>
               <td>{formatDateTime(execution.queuedAt)}</td>
               <td><Button disabled={execution.id === selected} onClick={() => void selectExecution(execution.id).catch(cause => setActionError(describeApiError(cause)))}>{execution.id === selected ? localRunsText.executions.selected : localRunsText.executions.select}</Button>
@@ -700,6 +732,14 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         </Panel>
       </div>
       <div className="side-stack">
+        {snapshotTrace && <Panel title="固定 Snapshot の検索結果" icon={BookOpen}>
+          <div className="panel-body">
+            <p>{snapshotTrace.snapshotKey} ／ #{snapshotTrace.snapshotId}</p>
+            {snapshotTrace.state === 'matched' ? <p>一致 {snapshotTrace.hitCount} 件 ／ 根拠 {snapshotTrace.pinnedCount} 件を固定</p>
+              : snapshotTrace.state === 'no_match' ? <p>検索成功：該当なし（0 件）</p>
+              : <p>取得不可（{snapshotTrace.unavailableReason}）</p>}
+          </div>
+        </Panel>}
         {rankedPlan && <Panel title={`実行時の調査順序（実行 #${selectedExecution?.id}）`} icon={ClipboardList}>
           <div className="panel-body"><RunPresentation section="rankedPlan" execution={selectedExecution} rankingEvents={events}/></div>
         </Panel>}

@@ -151,6 +151,117 @@ try {
     })
   }
 
+  const wrong = await post(`${project}/knowledge/connections/${connection.id}/snapshots`, {
+    requestId: 'verify-auto-wrong-snapshot', snapshotKey: 'synthetic-wrong-snapshot',
+  })
+  const alternate = await post(`${project}/knowledge/connections`, {
+    requestId: 'verify-auto-unbound-connection', kind: 'external_kb', refKey: 'auto-unbound', displayName: '別接続',
+  })
+  const foreign = await post(`${project}/knowledge/connections/${alternate.id}/snapshots`, {
+    requestId: 'verify-auto-unbound-snapshot', snapshotKey: 'synthetic-complete',
+  })
+  const statuses = []
+  for (const [key, expectedState, expectedReason] of [
+    ['synthetic-complete', 'matched', null],
+    ['synthetic-empty', 'no_match', null],
+    ['synthetic-unavailable', 'source_unavailable', 'mcp_unavailable'],
+    ['synthetic-wrong-snapshot', 'source_unavailable', 'mcp_invalid_response'],
+  ]) {
+    const snapshot = snapshots.get(key) ?? wrong
+    const title = expectedState === 'matched' ? 'snapshot-auto-hit' : 'snapshot-auto-no-model'
+    const run = await post('/api/runs', { projectId: 'cis', requestId: requestId(), title, objective })
+    const root = `/api/runs/${run.id}`
+    await post(`${root}/context${query}`, { requestId: requestId(), engineReleaseId: release.id, knowledgeConnectionId: connection.id })
+    assert.deepEqual(await api('GET', `${root}/external-evidence${query}`), [])
+    const path = `${root}/executions${query}`
+    const initialize = { requestId: requestId(), sourceIds: [], externalSnapshotId: snapshot.id }
+    assert.equal((await post(path, { ...initialize, externalSnapshotId: foreign.id }, 422)).code, 'invalid_transition')
+    assert.equal((await post(path, { ...initialize, includeVerifiedExternalEvidence: true }, 422)).code, 'invalid_transition')
+    let exec
+    if (expectedState === 'matched') {
+      await page.goto(`/#/investigations/${run.id}?tab=execution`)
+      const snapshotSelect = page.getByLabel('外部 Snapshot を読み取り専用で検索')
+      await expect(snapshotSelect).toHaveValue('')
+      await snapshotSelect.selectOption(String(snapshot.id))
+      const responsePromise = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith(path))
+      await page.getByRole('button', { name: '調査を実行' }).click()
+      const response = await responsePromise
+      assert.equal(response.status(), 202, await response.text())
+      exec = await response.json()
+      initialize.requestId = response.request().postDataJSON().requestId
+      initialize.sourceIds = response.request().postDataJSON().sourceIds
+    } else {
+      exec = await post(path, initialize, 202)
+    }
+    assert.equal(exec.externalSnapshotId, snapshot.id)
+    const events = await readRunEvents(`${root}/events${query}`, exec.id)
+    const detail = await api('GET', `${root}/executions/${exec.id}${query}`)
+    assert.equal(detail.execution.status, 'succeeded')
+    const traces = events.filter(event => event.payload?.executionId === exec.id && event.payload?.externalSnapshotSearch)
+    assert.equal(traces.length, 1)
+    assert.deepEqual(traces[0].payload.externalSnapshotSearch, {
+      snapshotId: snapshot.id, snapshotKey: key, state: expectedState,
+      hitCount: expectedState === 'matched' ? 3 : expectedState === 'no_match' ? 0 : null,
+      pinnedCount: expectedState === 'matched' ? 3 : 0, unavailableReason: expectedReason,
+    })
+    assert.equal(detail.execution.resultKind, expectedState === 'matched' ? 'findings_proposed' : expectedState)
+    const evidence = await api('GET', `${root}/external-evidence${query}`)
+    if (expectedState === 'matched') {
+      assert.equal(detail.findings.length, 1)
+      assert.equal(detail.findings[0].evidenceSequences.length, 3)
+      assert.deepEqual(evidence.map(item => item.id).sort((a,b) => a-b), detail.execution.externalEvidenceIds)
+      assert.ok(evidence.every(item => item.snapshotId === snapshot.id && !!item.verifiedSourceId))
+      const expected = new Set(evidence.map(item => item.contentHash))
+      const seqs = new Set(detail.findings[0].evidenceSequences)
+      assert.deepEqual(new Set(events.filter(item => seqs.has(item.sequence)).map(item => item.payload.contentHash)), expected)
+    } else {
+      assert.deepEqual(evidence, [])
+      assert.deepEqual(detail.findings, [])
+      assert.deepEqual(detail.execution.externalEvidenceIds, [])
+    }
+    const otherId = snapshots.get(key === 'synthetic-empty' ? 'synthetic-complete' : 'synthetic-empty').id
+    assert.equal((await post(path, initialize, 200)).id, exec.id)
+    assert.equal((await post(path, { ...initialize, externalSnapshotId: otherId }, 409)).code, 'request_conflict')
+    assert.equal((await post(path, { ...initialize, requestId: requestId(), externalSnapshotId: otherId }, 422)).code, 'invalid_transition')
+    await post(`${root}/external-evidence${query}`, { snapshotId: otherId, locator: 'other:1', excerpt: '別版' }, 409)
+    await page.goto(`/#/investigations/${run.id}?tab=execution`)
+    await page.reload()
+    const summary = page.getByRole('heading', { name: '固定 Snapshot の検索結果' }).locator('..').locator('..')
+    await expect(summary.getByText(`${key} ／ #${snapshot.id}`)).toBeVisible()
+    await expect(summary.getByText(expectedState === 'matched' ? '一致 3 件 ／ 根拠 3 件を固定'
+      : expectedState === 'no_match' ? '検索成功：該当なし（0 件）' : `取得不可（${expectedReason}）`)).toBeVisible()
+    if (expectedState === 'matched') {
+      const repeated = await post(path, { ...initialize, requestId: requestId() }, 202)
+      await readRunEvents(`${root}/events${query}`, repeated.id)
+      const replay = await api('GET', `${root}/executions/${repeated.id}${query}`)
+      assert.deepEqual(replay.execution.externalEvidenceIds, detail.execution.externalEvidenceIds)
+      assert.equal((await api('GET', `${root}/external-evidence${query}`)).length, 3)
+    }
+    statuses.push(expectedState)
+  }
+
+  const conflictRun = await post('/api/runs', {
+    projectId: 'cis', requestId: requestId(), title: 'snapshot-auto-no-model: conflict', objective,
+  })
+  const conflictRoot = `/api/runs/${conflictRun.id}`
+  const conflictSnapshot = snapshots.get('synthetic-complete')
+  await post(`${conflictRoot}/context${query}`, {
+    requestId: requestId(), engineReleaseId: release.id, knowledgeConnectionId: connection.id,
+  })
+  const unverified = await post(`${conflictRoot}/external-evidence${query}`, {
+    snapshotId: conflictSnapshot.id, locator: 'screen.jsp:1', excerpt: 'MANUAL_ONLY_DO_NOT_USE',
+  })
+  const conflictExecution = await post(`${conflictRoot}/executions${query}`, {
+    requestId: requestId(), sourceIds: [], externalSnapshotId: conflictSnapshot.id,
+  }, 202)
+  const conflictEvents = await readRunEvents(`${conflictRoot}/events${query}`, conflictExecution.id)
+  assert.equal(conflictEvents.find(item => item.payload?.externalSnapshotSearch).payload.externalSnapshotSearch.unavailableReason,
+    'snapshot_evidence_conflict')
+  assert.equal(conflictEvents.at(-1).payload.resultKind, 'source_unavailable')
+  const retained = await api('GET', `${conflictRoot}/external-evidence${query}`)
+  assert.deepEqual(retained.map(item => [item.id, item.excerpt]), [[unverified.id, unverified.excerpt]])
+  console.log(`製品モード: Run 自身が固定 Snapshot を検索（${statuses.length}/4）、別版と冪等衝突を拒否・根拠と障害理由を再表示`)
+
   // The built-in Evals use local input / Agent-only, not the external MCP retrieval above.
   const evalRoot = `${project}/evals`
   const evalCase = await post(`${evalRoot}/cases`, { requestId: requestId(), key: `${caseKey}-${requestId().slice(0, 8)}` })

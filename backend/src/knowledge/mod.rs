@@ -1,6 +1,7 @@
 mod error;
 mod graph;
 mod models;
+pub(crate) mod run_snapshot;
 pub(crate) mod search;
 mod store;
 
@@ -205,8 +206,10 @@ async fn add_external_evidence(
         support::validate_positive(verification.connection_id, "connectionId")?;
         support::validate_required_text(&verification.source_id, 200, "sourceId")?;
         // Check the authorized Run before invoking the external adapter; repeat under lock when saving.
-        if !store::can_verify_evidence(state.store.pool(), &query.project_id, run_id, verification.connection_id).await? {
-            return Err(support::request_conflict("Run に固定されたナレッジ接続を使用してください。").into());
+        if !store::can_verify_evidence(
+            state.store.pool(), &query.project_id, run_id, verification.connection_id, request.snapshot_id,
+        ).await? {
+            return Err(support::request_conflict("Run に固定されたナレッジ接続と Snapshot を使用してください。").into());
         }
         let (kind, key, snapshot_key) = resolve_snapshot(
             &state, &query.project_id, verification.connection_id, request.snapshot_id,

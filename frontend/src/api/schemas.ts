@@ -127,6 +127,7 @@ export const executionSchema = z.object({
   adapterVersion: z.string(),
   sourceIds: z.array(positiveInteger),
   externalEvidenceIds: z.array(positiveInteger).max(8).optional(),
+  externalSnapshotId: positiveInteger.optional(),
   resultKind: executionResultKindSchema.nullable().optional(),
   failureCode: executionFailureCodeSchema.nullable().optional(),
   queuedAt: timestamp,
@@ -380,6 +381,14 @@ export const executionEventPayloadSchema = z.object({
   failureCode: executionFailureCodeSchema.nullable().optional(),
   stage: z.string().optional(),
   localSearch: localSearchTraceSchema.optional(),
+  externalSnapshotSearch: z.object({
+    snapshotId: positiveInteger,
+    snapshotKey: z.string(),
+    state: z.enum(['matched', 'no_match', 'source_unavailable']),
+    hitCount: z.number().int().nonnegative().max(20).nullable(),
+    pinnedCount: z.number().int().nonnegative().max(8),
+    unavailableReason: z.string().nullable(),
+  }).optional(),
   runtimeBudget: z.object({
     phase: z.enum(['prepare', 'plan', 'load_sources', 'ranking', 'local_search', 'investigation', 'supplement', 'finish']),
     reason: z.enum(['configured', 'task_limit', 'model_turn_limit', 'timeout', 'no_input_evidence', 'finished']),

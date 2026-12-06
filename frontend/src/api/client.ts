@@ -160,14 +160,14 @@ export async function listExecutions(projectId: string, runId: number, signal?: 
 export async function createExecution(
   projectId: string,
   runId: number,
-  input: { sourceIds?: number[]; requestId?: string; includeVerifiedExternalEvidence?: boolean; includeReadOnlyMcp?: boolean },
+  input: { sourceIds?: number[]; requestId?: string; includeVerifiedExternalEvidence?: boolean; includeReadOnlyMcp?: boolean; externalSnapshotId?: number },
   signal?: AbortSignal,
 ): Promise<WriteResult<Execution>> {
   const { status, data } = await send(`/api/runs/${runId}/executions`, {
     method: 'POST',
     schema: executionSchema,
     query: { projectId },
-    body: { requestId: input.requestId ?? newRequestId(), sourceIds: input.sourceIds, includeVerifiedExternalEvidence: input.includeVerifiedExternalEvidence, includeReadOnlyMcp: input.includeReadOnlyMcp },
+    body: { requestId: input.requestId ?? newRequestId(), sourceIds: input.sourceIds, includeVerifiedExternalEvidence: input.includeVerifiedExternalEvidence, includeReadOnlyMcp: input.includeReadOnlyMcp, externalSnapshotId: input.externalSnapshotId },
     signal,
   })
   return { status, created: created(status), data }

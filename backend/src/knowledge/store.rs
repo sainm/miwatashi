@@ -308,10 +308,14 @@ pub async fn create_snapshot(
     Ok(SnapshotOutcome::Created(record))
 }
 
-pub async fn can_verify_evidence(pool: &PgPool, project_id: &str, run_id: i64, connection_id: i64) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
+pub async fn can_verify_evidence(
+    pool: &PgPool, project_id: &str, run_id: i64, connection_id: i64, snapshot_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let mut db = pool.acquire().await?;
+    let bound: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM run_contexts WHERE run_id = $1 AND project_id = $2 AND knowledge_connection_id = $3)",
-    ).bind(run_id).bind(project_id).bind(connection_id).fetch_one(pool).await
+    ).bind(run_id).bind(project_id).bind(connection_id).fetch_one(&mut *db).await?;
+    Ok(bound && !super::run_snapshot::conflicts(&mut db, run_id, snapshot_id).await?)
 }
 
 pub async fn add_external_evidence(
@@ -342,9 +346,7 @@ pub async fn add_external_evidence(
         return Ok(EvidenceOutcome::ScopeConflict);
     }
     // The first explicitly attached citation pins the snapshot for both legacy and verified writers.
-    let mismatched: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM run_external_evidence WHERE run_id = $1 AND snapshot_id <> $2)",
-    ).bind(run_id).bind(snapshot_id).fetch_one(&mut *transaction).await?;
+    let mismatched = super::run_snapshot::conflicts(&mut transaction, run_id, snapshot_id).await?;
     if mismatched {
         return Ok(EvidenceOutcome::ScopeConflict);
     }

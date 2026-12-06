@@ -3085,6 +3085,9 @@ components:
             ローカル資料検索の stage は local_search。localSearch に state（matched / no_match / not_selected / limited / source_unavailable）、
             sourceIds（選択した固定資料版）、sources（取得できた版の ID と名称）、queries（label・matchCount・hits）、
             skippedTasks・skippedLines を格納する。hits は調査入力に選んだ sourceId と 1 始まりの line で、確認済み出典ではない。
+            固定 Snapshot 自動検索の stage は external_snapshot_search。externalSnapshotSearch に
+            snapshotId・snapshotKey・state（matched / no_match / source_unavailable）・hitCount（障害時 null）・
+            pinnedCount・unavailableReason を格納する。検索が 0 件または取得不可なら所見は生成しない。
             実行制限の stage は runtime_budget。runtimeBudget に phase・reason・timeoutSeconds・maxModelTurns・attemptedModelTurns・taskLabels を格納する。
             taskLabels は上限の影響を受けた予定観点であり、完了記録ではない。
             execution.finished の openQuestions は実行後も確認できなかった事項。
@@ -3218,6 +3221,10 @@ components:
           items:
             type: integer
             minimum: 1
+        externalSnapshotId:
+          type: integer
+          minimum: 1
+          description: 実行で読み取り専用検索する明示選択済み Snapshot。
         externalEvidenceIds:
           type: array
           maxItems: 8
@@ -3276,6 +3283,10 @@ components:
           type: boolean
           default: false
           description: 接続モードで、この Run の固定版の再確認済み引用を最大 8 件使用する。手動引用は対象外。
+        externalSnapshotId:
+          type: integer
+          minimum: 1
+          description: Run が固定した接続の Snapshot を読み取り専用で検索する。includeReadOnlyMcp と includeVerifiedExternalEvidence とは併用不可。
     Finding:
       type: object
       required:

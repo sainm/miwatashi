@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 
 use super::store::append_event;
+use crate::knowledge::{run_snapshot::{self, Snapshot}, search::Hit};
 use super::{Store, sources};
 use crate::runtime::{
     EngineSpec, ExaminedScope, PinnedExternalEvidence, MAX_EXTERNAL_EVIDENCE_PER_EXECUTION, ExecutionOutput, FindingDraft, EvidenceRef, Target, MAX_EVIDENCE_PER_FINDING,
@@ -26,6 +27,7 @@ pub struct ExecutionRecord {
     pub finished_at: Option<DateTime<Utc>>,
     pub source_ids: Vec<i64>,
     pub external_evidence_ids: Vec<i64>,
+    pub external_snapshot_id: Option<i64>,
 }
 
 pub struct FindingRecord {
@@ -49,6 +51,7 @@ pub struct SourceText {
 }
 
 pub struct ClaimedExecution {
+    pub external_snapshot_id: Option<i64>,
     pub include_read_only_mcp: bool,
     pub id: i64,
     pub run_id: i64,
@@ -91,6 +94,7 @@ pub enum EnqueueOutcome {
     Active,
     PluginUnauthorized,
     ExternalEvidenceUnavailable,
+    ExternalSnapshotUnavailable,
 }
 
 pub enum CancelOutcome {
@@ -116,9 +120,9 @@ pub enum FindingOutcome {
     Rejected,
 }
 
-const EXECUTION_COLUMNS: &str = "e.id, e.run_id, e.status, e.mode, e.adapter, e.adapter_version, e.result_kind, e.failure_code, e.queued_at, e.started_at, e.finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = e.id), ARRAY[]::bigint[]) AS source_ids, COALESCE((SELECT array_agg(x.evidence_id ORDER BY x.evidence_id) FROM execution_external_evidence x WHERE x.execution_id = e.id), ARRAY[]::bigint[]) AS external_evidence_ids";
+const EXECUTION_COLUMNS: &str = "e.id, e.run_id, e.status, e.mode, e.adapter, e.adapter_version, e.result_kind, e.failure_code, e.queued_at, e.started_at, e.finished_at, (e.request_spec_json->>'externalSnapshotId')::bigint AS external_snapshot_id, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = e.id), ARRAY[]::bigint[]) AS source_ids, COALESCE((SELECT array_agg(x.evidence_id ORDER BY x.evidence_id) FROM execution_external_evidence x WHERE x.execution_id = e.id), ARRAY[]::bigint[]) AS external_evidence_ids";
 const EXECUTION_FROM: &str = "FROM run_executions e";
-const EXECUTION_RETURN: &str = "id, run_id, status, mode, adapter, adapter_version, result_kind, failure_code, queued_at, started_at, finished_at, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = run_executions.id), ARRAY[]::bigint[]) AS source_ids, ARRAY[]::bigint[] AS external_evidence_ids";
+const EXECUTION_RETURN: &str = "id, run_id, status, mode, adapter, adapter_version, result_kind, failure_code, queued_at, started_at, finished_at, (request_spec_json->>'externalSnapshotId')::bigint AS external_snapshot_id, COALESCE((SELECT array_agg(s.source_id ORDER BY s.source_id) FROM execution_sources s WHERE s.execution_id = run_executions.id), ARRAY[]::bigint[]) AS source_ids, ARRAY[]::bigint[] AS external_evidence_ids";
 pub(crate) const FINDING_COLUMNS: &str = "f.id, f.run_id, f.execution_id, f.target_json, f.impact_state, f.rationale, f.open_questions_json, f.review_state, f.revision, f.confirmed_at, COALESCE((SELECT array_agg(fe.evidence_sequence ORDER BY fe.evidence_sequence) FROM finding_evidence fe WHERE fe.run_id = f.run_id AND fe.finding_id = f.id), ARRAY[]::integer[]) AS evidence_sequences";
 pub(crate) const FINDING_FROM: &str = "FROM run_findings f";
 
@@ -137,6 +141,7 @@ fn execution_from_row(row: PgRow) -> ExecutionRecord {
         finished_at: row.get("finished_at"),
         source_ids: row.get("source_ids"),
         external_evidence_ids: row.get("external_evidence_ids"),
+        external_snapshot_id: row.get("external_snapshot_id"),
     }
 }
 
@@ -196,7 +201,7 @@ impl Store {
         source_ids: Option<&[i64]>,
         adapter: &AdapterInfo,
     ) -> Result<EnqueueOutcome, sqlx::Error> {
-        self.enqueue_with_engine(project_id, run_id, request_id, source_ids, adapter, None, false, false)
+        self.enqueue_with_engine(project_id, run_id, request_id, source_ids, adapter, None, false, false, None)
             .await
     }
 
@@ -241,10 +246,11 @@ impl Store {
         engine_release_id: Option<i64>,
         include_verified_external_evidence: bool,
         include_read_only_mcp: bool,
+        external_snapshot_id: Option<i64>,
     ) -> Result<EnqueueOutcome, sqlx::Error> {
         let spec = json!({
             "sourceIds": source_ids, "engineReleaseId": engine_release_id,
-            "includeVerifiedExternalEvidence": include_verified_external_evidence, "includeReadOnlyMcp": include_read_only_mcp,
+            "includeVerifiedExternalEvidence": include_verified_external_evidence, "includeReadOnlyMcp": include_read_only_mcp, "externalSnapshotId": external_snapshot_id,
         });
         let mut transaction = self.pool().begin().await?;
         let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
@@ -272,11 +278,21 @@ impl Store {
             return Ok(if stored.get("sourceIds") == spec.get("sourceIds")
                 && stored["includeVerifiedExternalEvidence"].as_bool().unwrap_or(false) == include_verified_external_evidence
                 && stored["includeReadOnlyMcp"].as_bool().unwrap_or(false) == include_read_only_mcp
+                && stored["externalSnapshotId"].as_i64() == external_snapshot_id
             {
                 EnqueueOutcome::Existing(record)
             } else {
                 EnqueueOutcome::Conflict
             });
+        }
+        if let Some(snapshot_id) = external_snapshot_id {
+            if adapter.mode != "connected" || adapter.name != "codex-app-server"
+                || include_verified_external_evidence || include_read_only_mcp
+                || Snapshot::resolve(&mut transaction, project_id, run_id, snapshot_id).await?.is_none()
+                || run_snapshot::conflicts(&mut transaction, run_id, snapshot_id).await?
+            {
+                return Ok(EnqueueOutcome::ExternalSnapshotUnavailable);
+            }
         }
         let resolved: Vec<i64> = match source_ids {
             Some(ids) => {
@@ -581,6 +597,7 @@ impl Store {
         transaction.commit().await?;
         self.signal();
         Ok(Some(ClaimedExecution {
+            external_snapshot_id: row.get::<Value, _>("request_spec_json")["externalSnapshotId"].as_i64(),
             include_read_only_mcp: row.get::<Value, _>("request_spec_json")["includeReadOnlyMcp"].as_bool().unwrap_or(false),
             id: execution_id,
             run_id,
@@ -636,6 +653,99 @@ impl Store {
                 content: row.get("content"),
             })
             .collect())
+    }
+
+    /// Persist only what this read returned, not every citation already attached to the Run.
+    /// Returning None means this execution was stopped before its results could be committed.
+    pub(crate) async fn record_snapshot_search(
+        &self, execution_id: i64, run_id: i64, snapshot: &Snapshot,
+        result: Result<Vec<Hit>, crate::knowledge::search::Failure>,
+    ) -> Result<Option<(String, Vec<PinnedExternalEvidence>)>, sqlx::Error> {
+        let mut tx = self.pool().begin().await?;
+        let running: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM run_executions WHERE id = $1 AND run_id = $2
+             AND (request_spec_json->>'externalSnapshotId')::bigint = $3 FOR UPDATE",
+        ).bind(execution_id).bind(run_id).bind(snapshot.id).fetch_optional(&mut *tx).await?;
+        if running.as_deref() != Some("running") {
+            return Ok(None);
+        }
+        sqlx::query("SELECT id FROM runs WHERE id = $1 FOR UPDATE")
+            .bind(run_id).fetch_one(&mut *tx).await?;
+
+        let mut reason = None;
+        let mut hits: Vec<Hit> = Vec::new();
+        match result {
+            Err(error) => reason = Some(error.code()),
+            Ok(items) => {
+                for hit in items {
+                    if let Some(old) = hits.iter().find(|old| old.locator == hit.locator) {
+                        if old.excerpt != hit.excerpt || old.source_id != hit.source_id {
+                            reason = Some("mcp_invalid_response");
+                            break;
+                        }
+                    } else {
+                        hits.push(hit);
+                    }
+                }
+            }
+        }
+        let returned = hits.len();
+        let mut pins = Vec::new();
+        if reason.is_none() {
+            hits.truncate(MAX_EXTERNAL_EVIDENCE_PER_EXECUTION);
+            // Never replace an old source or upgrade an unverified manual citation.
+            for hit in &hits {
+                let old: Option<(Option<String>, String)> = sqlx::query_as(
+                    "SELECT verified_source_id, excerpt FROM run_external_evidence
+                     WHERE run_id = $1 AND snapshot_id = $2 AND locator = $3",
+                ).bind(run_id).bind(snapshot.id).bind(&hit.locator).fetch_optional(&mut *tx).await?;
+                if let Some((source, excerpt)) = old {
+                    if source.as_deref() != Some(&hit.source_id) || excerpt != hit.excerpt {
+                        reason = Some("snapshot_evidence_conflict");
+                        break;
+                    }
+                }
+            }
+        }
+        if reason.is_none() {
+            for hit in hits {
+                let row = sqlx::query(
+                    "WITH inserted AS (
+                       INSERT INTO run_external_evidence (run_id, snapshot_id, locator, excerpt, verified_source_id, content_hash)
+                       VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($4, 'UTF8')), 'hex'))
+                       ON CONFLICT (run_id, snapshot_id, locator) DO NOTHING RETURNING id, content_hash
+                     )
+                     SELECT id, content_hash FROM inserted UNION ALL
+                     SELECT id, content_hash FROM run_external_evidence
+                     WHERE run_id = $1 AND snapshot_id = $2 AND locator = $3 LIMIT 1",
+                ).bind(run_id).bind(snapshot.id).bind(&hit.locator).bind(&hit.excerpt).bind(&hit.source_id)
+                    .fetch_one(&mut *tx).await?;
+                let id: i64 = row.get("id");
+                sqlx::query("INSERT INTO execution_external_evidence (run_id, execution_id, evidence_id) VALUES ($1, $2, $3)")
+                    .bind(run_id).bind(execution_id).bind(id).execute(&mut *tx).await?;
+                pins.push(PinnedExternalEvidence {
+                    id, snapshot_id: snapshot.id, snapshot_key: snapshot.key.clone(), source_id: hit.source_id,
+                    locator: hit.locator, excerpt: hit.excerpt, content_hash: row.get("content_hash"),
+                });
+            }
+        }
+        let (state, message) = if reason.is_some() {
+            ("source_unavailable", "固定 Snapshot を取得できません。所見は生成しません。")
+        } else if pins.is_empty() {
+            ("no_match", "固定 Snapshot の検索は成功しましたが該当なし（0 件）。所見は生成しません。")
+        } else {
+            ("matched", "固定 Snapshot で一致した読み取り専用の根拠を固定しました。")
+        };
+        let payload = json!({
+            "executionId": execution_id, "stage": "external_snapshot_search", "message": message,
+            "externalSnapshotSearch": { "snapshotId": snapshot.id, "snapshotKey": snapshot.key,
+                "state": state, "hitCount": if reason.is_some() { None } else { Some(returned) },
+                "pinnedCount": pins.len(), "unavailableReason": reason },
+        });
+        append_event(&mut tx, run_id, "execution.progress", None, None, None, Some(&payload)).await?;
+        tx.commit().await?;
+        self.signal();
+        Ok(Some((state.to_owned(), pins)))
     }
 
     pub async fn execution_status(&self, execution_id: i64) -> Result<Option<String>, sqlx::Error> {
@@ -1455,7 +1565,7 @@ mod tests {
         ).bind(engine).fetch_one(store.pool()).await.unwrap();
         let adapter = AdapterInfo { name: "codex-app-server".into(), version: "test".into(), mode: "connected".into() };
         let EnqueueOutcome::Created(execution) = store.enqueue_with_engine(
-            "cis", run_id, "external-execution", Some(&[]), &adapter, Some(release), true, false,
+            "cis", run_id, "external-execution", Some(&[]), &adapter, Some(release), true, false, None,
         ).await.unwrap() else { panic!("execution was not queued") };
         assert_eq!(execution.external_evidence_ids, vec![verified]);
         let late: i64 = sqlx::query_scalar(insert).bind(run_id).bind(snapshot).bind("doc:3").bind(Some("late"))
@@ -1832,7 +1942,7 @@ mod tests {
         let (store, _guard) = store().await;
         let (run_id, source_id) = prepare(&store, "cis", "req-1").await;
         let EnqueueOutcome::Created(first) = store
-            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None, false, false)
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), None, false, false, None)
             .await
             .expect("enqueue")
         else {
@@ -1840,7 +1950,7 @@ mod tests {
         };
         // 公開 Engine 版を切り替えたあとの再送。本文は同じなので既存の実行を返す。
         let resend = store
-            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999), false, false)
+            .enqueue_with_engine("cis", run_id, "exec-1", None, &adapter(), Some(999_999), false, false, None)
             .await
             .expect("resend");
         assert!(matches!(resend, EnqueueOutcome::Existing(record) if record.id == first.id));
@@ -1852,7 +1962,7 @@ mod tests {
         assert_eq!(found.record.id, first.id);
         assert_eq!(found.source_ids, None);
         let changed = store
-            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None, false, false)
+            .enqueue_with_engine("cis", run_id, "exec-1", Some(&[source_id]), &adapter(), None, false, false, None)
             .await
             .expect("conflict");
         assert!(matches!(changed, EnqueueOutcome::Conflict));

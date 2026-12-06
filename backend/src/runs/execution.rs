@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::execution_store::{AdapterInfo, CancelOutcome, ClaimedExecution, EnqueueOutcome, ExecutionRecord, FinalizeOutcome};
 use super::{ApiError, AppState, ProjectQuery, timestamp, validate_identifier, validate_positive};
 use crate::runtime::{
-    CancellationSignal, ExecutionFailure, ExecutionInput, MAX_SOURCES_PER_EXECUTION, ProgressSink,
+    CancellationSignal, ExecutionFailure, ExecutionInput, ExecutionOutput, MAX_SOURCES_PER_EXECUTION, ProgressSink,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -30,6 +30,8 @@ pub struct ExecutionBody {
     source_ids: Vec<i64>,
     #[serde(rename = "externalEvidenceIds")]
     external_evidence_ids: Vec<i64>,
+    #[serde(rename = "externalSnapshotId", skip_serializing_if = "Option::is_none")]
+    external_snapshot_id: Option<i64>,
     #[serde(rename = "resultKind")]
     result_kind: Option<String>,
     #[serde(rename = "failureCode")]
@@ -53,6 +55,7 @@ impl From<ExecutionRecord> for ExecutionBody {
             adapter_version: record.adapter_version,
             source_ids: record.source_ids,
             external_evidence_ids: record.external_evidence_ids,
+            external_snapshot_id: record.external_snapshot_id,
             result_kind: record.result_kind,
             failure_code: record.failure_code,
             queued_at: timestamp(record.queued_at),
@@ -118,6 +121,8 @@ pub struct CreateExecutionRequest {
     include_read_only_mcp: bool,
     #[serde(rename = "includeVerifiedExternalEvidence", default)]
     include_verified_external_evidence: bool,
+    #[serde(rename = "externalSnapshotId")]
+    external_snapshot_id: Option<i64>,
 }
 
 fn normalize_source_ids(ids: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, ApiError> {
@@ -146,7 +151,8 @@ pub async fn create_execution(
     validate_identifier(&query.project_id, "projectId")?;
     validate_identifier(&request.request_id, "requestId")?;
     validate_positive(run_id, "Run ID")?;
-    if request.include_read_only_mcp {
+    if let Some(id) = request.external_snapshot_id { validate_positive(id, "Snapshot ID")?; }
+    if request.include_read_only_mcp || request.external_snapshot_id.is_some() {
         crate::support::authorize_run(&state, &query.project_id, &crate::support::INVESTIGATOR_ROLES).await?;
     }
     let source_ids = normalize_source_ids(request.source_ids)?;
@@ -160,6 +166,7 @@ pub async fn create_execution(
         return if existing.source_ids == source_ids
             && existing.include_verified_external_evidence == request.include_verified_external_evidence
             && existing.include_read_only_mcp == request.include_read_only_mcp
+            && existing.record.external_snapshot_id == request.external_snapshot_id
         {
             Ok((StatusCode::OK, Json(ExecutionBody::from(existing.record))))
         } else {
@@ -200,6 +207,7 @@ pub async fn create_execution(
             engine_release_id,
             request.include_verified_external_evidence,
             request.include_read_only_mcp,
+            request.external_snapshot_id,
         )
         .await?
     {
@@ -214,6 +222,9 @@ pub async fn create_execution(
         ).with_code("invalid_transition")),
         EnqueueOutcome::ExternalEvidenceUnavailable => Err(ApiError::unprocessable(
             "外部根拠の利用には、接続モードとこの Run の固定版で再確認済みの引用が必要です。",
+        ).with_code("invalid_transition")),
+        EnqueueOutcome::ExternalSnapshotUnavailable => Err(ApiError::unprocessable(
+            "Run に固定した外部接続の Snapshot を一つ選択してください。他の外部照会方式とは併用できません。",
         ).with_code("invalid_transition")),
         EnqueueOutcome::Active => {
             Err(ApiError::conflict("この Run には未終端の実行があります。").with_code("execution_active"))
@@ -432,8 +443,36 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
         return;
     }
     let outcome = tokio::select! {
-        result = adapter.execute(&input, &progress, &cancellation) => result,
+        biased;
         _ = cancellation.wait() => Err(ExecutionFailure::Interrupted),
+        result = async {
+            if let Some(id) = claimed.external_snapshot_id {
+                let mut conn = state.store.pool().acquire().await.map_err(|_| ExecutionFailure::StorageFailed)?;
+                let snapshot = crate::knowledge::run_snapshot::Snapshot::resolve(
+                    &mut conn, &input.project_id, input.run_id, id,
+                ).await.map_err(|_| ExecutionFailure::StorageFailed)?.ok_or(ExecutionFailure::Unavailable)?;
+                drop(conn);
+                if state.store.execution_status(input.execution_id).await
+                    .map_err(|_| ExecutionFailure::StorageFailed)?.as_deref() != Some("running")
+                {
+                    return Err(ExecutionFailure::Interrupted);
+                }
+                let hits = snapshot.search(&input.project_id, &input.objective).await;
+                let (status, pins) = state.store.record_snapshot_search(input.execution_id, input.run_id, &snapshot, hits)
+                    .await.map_err(|error| {
+                        eprintln!("snapshot search persistence failure: {error}");
+                        ExecutionFailure::StorageFailed
+                    })?.ok_or(ExecutionFailure::Interrupted)?;
+                if pins.is_empty() {
+                    return Ok(ExecutionOutput {
+                        result_kind: status, findings: Vec::new(), evidence_refs: Vec::new(),
+                        evidence_scopes: Vec::new(), examined_scopes: Vec::new(), open_questions: Vec::new(),
+                    });
+                }
+                input.external_evidence = pins;
+            }
+            adapter.execute(&input, &progress, &cancellation).await
+        } => result,
     };
     watcher.abort();
     match outcome {

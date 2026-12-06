@@ -25,6 +25,7 @@ for frame in sys.stdin:
         send(id=req["id"], result={"thread": {"id": "synthetic-citations"}})
     elif method == "turn/start":
         prompt = req["params"]["input"][0]["text"]
+        assert "snapshot-auto-no-model" not in prompt, "empty/unavailable snapshots must stop before model execution"
         if prompt.startswith("動的な調査計画の順位付けです。"):
             assert "mcp_servers={}" in sys.argv and "SYNTHETIC_METADATA_HINT" not in prompt
             assert '"contentHash"' not in prompt
