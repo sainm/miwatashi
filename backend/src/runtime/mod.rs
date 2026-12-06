@@ -19,6 +19,27 @@ pub const MAX_OPEN_QUESTIONS: usize = 10;
 pub const MAX_RATIONALE_CHARS: usize = 2000;
 pub const MAX_OPEN_QUESTION_CHARS: usize = 400;
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckEvidence {
+    Document,
+    RunLog,
+    Configuration,
+    OwnerConfirmation,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PlanCheck {
+    pub question: String,
+    pub evidence_needed: CheckEvidence,
+}
+
+pub(crate) struct PlanProgress {
+    pub task_order: Vec<String>,
+    pub proposed_checks: Vec<PlanCheck>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Target {
     pub kind: String,
@@ -238,15 +259,22 @@ impl ProgressSink {
     }
 
     pub async fn report(&self, stage: &str, message: &str) -> Result<(), ExecutionFailure> {
-        self.report_with_task_order(stage, message, None).await
+        self.report_with_plan(stage, message, None).await
     }
 
-    pub async fn report_plan_order(&self, stage: &str, message: &str, tasks: &[crate::runs::plan::PlanTask]) -> Result<(), ExecutionFailure> {
-        let labels = tasks.iter().map(|task| task.label.chars().take(200).collect()).collect::<Vec<String>>();
-        self.report_with_task_order(stage, message, Some(&labels)).await
+    pub(crate) async fn report_plan_order(
+        &self, stage: &str, message: &str, tasks: &[crate::runs::plan::PlanTask], checks: &[PlanCheck],
+    ) -> Result<(), ExecutionFailure> {
+        let plan = PlanProgress {
+            task_order: tasks.iter().map(|task| task.label.chars().take(200).collect()).collect(),
+            proposed_checks: checks.to_vec(),
+        };
+        self.report_with_plan(stage, message, Some(&plan)).await
     }
 
-    async fn report_with_task_order(&self, stage: &str, message: &str, task_order: Option<&[String]>) -> Result<(), ExecutionFailure> {
+    async fn report_with_plan(
+        &self, stage: &str, message: &str, plan: Option<&PlanProgress>,
+    ) -> Result<(), ExecutionFailure> {
         if self.cancellation.is_cancelled() {
             return Err(ExecutionFailure::Interrupted);
         }
@@ -264,7 +292,7 @@ impl ProgressSink {
                     return Err(ExecutionFailure::Interrupted);
                 }
                 store
-                    .append_execution_progress(*run_id, *execution_id, stage, message, task_order)
+                    .append_execution_progress(*run_id, *execution_id, stage, message, plan)
                     .await
                     .map_err(|_| ExecutionFailure::StorageFailed)
             }

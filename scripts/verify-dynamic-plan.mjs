@@ -52,6 +52,8 @@ try {
     }).toBe('succeeded')
     // The scripted peer refuses the investigation turn if its received order is wrong.
     assert.equal(detail.execution.resultKind, 'insufficient_evidence')
+    assert.deepEqual(detail.execution.sourceIds, sources)
+    assert.deepEqual(detail.findings, [])
     return execution
   }
   const dynamicRun = message.runIds[0]
@@ -63,6 +65,10 @@ try {
   await execute(invalidRun.id, dynamic.id)
   const staticRun = await newRun('static-order')
   await execute(staticRun.id, fixed.id)
+  const unusual = await newRun('2時間停電後、受付と後続の処理はどうなるか')
+  await execute(unusual.id, dynamic.id)
+  const malformed = await newRun('2時間停電・不正候補の拒否')
+  await execute(malformed.id, dynamic.id)
 
   await page.goto('/#/investigations')
   await page.getByLabel('現在のプロジェクト').selectOption(projectId)
@@ -86,6 +92,18 @@ try {
   await inspect(staticRun.id)
   await expect(page.getByText('動的な順序を採用', { exact: true })).toHaveCount(0)
   await expect(page.getByText('固定順序に戻した', { exact: true })).toHaveCount(0)
+  await inspect(unusual.id)
+  const proposal = page.getByRole('region', { name: '臨時の確認候補' })
+  await expect(proposal.getByText('復電後に処理が再送された記録はあるか？', { exact: true })).toBeVisible()
+  await expect(proposal.getByText('確認に必要：実行ログ')).toBeVisible()
+  await expect(page.getByText('復電後の再送有無を確認できる実行ログがない。')).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: '実行と所見' }).click()
+  await expect(proposal).toBeVisible()
+  await inspect(malformed.id)
+  await expect(page.getByText('固定順序に戻した', { exact: true })).toBeVisible()
+  await expect(proposal).toHaveCount(0)
+  console.log('製品モード: 非定型の問いで臨時の確認候補と証拠不足を別に保存・表示。不正な項目は拒否')
   console.log('製品モード: 動的順序を本調査に適用、不正順序は固定順序で続行、無効時は順位付けなし、Run と Chat で再表示')
 } finally {
   await browser.close()

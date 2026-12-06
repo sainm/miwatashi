@@ -11,10 +11,10 @@ import type { Execution, Finding, InvestigationPlan, RunEvent } from '../../api/
 import { executionStatusLabels, impactLabels, reviewStateLabels, targetKindLabels } from '../../app/strings'
 import { evidenceLabel } from './evidence-label'
 import { readSupplementEvent, supplementFor } from './supplement-progress'
-import { planRankFor } from './plan-ranking'
+import { planRankFor, unresolvedFor } from './plan-ranking'
 import { Empty } from '../../ui/components'
 
-type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan'
+type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan' | 'unresolved'
 type Presentation = {
   plan?: InvestigationPlan
   execution?: Execution
@@ -102,27 +102,44 @@ const rankLabels = {
   plan_rank_skipped: '固定計画を使用',
 } as const
 
+const checkEvidenceLabels = {
+  document: '文書', run_log: '実行ログ', configuration: '設定', owner_confirmation: '担当者の確認',
+} as const
+
+function Unresolved({ execution, rankingEvents }: Presentation) {
+  const questions = unresolvedFor(execution, rankingEvents)
+  if (!questions.length) return null
+  return <Steps>{questions.map((question, index) => <StepsItem key={index} title={question} details="未確認"/>)}</Steps>
+}
+
 function RankedPlan({ execution, rankingEvents }: Presentation) {
   const ranking = planRankFor(execution, rankingEvents)
   if (!ranking) return null
   const interrupted = execution?.status === 'cancelled' || execution?.status === 'failed'
   return <div className="side-stack">
-    <TextCallout variant="neutral" title={interrupted && ranking.stage === 'plan_rank_started' ? '順位付けは未完了' : rankLabels[ranking.stage]}
+    <TextCallout variant="neutral" title={interrupted && ranking.stage === 'plan_rank_started' ? '順位付けは未完了'
+      : ranking.stage === 'plan_rank_applied' && !ranking.taskOrder?.length ? '固定工程なし' : rankLabels[ranking.stage]}
       description={ranking.message}/>
-    {ranking.taskOrder && <Steps>{ranking.taskOrder.map((label, index) => <StepsItem key={index} title={label} details=""/>)}</Steps>}
-    <p className="muted">固定計画の工程と観点を並べ替えます。各工程の調査完了や影響判定を示すものではありません。</p>
+    {!!ranking.taskOrder?.length && <Steps>{ranking.taskOrder.map((label, index) => <StepsItem key={index} title={label} details=""/>)}</Steps>}
+    {!!ranking.proposedChecks?.length && <section aria-label="臨時の確認候補">
+      <h3>臨時の確認候補（根拠未確認）</h3>
+      <Steps>{ranking.proposedChecks.map(item => <StepsItem key={item.question}
+        title={item.question} details={`確認に必要：${checkEvidenceLabels[item.evidenceNeeded]}`}/>)}</Steps>
+    </section>}
+    <p className="muted">調査の優先順と確認候補です。各工程の調査完了や影響判定を示すものではありません。</p>
   </div>
 }
 
 const RunView = defineComponent({
   name: 'RunView',
   description: 'Shows the selected section of the stored investigation and its review state.',
-  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan']) }),
+  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan', 'unresolved']) }),
   component: ({ props }) => {
     const data = useContext(dataContext)
     switch (props.section) {
       case 'plan': return <Plan plan={data.plan}/>
       case 'findings': return <Findings {...data}/>
+      case 'unresolved': return <Unresolved {...data}/>
       case 'rankedPlan': return <RankedPlan {...data}/>
       case 'supplement': return <Supplement {...data}/>
       case 'evidence': return <Evidence evidence={data.evidence}/>
@@ -134,6 +151,7 @@ const RunView = defineComponent({
         <Accordion type="multiple" variant="clear">
           <AccordionItem value="plan"><AccordionTrigger text="調査計画"/><AccordionContent><Plan plan={data.plan}/></AccordionContent></AccordionItem>
           {planRankFor(data.execution, data.rankingEvents) && <AccordionItem value="rankedPlan"><AccordionTrigger text="実行時の調査順序"/><AccordionContent><RankedPlan {...data}/></AccordionContent></AccordionItem>}
+          {unresolvedFor(data.execution, data.rankingEvents).length > 0 && <AccordionItem value="unresolved"><AccordionTrigger text="実行後の未確認事項"/><AccordionContent><Unresolved {...data}/></AccordionContent></AccordionItem>}
           {supplementFor(data.execution, data.supplementEvents) && <AccordionItem value="supplement"><AccordionTrigger text="補足調査"/><AccordionContent><Supplement {...data}/></AccordionContent></AccordionItem>}
           {data.execution && <AccordionItem value="findings"><AccordionTrigger text="影響所見"/><AccordionContent><Findings {...data}/></AccordionContent></AccordionItem>}
           {!!data.evidence?.length && <AccordionItem value="evidence"><AccordionTrigger text="最近の根拠"/><AccordionContent><Evidence evidence={data.evidence}/></AccordionContent></AccordionItem>}

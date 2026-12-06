@@ -28,12 +28,21 @@ for line in sys.stdin:
         if prompt.startswith("動的な調査計画の順位付けです。"):
             assert "### 資料" not in prompt and "SYNTHETIC_SOURCE_ONLY" not in prompt
             spec = json.loads(prompt.splitlines()[-1])
-            assert [task["label"] for task in spec["tasks"]] == ["画面確認", "DB確認"]
             assert "static-order" not in spec["objective"]
-            order = [0, 0] if "invalid-order" in spec["objective"] else [1, 0]
-            assert request["params"]["outputSchema"]["required"] == ["order"]
+            order = list(range(len(spec["tasks"])))
+            checks = []
+            if "dynamic-order" in spec["objective"]:
+                order = [1, 0]
+            if "invalid-order" in spec["objective"]:
+                order = [0, 0]
+            if "2時間停電" in spec["objective"]:
+                assert spec["maxChecks"] == 1
+                checks = [{"question": "復電後に処理が再送された記録はあるか？", "evidenceNeeded": "run_log"}]
+                if "不正候補" in spec["objective"]:
+                    checks[0]["command"] = "unexpected"
+            assert request["params"]["outputSchema"]["required"] == ["order", "checks"]
             send({"id": request["id"], "result": {}})
-            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps({"order": order})}})
+            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps({"order": order, "checks": checks})}})
             event("turn/completed", {"turn": {"status": "completed"}})
             continue
         if "dynamic-order" in prompt or "invalid-order" in prompt or "static-order" in prompt:
@@ -54,6 +63,12 @@ for line in sys.stdin:
         jsp = {"sourceId": ids["screen.jsp"], "line": 2}
         output = {"resultKind": "insufficient_evidence", "evidence": [jsp, ref],
                   "openQuestions": ["DB 定義との関係は未確認。"], "findings": []}
+        if "2時間停電" in prompt:
+            if "不正候補" in prompt:
+                assert "臨時の確認候補（" not in prompt
+            else:
+                assert "臨時の確認候補（" in prompt and "復電後に処理が再送された記録はあるか？" in prompt
+                output["openQuestions"].append("復電後の再送有無を確認できる実行ログがない。")
         if second and "no-improvement-supplement" not in prompt:
             assert "DB 定義との関係は未確認。" in prompt
             db = {"sourceId": ids["schema.sql"],
@@ -71,6 +86,6 @@ for line in sys.stdin:
                               "evidence": [ref, db]}],
             }
         send({"id": request["id"], "result": {}})
-        event("item/started", {})
+        event("item/started", {"item": {"type": "agentMessage"}})
         event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
         event("turn/completed", {"turn": {"status": "completed"}})

@@ -3038,6 +3038,8 @@ components:
             stage は開始の replan、または replan_adopted / replan_retained_insufficient / replan_retained_invalid / replan_retained_incomplete。
             順位付けの stage は plan_rank_started / plan_rank_applied / plan_rank_fallback / plan_rank_skipped。
             plan_rank_applied と plan_rank_fallback の taskOrder は本調査に渡した順の工程・観点ラベル。
+            proposedChecks は最大 3 件の未検証の確認候補（question と evidenceNeeded）。所見・外部取得ではない。
+            execution.finished の openQuestions は実行後も確認できなかった事項。
             途中経過であり、実行が確定したかは execution.finished を参照する。
     LocalSource:
       type: object

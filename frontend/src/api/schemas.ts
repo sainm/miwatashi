@@ -339,6 +339,12 @@ export const runReviewSubmissionSchema = z.object({
   decidedAt: timestamp.nullable().optional(),
 })
 
+export const planCheckSchema = z.object({
+  question: z.string().min(3).max(320),
+  evidenceNeeded: z.enum(['document', 'run_log', 'configuration', 'owner_confirmation']),
+})
+export type PlanCheck = z.infer<typeof planCheckSchema>
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -346,6 +352,8 @@ export const executionEventPayloadSchema = z.object({
   failureCode: executionFailureCodeSchema.nullable().optional(),
   stage: z.string().optional(),
   taskOrder: z.array(z.string().max(400)).max(24).optional(),
+  proposedChecks: z.array(planCheckSchema).max(3).optional(),
+  openQuestions: z.array(z.string()).max(10).optional(),
   message: z.string().optional(),
 })
 

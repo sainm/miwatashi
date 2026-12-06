@@ -23,7 +23,7 @@ import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Pan
 import { evidenceLabel } from './evidence-label'
 import { RunPresentation } from './run-presentation'
 import { supplementFor } from './supplement-progress'
-import { planRankFor } from './plan-ranking'
+import { planRankFor, unresolvedFor } from './plan-ranking'
 import { candidateLabel, planProcesses, RunWorkflow } from './workflow-product'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
@@ -678,6 +678,9 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       <div className="side-stack">
         {rankedPlan && <Panel title={`実行時の調査順序（実行 #${selectedExecution?.id}）`} icon={ClipboardList}>
           <div className="panel-body"><RunPresentation section="rankedPlan" execution={selectedExecution} rankingEvents={events}/></div>
+        </Panel>}
+        {!!unresolvedFor(selectedExecution, events).length && <Panel title="実行後の未確認事項" icon={ClipboardList}>
+          <div className="panel-body"><RunPresentation section="unresolved" execution={selectedExecution} rankingEvents={events}/></div>
         </Panel>}
         {supplement && <Panel title={`補足調査（実行 #${selectedExecution?.id}）`} icon={History}>
           <div className="panel-body"><RunPresentation section="supplement" execution={selectedExecution}
