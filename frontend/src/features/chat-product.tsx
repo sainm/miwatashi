@@ -9,7 +9,7 @@ import { newRequestId } from '../api/config'
 import { describeApiError } from '../api/errors'
 import type { ExecutionDetail, InvestigationPlan, Message, Run, RunEvent, Thread } from '../api/schemas'
 import { subscribeRunEvents } from '../api/events'
-import { RunPresentation } from './investigation/run-presentation'
+import { RunPresentation, readLocalSearch } from './investigation/run-presentation'
 import { readSupplementEvent } from './investigation/supplement-progress'
 import { readPlanRanking, readUnresolved } from './investigation/plan-ranking'
 import { go, useRoute } from '../app/store'
@@ -53,7 +53,7 @@ const RunSummary = defineComponent({
         if (event.kind === 'run.evidence_added') {
           setEvidence(current => [event, ...current.filter(item => item.sequence !== event.sequence)].slice(0, 15))
         }
-        if (readSupplementEvent(event) || readPlanRanking(event) || readUnresolved(event)) {
+        if (readLocalSearch(event) || readSupplementEvent(event) || readPlanRanking(event) || readUnresolved(event)) {
           setPlanEvents(current => [...current.filter(item => item.sequence !== event.sequence), event]
             .sort((left, right) => left.sequence - right.sequence).slice(-100))
         }

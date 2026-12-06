@@ -416,7 +416,7 @@ mod tests {
             &output(
                 vec![finding("impact", Some("skill:receipt"), vec![reference])],
                 vec![reference],
-                vec![ExaminedScope { source_id: 7, lines: 10 }],
+                vec![ExaminedScope { source_id: 7, first_line: 1, lines: 10 }],
             ),
             &["plan".to_owned(), "search".to_owned()],
             &[7],
@@ -433,7 +433,7 @@ mod tests {
             &output(
                 vec![finding("unknown", None, vec![reference])],
                 vec![reference],
-                vec![ExaminedScope { source_id: 7, lines: 10 }],
+                vec![ExaminedScope { source_id: 7, first_line: 1, lines: 10 }],
             ),
             &[],
             &[7],
@@ -455,7 +455,7 @@ mod tests {
             &output(
                 Vec::new(),
                 vec![in_scope, out_of_scope, not_pinned, not_pinned],
-                vec![ExaminedScope { source_id: 7, lines: 10 }, ExaminedScope { source_id: 8, lines: 10 }],
+                vec![ExaminedScope { source_id: 7, first_line: 1, lines: 10 }, ExaminedScope { source_id: 8, first_line: 1, lines: 10 }],
             ),
             &[],
             &[7],

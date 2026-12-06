@@ -156,7 +156,7 @@ try {
       ['verify-eval-source-pin', 'verify-run-workflow'])
     await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
       ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
-    }, ['verify-dynamic-plan', 'verify-replan-progress'])
+    }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search'])
   }
   await productSuite('製品モード（固定 App Server：ナレッジ・Agent・MCP）', binary, {
     ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('external-citations-app-server.py'),

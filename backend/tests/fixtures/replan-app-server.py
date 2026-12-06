@@ -45,6 +45,28 @@ for line in sys.stdin:
             event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps({"order": order, "checks": checks})}})
             event("turn/completed", {"turn": {"status": "completed"}})
             continue
+        if "件名: local-task-search" in prompt:
+            assert "local-task-search-no-model" not in prompt
+            assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
+            assert "NOT_A_MATCH_HEADER" not in prompt and "UNSELECTED_VERSION" not in prompt
+            assert "### 資料 ID=" not in prompt
+            entries = [json.loads(line) for line in prompt.splitlines()
+                       if line.startswith('{') and '"sourceId"' in line and '"excerpt"' in line]
+            assert len(entries) == 1 and entries[0]["line"] == 120
+            assert entries[0]["excerpt"] == "XXX4110G 入力チェックは Java を呼び出す。"
+            ref = {"sourceId": entries[0]["sourceId"], "line": 1 if "invalid-fixture" in prompt else 120}
+            output = {
+                "resultKind": "findings_proposed", "openQuestions": [], "evidence": [],
+                "findings": [{
+                    "target": {"kind": "technical_asset", "label": "XXX4110G 入力チェック"},
+                    "impactState": "unknown", "rationale": "固定版の選択行を照合しました。",
+                    "openQuestions": ["業務影響は未確認です。"], "evidence": [ref],
+                }],
+            }
+            send({"id": request["id"], "result": {}})
+            event("item/completed", {"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            event("turn/completed", {"turn": {"status": "completed"}})
+            continue
         if "dynamic-order" in prompt or "invalid-order" in prompt or "static-order" in prompt:
             plan = re.search(r"固定した業務工程・調査観点[^\n]+\n([^\n]+)", prompt)
             actual = [item["label"] for item in json.loads(plan.group(1))["tasks"]]

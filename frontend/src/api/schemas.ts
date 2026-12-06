@@ -345,12 +345,25 @@ export const planCheckSchema = z.object({
 })
 export type PlanCheck = z.infer<typeof planCheckSchema>
 
+const localSearchTraceSchema = z.object({
+  state: z.enum(['matched', 'no_match', 'not_selected', 'limited', 'source_unavailable']),
+  sourceIds: z.array(positiveInteger).max(32),
+  sources: z.array(z.object({ sourceId: positiveInteger, name: z.string() })).max(32),
+  queries: z.array(z.object({
+    label: z.string(), matchCount: z.number().int().nonnegative(),
+    hits: z.array(z.object({ sourceId: positiveInteger, line: positiveInteger })).max(3),
+  })).max(17),
+  skippedTasks: z.number().int().nonnegative(),
+  skippedLines: z.number().int().nonnegative(),
+})
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
   resultKind: executionResultKindSchema.nullable().optional(),
   failureCode: executionFailureCodeSchema.nullable().optional(),
   stage: z.string().optional(),
+  localSearch: localSearchTraceSchema.optional(),
   taskOrder: z.array(z.string().max(400)).max(24).optional(),
   proposedChecks: z.array(planCheckSchema).max(3).optional(),
   openQuestions: z.array(z.string()).max(10).optional(),

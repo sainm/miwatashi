@@ -7,14 +7,14 @@ import { Tag } from '@openuidev/react-ui/Tag'
 import { TextCallout } from '@openuidev/react-ui/TextCallout'
 import '@openuidev/react-ui/styles/index.css'
 import { z } from 'zod/v4'
-import type { Execution, Finding, InvestigationPlan, RunEvent } from '../../api/schemas'
+import { executionEventPayloadSchema, type Execution, type Finding, type InvestigationPlan, type RunEvent } from '../../api/schemas'
 import { executionStatusLabels, impactLabels, reviewStateLabels, targetKindLabels } from '../../app/strings'
 import { evidenceLabel } from './evidence-label'
 import { readSupplementEvent, supplementFor } from './supplement-progress'
 import { planRankFor, unresolvedFor } from './plan-ranking'
 import { Empty } from '../../ui/components'
 
-type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan' | 'unresolved'
+type Section = 'plan' | 'findings' | 'evidence' | 'briefing' | 'supplement' | 'rankedPlan' | 'unresolved' | 'localSearch'
 type Presentation = {
   plan?: InvestigationPlan
   execution?: Execution
@@ -130,15 +130,59 @@ function RankedPlan({ execution, rankingEvents }: Presentation) {
   </div>
 }
 
+const searchStateLabels = {
+  matched: '一致する行あり', no_match: '検索成功・一致 0 件', not_selected: '資料の選択なし',
+  limited: '検索範囲に制限あり', source_unavailable: '資料の取得不可',
+} as const
+
+export function readLocalSearch(event: RunEvent) {
+  if (event.kind !== 'execution.progress') return undefined
+  const { data } = executionEventPayloadSchema.safeParse(event.payload)
+  return data?.stage === 'local_search' && data.localSearch
+    ? { executionId: data.executionId, trace: data.localSearch } : undefined
+}
+
+export function localSearchFor(execution?: Execution, events?: RunEvent[]) {
+  if (!execution || !events) return undefined
+  for (const event of events) {
+    const search = readLocalSearch(event)
+    if (search?.executionId === execution.id) return search.trace
+  }
+}
+
+function LocalSearch({ execution, rankingEvents }: Presentation) {
+  const trace = localSearchFor(execution, rankingEvents)
+  if (!trace) return null
+  const sourceName = (id: number) => trace.sources.find(source => source.sourceId === id)?.name ?? '資料版'
+  return <section aria-label="ローカル資料の自動検索結果" className="side-stack">
+    <TextCallout variant="neutral" title={searchStateLabels[trace.state]}
+      description="選択した固定版だけを検索しました。キーワードの一致は業務影響の確定を意味しません。"/>
+    {trace.sourceIds.length > 0 && <div><strong>検索対象の資料版</strong>
+      <ul>{trace.sourceIds.map(id => <li key={id}>{sourceName(id)} ／ 版 #{id}</li>)}</ul>
+    </div>}
+    {trace.queries.length > 0 && <div className="table-scroll"><Table>
+      <TableHeader><TableRow><TableHead>問い・調査観点</TableHead><TableHead>一致行数</TableHead><TableHead>調査入力に選んだ行</TableHead></TableRow></TableHeader>
+      <TableBody>{trace.queries.map((query, index) => <TableRow key={index}>
+        <TableCell>{query.label}</TableCell><TableCell>{query.matchCount} 件</TableCell>
+        <TableCell>{query.hits.length ? <ul>{query.hits.map(hit => <li key={`${hit.sourceId}:${hit.line}`}>
+          {sourceName(hit.sourceId)} L{hit.line} ／ 版 #{hit.sourceId}
+        </li>)}</ul> : '—'}</TableCell>
+      </TableRow>)}</TableBody>
+    </Table></div>}
+    {(trace.skippedTasks > 0 || trace.skippedLines > 0) && <p>上限で除外：観点 {trace.skippedTasks} 件、資料行 {trace.skippedLines} 件</p>}
+  </section>
+}
+
 const RunView = defineComponent({
   name: 'RunView',
   description: 'Shows the selected section of the stored investigation and its review state.',
-  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan', 'unresolved']) }),
+  props: z.object({ section: z.enum(['plan', 'findings', 'evidence', 'briefing', 'supplement', 'rankedPlan', 'unresolved', 'localSearch']) }),
   component: ({ props }) => {
     const data = useContext(dataContext)
     switch (props.section) {
       case 'plan': return <Plan plan={data.plan}/>
       case 'findings': return <Findings {...data}/>
+      case 'localSearch': return <LocalSearch {...data}/>
       case 'unresolved': return <Unresolved {...data}/>
       case 'rankedPlan': return <RankedPlan {...data}/>
       case 'supplement': return <Supplement {...data}/>
@@ -151,6 +195,7 @@ const RunView = defineComponent({
         <Accordion type="multiple" variant="clear">
           <AccordionItem value="plan"><AccordionTrigger text="調査計画"/><AccordionContent><Plan plan={data.plan}/></AccordionContent></AccordionItem>
           {planRankFor(data.execution, data.rankingEvents) && <AccordionItem value="rankedPlan"><AccordionTrigger text="実行時の調査順序"/><AccordionContent><RankedPlan {...data}/></AccordionContent></AccordionItem>}
+          {localSearchFor(data.execution, data.rankingEvents) && <AccordionItem value="localSearch"><AccordionTrigger text="ローカル資料の自動検索"/><AccordionContent><LocalSearch {...data}/></AccordionContent></AccordionItem>}
           {unresolvedFor(data.execution, data.rankingEvents).length > 0 && <AccordionItem value="unresolved"><AccordionTrigger text="実行後の未確認事項"/><AccordionContent><Unresolved {...data}/></AccordionContent></AccordionItem>}
           {supplementFor(data.execution, data.supplementEvents) && <AccordionItem value="supplement"><AccordionTrigger text="補足調査"/><AccordionContent><Supplement {...data}/></AccordionContent></AccordionItem>}
           {data.execution && <AccordionItem value="findings"><AccordionTrigger text="影響所見"/><AccordionContent><Findings {...data}/></AccordionContent></AccordionItem>}

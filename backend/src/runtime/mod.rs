@@ -1,5 +1,6 @@
 pub mod codex;
 pub mod fixture;
+pub(crate) mod local_search;
 
 use std::sync::{
     Arc, Mutex,
@@ -95,10 +96,11 @@ pub struct EvidenceRef {
     pub line: i64,
 }
 
-/// 実際にモデルへ渡した資料版と行範囲。1 始まりで 1..=lines 行を提示した。
+/// 実際にモデルへ渡した固定資料版と、1 始まりの行範囲。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExaminedScope {
     pub source_id: i64,
+    pub first_line: i64,
     pub lines: i64,
 }
 
@@ -106,12 +108,13 @@ impl ExaminedScope {
     pub fn full(source_id: i64, content: &str) -> Self {
         Self {
             source_id,
+            first_line: 1,
             lines: content.lines().count() as i64,
         }
     }
 
     pub fn covers(&self, reference: &EvidenceRef) -> bool {
-        reference.source_id == self.source_id && reference.line >= 1 && reference.line <= self.lines
+        reference.source_id == self.source_id && reference.line >= self.first_line && reference.line - self.first_line < self.lines
     }
 }
 
@@ -259,7 +262,7 @@ impl ProgressSink {
     }
 
     pub async fn report(&self, stage: &str, message: &str) -> Result<(), ExecutionFailure> {
-        self.report_with_plan(stage, message, None).await
+        self.report_details(stage, message, None, None).await
     }
 
     pub(crate) async fn report_plan_order(
@@ -269,11 +272,24 @@ impl ProgressSink {
             task_order: tasks.iter().map(|task| task.label.chars().take(200).collect()).collect(),
             proposed_checks: checks.to_vec(),
         };
-        self.report_with_plan(stage, message, Some(&plan)).await
+        self.report_details(stage, message, Some(&plan), None).await
     }
 
-    async fn report_with_plan(
-        &self, stage: &str, message: &str, plan: Option<&PlanProgress>,
+    pub(crate) async fn report_local_search(
+        &self, trace: &local_search::SearchTrace,
+    ) -> Result<(), ExecutionFailure> {
+        let message = match trace.state {
+            "matched" => "固定したローカル資料で該当行を検出しました。",
+            "no_match" => "固定したローカル資料を検索し、該当行は 0 件でした。",
+            "not_selected" => "検索対象のローカル資料は選択されていません。",
+            "limited" => "固定資料を検索しましたが、一部の行または観点は上限のため対象外です。",
+            _ => "固定したローカル資料を取得できません。",
+        };
+        self.report_details("local_search", message, None, Some(trace)).await
+    }
+
+    async fn report_details(
+        &self, stage: &str, message: &str, plan: Option<&PlanProgress>, search: Option<&local_search::SearchTrace>,
     ) -> Result<(), ExecutionFailure> {
         if self.cancellation.is_cancelled() {
             return Err(ExecutionFailure::Interrupted);
@@ -292,7 +308,7 @@ impl ProgressSink {
                     return Err(ExecutionFailure::Interrupted);
                 }
                 store
-                    .append_execution_progress(*run_id, *execution_id, stage, message, plan)
+                    .append_execution_progress(*run_id, *execution_id, stage, message, plan, search)
                     .await
                     .map_err(|_| ExecutionFailure::StorageFailed)
             }

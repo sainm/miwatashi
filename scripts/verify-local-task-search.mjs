@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { chromium, expect } from '@playwright/test'
+
+// Runs against only the temporary local Codex fixture and product UI.
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
+try {
+  const page = await browser.newPage({ baseURL: 'http://127.0.0.1:4319' })
+  const id = 'test-local-search-' + randomUUID().slice(0, 8)
+  const project = `/api/projects/${id}`
+  const query = `?projectId=${id}`
+  const requestId = randomUUID
+  async function api(method, path, data, expected = 200) {
+    const response = await page.request.fetch(path, { method, data })
+    assert.equal(response.status(), expected, await response.text())
+    return response.json()
+  }
+  const post = (path, data, status = 201) => api('POST', path, data, status)
+  await post('/api/projects', { requestId: requestId(), projectId: id, displayName: 'ローカル資料の自動検索検証' })
+  const draft = {
+    objective: '入力チェック', layers: '画面と Java', relations: 'uses',
+    localSearch: true, steps: 8, depth: 2, viewpoints: ['入力チェック'],
+    evidence: '固定版の行を引用', completion: '判断できない場合は未確認とする',
+  }
+  const engine = await post(`${project}/engines`, { name: 'ローカル資料検索', requestId: requestId(), draft })
+  const enginePath = `${project}/engines/${engine.id}`
+  await post(`${enginePath}/validations`, { revision: 1 }, 200)
+  const release = await post(`${enginePath}/releases`, { requestId: requestId(), revision: 1 })
+  assert.equal(release.content.localSearch, true)
+
+  const writeSource = (name, content) => post('/api/local-sources', { projectId: id, name, content })
+  const line = 120
+  const excerpt = 'XXX4110G 入力チェックは Java を呼び出す。'
+  const pinned = await writeSource('XXX4110G.jsp', ['NOT_A_MATCH_HEADER', ...Array(line - 2).fill('filler'), excerpt].join('\n'))
+  const newer = await writeSource(pinned.name, 'XXX4110G 入力チェック UNSELECTED_VERSION')
+  const unrelated = await writeSource('unrelated.txt', 'No matching identifiers.')
+  assert.notEqual(pinned.id, newer.id)
+  const objective = 'XXX4110G の入力チェック'
+  await page.goto('/#/investigations')
+  await page.getByLabel('現在のプロジェクト').selectOption(id)
+
+  async function run(title, sourceIds, linkedRecord) {
+    const record = linkedRecord ?? await post('/api/runs', { projectId: id, requestId: requestId(), title, objective })
+    const root = `/api/runs/${record.id}`
+    await post(`${root}/context${query}`, { requestId: requestId(), engineReleaseId: release.id })
+    const execution = await post(`${root}/executions${query}`, { requestId: requestId(), sourceIds }, 202)
+    let detail
+    await expect.poll(async () => {
+      detail = await api('GET', `${root}/executions/${execution.id}${query}`)
+      return detail.execution.status
+    }).toMatch(/^(succeeded|failed)$/)
+    return { record, detail }
+  }
+
+  async function openTrace(record) {
+    await page.goto(`/#/investigations/${record.id}?tab=execution`)
+    await expect(page.getByRole('heading', { name: record.title, exact: true })).toBeVisible()
+    await page.reload()
+    return page.getByRole('region', { name: 'ローカル資料の自動検索結果' })
+  }
+
+  const thread = await post(`${project}/threads`, { title: objective, requestId: requestId() })
+  const message = await post(`${project}/threads/${thread.id}/messages`, {
+    mode: 'investigation', text: 'local-task-search-fixture ' + objective, requestId: requestId(),
+  })
+  const matched = await run('local-task-search-fixture', [pinned.id], await api('GET', `/api/runs/${message.runIds[0]}${query}`))
+  assert.equal(matched.detail.execution.resultKind, 'findings_proposed')
+  assert.equal(matched.detail.findings.length, 1)
+  assert.equal(matched.detail.findings[0].evidenceSequences.length, 1)
+  const trace = await openTrace(matched.record)
+  await expect(trace).toContainText('一致する行あり')
+  await expect(trace).toContainText(`版 #${pinned.id}`)
+  await expect(trace).not.toContainText(`版 #${newer.id}`)
+  await expect(trace.getByRole('row').filter({ hasText: '入力チェック' }))
+    .toContainText(`XXX4110G.jsp L${line} ／ 版 #${pinned.id}`)
+  await page.getByRole('button', { name: '調査と資料' }).click()
+  await expect(page.getByRole('cell', { name: excerpt, exact: true })).toBeVisible()
+
+  await page.goto(`/#/chat?thread=${thread.id}`)
+  await page.getByText('ローカル資料の自動検索', { exact: true }).click()
+  await expect(page.getByRole('region', { name: 'ローカル資料の自動検索結果' })).toContainText(`XXX4110G.jsp L${line}`)
+
+  const none = await run('local-task-search-no-model', [unrelated.id])
+  assert.equal(none.detail.execution.resultKind, 'no_match')
+  assert.deepEqual(none.detail.findings, [])
+  await expect(await openTrace(none.record)).toContainText('検索成功・一致 0 件')
+
+  const absent = await run('local-task-search-no-model', [])
+  assert.equal(absent.detail.execution.resultKind, 'insufficient_evidence')
+  assert.deepEqual(absent.detail.findings, [])
+  await expect(await openTrace(absent.record)).toContainText('資料の選択なし')
+
+  const invalid = await run('local-task-search-invalid-fixture', [pinned.id])
+  assert.equal(invalid.detail.execution.failureCode, 'engine_invalid_output')
+  assert.deepEqual(invalid.detail.findings, [])
+  console.log('製品モード: 固定版の末尾を観点別に検索、行と出典を再表示、未提示の行は引用不可、正常 0 件と資料未選択を区別')
+} finally {
+  await browser.close()
+}

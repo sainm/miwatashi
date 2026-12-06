@@ -28,7 +28,7 @@ const sections = [
   { id: 'evidence', label: '根拠ポリシー', icon: ShieldCheck }, { id: 'finish', label: '完了条件', icon: Check },
 ]
 const blankDraft: Record<string, unknown> = {
-  objective: '', layers: '', relations: '', dynamic: false, replan: false, steps: 12, depth: 3,
+  objective: '', layers: '', relations: '', dynamic: false, replan: false, localSearch: false, steps: 12, depth: 3,
   viewpoints: [], evidence: '', completion: '', refs: [],
 }
 const schemaView = (value: unknown) => stringify(value, { lineWidth: 45 })
@@ -320,6 +320,8 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
                 <label><input type="checkbox" checked={draft.dynamic === true} onChange={event => edit({ dynamic: event.target.checked })}/>動的な調査計画を有効化</label>
                 <label><input type="checkbox" checked={draft.replan === true} onChange={event => edit({ replan: event.target.checked })}/>調査中の計画修正を許可</label>
               </div>
+              <label><input type="checkbox" checked={draft.localSearch === true} onChange={event => edit({ localSearch: event.target.checked })}/>選択したローカル資料を調査観点ごとに検索</label>
+              {draft.localSearch === true && <Notice>Codex 接続モードでのみ有効です。選択した固定版からキーワードに一致する行を抽出します。外部検索は行いません。</Notice>}
               {draft.dynamic === true && <Notice>接続モードで条件を満たす場合のみ、固定計画の順序をモデルが提案します。対象や資料は増えません。</Notice>}
               <div className="form-line">
                 <Field label="最大調査ステップ数"><input type="number" min="1" max="100" value={count(draft.steps)} onChange={event => edit({ steps: Number(event.target.value) })}/></Field>

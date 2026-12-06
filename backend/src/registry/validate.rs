@@ -34,6 +34,9 @@ pub fn inspect(draft: &Value) -> DraftCheck {
     if !text_present(draft.get("evidence")) || !text_present(draft.get("completion")) {
         problems.push("根拠ルールと完了条件を入力してください。".to_owned());
     }
+    if draft.get("localSearch").is_some_and(|value| !value.is_boolean()) {
+        problems.push("ローカル資料検索の有効化は true または false で指定してください。".to_owned());
+    }
     if let Some(budget) = draft.get("budget") {
         if !budget.is_object() {
             problems.push("予算はオブジェクトで指定してください。".to_owned());

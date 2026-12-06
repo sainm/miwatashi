@@ -652,11 +652,15 @@ impl Store {
         stage: &str,
         message: &str,
         plan: Option<&crate::runtime::PlanProgress>,
+        search: Option<&crate::runtime::local_search::SearchTrace>,
     ) -> Result<(), sqlx::Error> {
         let mut payload = json!({ "executionId": execution_id, "stage": stage, "message": message });
         if let Some(plan) = plan {
             payload["taskOrder"] = json!(plan.task_order);
             payload["proposedChecks"] = json!(plan.proposed_checks);
+        }
+        if let Some(search) = search {
+            payload["localSearch"] = json!(search);
         }
         let mut transaction = self.pool().begin().await?;
         append_event(
@@ -1459,7 +1463,7 @@ mod tests {
             let outcome = store.finalize_execution(run_id, execution.id, &ExecutionOutput {
                 result_kind: "insufficient_evidence".into(), findings: Vec::new(),
                 evidence_refs: vec![EvidenceRef { source_id: -invalid, line: 1 }],
-                evidence_scopes: vec![ExaminedScope { source_id: -invalid, lines: 1 }],
+                evidence_scopes: vec![ExaminedScope { source_id: -invalid, first_line: 1, lines: 1 }],
                 examined_scopes: Vec::new(), open_questions: Vec::new(),
             }).await.unwrap();
             assert!(matches!(outcome, FinalizeOutcome::InvalidEvidence));
@@ -1467,7 +1471,7 @@ mod tests {
         let outcome = store.finalize_execution(run_id, execution.id, &ExecutionOutput {
             result_kind: "insufficient_evidence".into(), findings: Vec::new(),
             evidence_refs: vec![EvidenceRef { source_id: -verified, line: 1 }],
-            evidence_scopes: vec![ExaminedScope { source_id: -verified, lines: 1 }],
+            evidence_scopes: vec![ExaminedScope { source_id: -verified, first_line: 1, lines: 1 }],
             examined_scopes: Vec::new(), open_questions: Vec::new(),
         }).await.unwrap();
         assert!(matches!(outcome, FinalizeOutcome::Saved));
@@ -1512,7 +1516,7 @@ mod tests {
             examined_scopes: Vec::new(),
             evidence_scopes: vec![ExaminedScope {
                 source_id: other_source.id,
-                lines: 1,
+                first_line: 1, lines: 1,
             }],
             open_questions: Vec::new(),
         };
@@ -1539,7 +1543,7 @@ mod tests {
             examined_scopes: Vec::new(),
             evidence_scopes: vec![ExaminedScope {
                 source_id,
-                lines: 999_999,
+                first_line: 1, lines: 999_999,
             }],
             open_questions: Vec::new(),
         };
@@ -1562,7 +1566,7 @@ mod tests {
             }],
             evidence_refs: Vec::new(),
             examined_scopes: Vec::new(),
-            evidence_scopes: vec![ExaminedScope { source_id, lines: 2 }],
+            evidence_scopes: vec![ExaminedScope { source_id, first_line: 1, lines: 2 }],
             open_questions: Vec::new(),
         };
         assert!(matches!(
