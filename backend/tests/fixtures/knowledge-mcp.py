@@ -26,6 +26,8 @@ def trace(snapshot, args):
     root = args["sourceId"]
     frontier, seen, selected = {root}, {root}, []
     pool = EDGES[:1] if snapshot == "synthetic-partial" else EDGES
+    if snapshot == "synthetic-source-conflict":
+        pool = [EDGES[0], {**EDGES[1], "excerpt": "同じ出典位置ですが別の抜粋です。"}]
     for _ in range(args["depth"]):
         discovered = set()
         for edge in pool:
@@ -63,7 +65,7 @@ for frame in sys.stdin:
         tool = request["params"]["name"]
         args = request["params"]["arguments"]
         snapshot = args["snapshotKey"]
-        if snapshot not in ("synthetic-complete", "synthetic-partial", "synthetic-empty", "synthetic-wrong-snapshot"):
+        if snapshot not in ("synthetic-complete", "synthetic-partial", "synthetic-empty", "synthetic-wrong-snapshot", "synthetic-source-conflict"):
             send(request, {"isError": True, "content": [{"type": "text", "text": "資料が取得できません。"}]})
         elif tool == "trace_knowledge":
             assert args["limit"] == 24
@@ -75,7 +77,7 @@ for frame in sys.stdin:
             assert tool == "search_knowledge" and args["limit"] == 20
             hits = []
             if "入力チェック" in args["query"]:
-                if snapshot == "synthetic-complete":
+                if snapshot in ("synthetic-complete", "synthetic-source-conflict"):
                     hits = HITS
                 elif snapshot == "synthetic-partial":
                     hits = HITS[:2]

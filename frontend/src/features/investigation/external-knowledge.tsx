@@ -6,6 +6,7 @@ import type { ExternalEvidenceLookup } from '../../api/client'
 import { describeApiError } from '../../api/errors'
 import type { ExternalKnowledgeSearch, Run } from '../../api/schemas'
 import { ExternalGraph } from './external-graph'
+import { KnowledgeGapPanel } from './knowledge-gap-panel'
 import { Badge, Button, Empty, Field, LinkButton, Notice, Panel } from '../../ui/components'
 
 type Connections = Awaited<ReturnType<typeof listKnowledgeConnections>>
@@ -133,6 +134,7 @@ function SnapshotSearch({ projectId, connectionId, runId }: { projectId: string;
   if (error) return <Notice tone="red">{error}</Notice>
   if (snapshots === null) return <p role="status">スナップショットを読み込んでいます…</p>
   if (!snapshots.length) return <Empty title="この接続には登録済みのスナップショットがありません"/>
+  const chosen = snapshots.find(item => item.id === snapshotId)
   return <>
     <form className="form-rows" onSubmit={event => { event.preventDefault(); void search() }}>
       <Field label="検索対象のスナップショット"><select value={snapshotId || ''} onChange={event => { resetResult(); setSnapshotId(Number(event.target.value)) }}>
@@ -143,6 +145,9 @@ function SnapshotSearch({ projectId, connectionId, runId }: { projectId: string;
       <Button type="submit" icon={Search} disabled={!snapshotId || !query.trim() || loading}>{loading ? '検索中…' : '外部ナレッジを検索'}</Button>
     </form>
     {searchError && <Notice tone="red">{searchError}</Notice>}
+    {chosen && <KnowledgeGapPanel key={JSON.stringify([projectId, connectionId, chosen.id])} initialQuery={query}
+      suggestions={result?.response.snapshotId === chosen.id ? result.response.hits : []}
+      scope={{ projectId, connectionId, snapshotId: chosen.id, snapshotKey: chosen.snapshotKey }}/>}
     {saveStatus?.runId === runId && saveStatus.snapshotId === snapshotId && (saveStatus.error
       ? <Notice tone="red">{saveStatus.error}</Notice>
       : <Notice tone="green">Run {runId} に外部根拠を追加しました。 <LinkButton to={`/investigations/${runId}`}>追加先の調査を開く</LinkButton></Notice>)}

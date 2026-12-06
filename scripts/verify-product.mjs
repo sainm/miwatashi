@@ -197,7 +197,7 @@ try {
       projectId: 'cis', assetReleaseId: 77101, tool: 'check_metadata', command: fixture('run-readonly-mcp.py'), readOnly: true, sendObjective: true,
     }]),
     MIWATASHI_VERIFY_EXTERNAL_EXECUTION: '1',
-  }, cisOnly ? ['verify-cis-simulation'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination'])
+  }, cisOnly ? ['verify-cis-simulation', 'verify-knowledge-gaps'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-knowledge-gaps', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination'])
   console.log('\n合成データによる製品受入が完了しました。実モデル・企業環境への接続はしていません。')
 } catch (error) {
   console.error(error.message)
