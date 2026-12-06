@@ -1,0 +1,38 @@
+{
+  "caseKey": "xxx4110g-synthetic",
+  "objective": "XXX4110G の画面の入力チェックはどこで行われ、変更するとどの処理に影響しますか。根拠を示してください。",
+  "cases": [
+    {
+      "snapshotKey": "synthetic-complete",
+      "searchState": "matched",
+      "graphState": "matched",
+      "hitCount": 3,
+      "links": [
+        { "from": "screen.jsp", "to": "Check.java", "locator": "screen.jsp:1" },
+        { "from": "Check.java", "to": "schema.sql", "locator": "Check.java:1" }
+      ]
+    },
+    {
+      "snapshotKey": "synthetic-empty",
+      "searchState": "no_match",
+      "graphState": "no_match",
+      "hitCount": 0,
+      "links": []
+    },
+    {
+      "snapshotKey": "synthetic-partial",
+      "searchState": "matched",
+      "graphState": "partial",
+      "hitCount": 2,
+      "links": [{ "from": "screen.jsp", "to": "Check.java", "locator": "screen.jsp:1" }],
+      "gap": "DB 定義を取得できません。"
+    },
+    {
+      "snapshotKey": "synthetic-unavailable",
+      "searchState": "source_unavailable",
+      "graphState": "source_unavailable",
+      "hitCount": 0,
+      "links": []
+    }
+  ]
+}

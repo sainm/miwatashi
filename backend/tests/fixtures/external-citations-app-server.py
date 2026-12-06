@@ -72,6 +72,27 @@ for frame in sys.stdin:
                   if line.startswith('{') and '"contentHash"' in line and '"snapshotKey"' in line]
         refs = [{"sourceId": quote["sourceId"], "line": 1} for quote in quotes]
         assert "MANUAL_ONLY_DO_NOT_USE" not in prompt
+        if "件名: xxx4110g-synthetic" in prompt:
+            # Use only the quoted, fixed-version evidence supplied by the actual Run.
+            # With no quotes the model cannot conclude whether retrieval failed or found zero.
+            assert all(quote["snapshotKey"] in {"synthetic-complete", "synthetic-partial"}
+                       and quote["sourceId"] < 0 and quote["line"] == 1 for quote in quotes)
+            available = {quote["locator"]: ref for quote, ref in zip(quotes, refs)}
+            findings = []
+            for label, locator in [("JSP → Java", "screen.jsp:1"), ("Java → DB", "Check.java:1")]:
+                if locator in available:
+                    findings.append({
+                        "target": {"kind": "technical_asset", "label": label}, "impactState": "unknown",
+                        "rationale": "合成資料の参照関係です。業務影響は未確認です。",
+                        "openQuestions": ["変更後の業務影響は未確認です。"], "evidence": [available[locator]],
+                    })
+            questions = [] if "Check.java:1" in available else ["Java → DB の接続と DB 定義は未確認です。"]
+            output = {"resultKind": "findings_proposed" if len(findings) == 2 else "insufficient_evidence",
+                      "openQuestions": questions, "evidence": [], "findings": findings}
+            send(id=req["id"], result={})
+            send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
         assert all(quote["snapshotKey"] == "synthetic-complete" and quote["sourceId"] < 0
                    and quote["line"] == 1 and len(quote["contentHash"]) == 64 for quote in quotes)
         if "必ず外部引用" in prompt:

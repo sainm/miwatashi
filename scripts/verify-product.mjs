@@ -14,8 +14,9 @@ if (process.platform === 'win32' || process.getuid?.() === 0) {
   process.exit(2)
 }
 const args = process.argv.slice(2)
-if (args.length > 1 || (args.length && args[0] !== '--sql-contracts')) {
-  console.error('使い方: npm run verify:product [-- --sql-contracts]')
+const cisOnly = args.includes('--cis-only')
+if (args.length > 1 || (args.length && !['--sql-contracts', '--cis-only'].includes(args[0]))) {
+  console.error('使い方: npm run verify:product [-- --sql-contracts | -- --cis-only]')
   process.exit(2)
 }
 
@@ -120,7 +121,7 @@ async function productSuite(label, binary, environment, scripts) {
 }
 
 try {
-  for (const port of [4180, 4319, 4320]) await portProbe(port)
+  for (const port of (cisOnly ? [4319, 4320] : [4180, 4319, 4320])) await portProbe(port)
   directory = await mkdtemp(join(tmpdir(), 'miwatashi-verify-'))
   pgdata = join(directory, 'db')
   const passwordFile = join(directory, 'password')
@@ -138,21 +139,25 @@ try {
   if (args.includes('--sql-contracts')) {
     await run('python3', ['docs/verify_contracts.py'], { ...env, MIWATASHI_VERIFY_DATABASE_URL: db })
   }
-  await run('cargo', ['test', ...cargo], env)
-  await run('cargo', ['test', ...cargo, 'seed_readonly_mcp_browser_fixture', '--', '--ignored'], env)
+  if (!cisOnly) {
+    await run('cargo', ['test', ...cargo], env)
+    await run('cargo', ['test', ...cargo, 'seed_readonly_mcp_browser_fixture', '--', '--ignored'], env)
+  }
   await run('cargo', ['build', ...cargo], env)
   const target = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version=1', '--manifest-path', 'backend/Cargo.toml'], {
     cwd: root, env, encoding: 'utf8',
   })).target_directory
   const binary = join(target, 'debug', 'miwatashi-api')
-  const demoEnv = { ...localEnv, VITE_MIWATASHI_MODE: 'demo', VITE_MIWATASHI_API_BASE_URL: '' }
-  await run('npm', ['run', 'build'], demoEnv)
-  await run('npm', ['test'], demoEnv)
-  await productSuite('製品モード（固定応答）', binary, { ...env, MIWATASHI_EXECUTION_ADAPTER: 'fixture' },
-    ['verify-eval-source-pin', 'verify-run-workflow'])
-  await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
-    ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
-  }, ['verify-dynamic-plan', 'verify-replan-progress'])
+  if (!cisOnly) {
+    const demoEnv = { ...localEnv, VITE_MIWATASHI_MODE: 'demo', VITE_MIWATASHI_API_BASE_URL: '' }
+    await run('npm', ['run', 'build'], demoEnv)
+    await run('npm', ['test'], demoEnv)
+    await productSuite('製品モード（固定応答）', binary, { ...env, MIWATASHI_EXECUTION_ADAPTER: 'fixture' },
+      ['verify-eval-source-pin', 'verify-run-workflow'])
+    await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
+      ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
+    }, ['verify-dynamic-plan', 'verify-replan-progress'])
+  }
   await productSuite('製品モード（固定 App Server：ナレッジ・Agent・MCP）', binary, {
     ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('external-citations-app-server.py'),
     MIWATASHI_KNOWLEDGE_MCP_BINDINGS: JSON.stringify([{ projectId: 'cis', refKey: 'synthetic-readonly', command: fixture('knowledge-mcp.py') }]),
@@ -160,7 +165,7 @@ try {
       projectId: 'cis', assetReleaseId: 77101, tool: 'check_metadata', command: fixture('run-readonly-mcp.py'), readOnly: true, sendObjective: true,
     }]),
     MIWATASHI_VERIFY_EXTERNAL_EXECUTION: '1',
-  }, ['verify-knowledge-mcp', 'verify-agent-profile', 'verify-run-readonly-mcp'])
+  }, cisOnly ? ['verify-cis-simulation'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-agent-profile', 'verify-run-readonly-mcp'])
   console.log('\n合成データによる製品受入が完了しました。実モデル・企業環境への接続はしていません。')
 } catch (error) {
   console.error(error.message)
