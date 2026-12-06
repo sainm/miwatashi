@@ -5,7 +5,10 @@ info:
   description: 調査 Run、ローカル資料、実行と所見、プロジェクト登録、エンジンと資産、会話、市場、申請と審査、Evals、知識連携の HTTP 契約。
 servers:
   - url: http://127.0.0.1:4320
-    description: ローカル API
+    description: ローカル API。shared モードではヘルスチェック以外に、事前登録利用者の Bearer 認証が必須。ローカル開発モードでは認証情報を送らない。
+security:
+  - SharedIdentity: []
+  - {}
 tags:
   - name: health
   - name: runs
@@ -25,6 +28,7 @@ paths:
     get:
       tags: [health]
       operationId: getHealth
+      security: []
       summary: 稼働確認
       responses:
         '200':
@@ -1564,10 +1568,12 @@ paths:
     get:
       tags: [runs]
       operationId: getRunReport
-      summary: 報告の取得
+      summary: 単一実行の報告を取得
+      description: 指定なしは現在の最新実行。過去の実行は読み取り・出力のみ。所見がない終了結果は調査記録として取得できる。
       parameters:
         - $ref: '#/components/parameters/RunIdPath'
         - $ref: '#/components/parameters/ProjectIdQuery'
+        - {name: executionId, in: query, required: false, schema: {type: integer, minimum: 1}}
       responses:
         '200':
           description: 報告
@@ -2786,6 +2792,11 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 components:
+  securitySchemes:
+    SharedIdentity:
+      type: http
+      scheme: bearer
+      description: shared モード専用。ローカルで事前に対応付けた非 JWT トークン。
   parameters:
     ProjectIdQuery:
       name: projectId
@@ -3063,7 +3074,7 @@ components:
           type: string
     Run:
       type: object
-      required: [id, projectId, title, objective, createdAt]
+      required: [id, projectId, title, objective, createdAt, designDiff]
       properties:
         id:
           type: integer
@@ -3079,6 +3090,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        designDiff:
+          oneOf:
+            - $ref: '#/components/schemas/LocalSource'
+            - type: 'null'
+          description: 作成時に固定した差分資料版。既存の調査に暗黙の関連付けは行わない。
     CreateRunRequest:
       type: object
       required: [projectId, requestId, title, objective]
@@ -3095,6 +3111,13 @@ components:
           type: string
           minLength: 1
           maxLength: 4000
+        designDiff:
+          type: object
+          required: [name, content]
+          properties:
+            name: {type: string, description: 'diff、patch、txt、md のファイル名'}
+            content: {type: string, description: 'UTF-8 の差分本文。256 KiB 以下、1 行 4000 文字以下。'}
+          description: 調査作成と同じトランザクションで資料版と根拠を保存する。
     NoteRequest:
       type: object
       required: [requestId, text]
@@ -3361,7 +3384,7 @@ components:
         sourceIds:
           type: array
           maxItems: 32
-          description: 省略は受付時点の最新版、空配列は資料なし。
+          description: 調査に固定差分があれば省略時はその版のみ。固定差分のない調査では受付時点の最新版。空配列は資料なし。
           items:
             type: integer
             minimum: 1
@@ -4174,7 +4197,7 @@ components:
           maxLength: 2000
     RunReport:
       type: object
-      required: [runId, generatedAt, findings, candidates, assessments]
+      required: [runId, generatedAt, execution, outcomeOnly, findings, candidates, assessments]
       properties:
         runId:
           type: integer
@@ -4182,6 +4205,28 @@ components:
         generatedAt:
           type: string
           format: date-time
+        outcomeOnly:
+          type: boolean
+          description: 所見のない調査記録。正式ナレッジへの申請には使用できない。
+        execution:
+          type: object
+          required: [id, status, resultKind, failureCode, adapter, adapterVersion, engineReleaseId, profileVersionId, externalSnapshotId, sourceIds, details]
+          properties:
+            id: {type: integer, minimum: 1}
+            status: {type: string}
+            resultKind: {type: [string, 'null']}
+            failureCode: {type: [string, 'null']}
+            adapter: {type: string}
+            adapterVersion: {type: string}
+            engineReleaseId: {type: [integer, 'null']}
+            profileVersionId: {type: [integer, 'null']}
+            externalSnapshotId: {type: [integer, 'null']}
+            sourceIds:
+              type: array
+              items: {type: integer, minimum: 1}
+            details:
+              type: [object, 'null']
+              additionalProperties: true
         objective:
           type: string
         findings:
@@ -4241,6 +4286,10 @@ components:
         revision:
           type: [integer, 'null']
           minimum: 1
+        executionId:
+          type: integer
+          minimum: 1
+          description: 画面に表示した最新実行 ID。新しい実行へ変わっていれば 409。
     RunReviewSubmission:
       type: object
       required: [id, runId, archiveId, state]

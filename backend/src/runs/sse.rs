@@ -37,10 +37,11 @@ pub async fn run_events(
     let (sender, receiver) = mpsc::channel::<Result<Event, Infallible>>(64);
     let notify = store.subscribe();
     let project_id = query.project_id;
+    let subject = crate::identity::subject();
     tokio::spawn(async move {
         loop {
             // A long-lived stream must not keep reading after project access is removed.
-            match store.member_roles(&project_id).await {
+            match store.member_roles_for(&project_id, &subject).await {
                 Ok(Some(roles)) if crate::support::permitted(&roles, &crate::support::READ_ROLES) => {}
                 _ => return,
             }

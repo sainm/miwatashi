@@ -356,14 +356,29 @@ async fn insert_confirmed_finding(harness: &Harness, run_id: i64) {
     .fetch_one(harness.store.pool())
     .await
     .expect("execution");
-    sqlx::query(
-        "INSERT INTO run_findings (run_id, execution_id, target_json, impact_state, rationale, open_questions_json, review_state, revision, confirmed_at, confirm_request_id) VALUES ($1, $2, '{\"name\":\"受付\"}'::jsonb, 'impact', '根拠に基づく影響', '[]'::jsonb, 'confirmed', 1, now(), 'confirm-1')",
+    let finding_id: i64 = sqlx::query_scalar(
+        "INSERT INTO run_findings (run_id, execution_id, target_json, impact_state, rationale, open_questions_json, review_state, revision, confirmed_at, confirm_request_id) VALUES ($1, $2, '{\"name\":\"受付\"}'::jsonb, 'impact', '根拠に基づく影響', '[]'::jsonb, 'confirmed', 1, now(), 'confirm-1') RETURNING id",
     )
     .bind(run_id)
     .bind(execution_id)
-    .execute(harness.store.pool())
+    .fetch_one(harness.store.pool())
     .await
     .expect("finding");
+    let project: String = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = $1")
+        .bind(run_id).fetch_one(harness.store.pool()).await.expect("project");
+    let source = match harness.store.import_source(&project, "confirmed-evidence.md", "受付の根拠（合成資料）")
+        .await.expect("fixture source") {
+        crate::runs::WriteOutcome::Created(source) | crate::runs::WriteOutcome::Existing(source) => source,
+        _ => panic!("missing source"),
+    };
+    let event = match harness.store.add_evidence(&project, run_id, source.id, 1).await.expect("fixture evidence") {
+        crate::runs::WriteOutcome::Created(event) | crate::runs::WriteOutcome::Existing(event) => event,
+        _ => panic!("missing evidence"),
+    };
+    sqlx::query("INSERT INTO execution_sources (execution_id, source_id) VALUES ($1, $2)")
+        .bind(execution_id).bind(source.id).execute(harness.store.pool()).await.expect("pin evidence source");
+    sqlx::query("INSERT INTO finding_evidence (run_id, finding_id, evidence_sequence) VALUES ($1, $2, $3)")
+        .bind(run_id).bind(finding_id).bind(event.sequence).execute(harness.store.pool()).await.expect("link evidence");
 }
 
 async fn cleanup(harness: &Harness, project_id: &str) {
@@ -2914,4 +2929,113 @@ async fn seed_readonly_mcp_browser_fixture() {
          OVERRIDING SYSTEM VALUE VALUES (77101, $1, 1, 1, 'synthetic-fixture', $2)
          ON CONFLICT (asset_id, release_no) DO NOTHING",
     ).bind(asset).bind(draft).execute(harness.store.pool()).await.unwrap();
+}
+
+#[tokio::test]
+async fn shared_identity_separates_real_subject_records_on_isolated_fixture() {
+    let h = harness().await;
+    let alice = unique_id("identity-a");
+    let bob = unique_id("identity-b");
+    let unregistered = unique_id("identity-unknown");
+    for user in [&alice, &bob] {
+        sqlx::query("INSERT INTO subjects (id, kind, display_name) VALUES ($1, 'user', $1)")
+            .bind(user).execute(h.store.pool()).await.expect("provision test identity");
+    }
+    let tokens = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+    let profiles = json!([
+      {"subjectId": alice, "tokenSha256": crate::registry::hash::sha256_hex(tokens[0].as_bytes())},
+      {"subjectId": bob, "tokenSha256": crate::registry::hash::sha256_hex(tokens[1].as_bytes())},
+      {"subjectId": unregistered, "tokenSha256": crate::registry::hash::sha256_hex(tokens[2].as_bytes())}
+    ]);
+    let identity = crate::identity::Identity::shared(h.store.pool().clone(), &profiles.to_string()).expect("identity configuration");
+    assert!(crate::identity::Identity::shared(h.store.pool().clone(), "[]").is_err());
+    assert!(crate::identity::Identity::shared(h.store.pool().clone(),
+        &json!([{"subjectId": "local-user", "tokenSha256": "0".repeat(64)}]).to_string()
+    ).is_err());
+
+    let app = identity.protect(full_router(AppState { store: h.store.clone(), adapter: None }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let test_server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    async fn request(address: SocketAddr, method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> (u16, Value) {
+        let payload = body.map(|value| value.to_string()).unwrap_or_default();
+        let auth = token.map(|v| format!("Authorization: Bearer {v}\r\n")).unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("read");
+        let (head, raw) = split_response(&response);
+        assert!(head.to_ascii_lowercase().contains("cache-control: no-store"));
+        let status = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+    }
+    let at = Some(tokens[0].as_str());
+    let bt = Some(tokens[1].as_str());
+    let project = unique_id("identity-project");
+    let seed_project = json!({"projectId": project, "requestId": unique_id("create"), "displayName": "Shared fixture"});
+    for credential in [None, Some(tokens[2].as_str()), Some("not-configured")] {
+        let (status, body) = request(address, "GET", "/api/projects", None, credential).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["code"], "session_required");
+    }
+    assert_eq!(request(address, "GET", "/api/market/releases", None, None).await.0, 401);
+    assert_eq!(request(address, "POST", "/api/projects", Some(seed_project), at).await.0, 201);
+    let (_, owner_projects) = request(address, "GET", "/api/projects", None, at).await;
+    let (_, outside_projects) = request(address, "GET", "/api/projects", None, bt).await;
+    assert!(owner_projects.as_array().unwrap().iter().any(|item| item["id"] == project.as_str()), "{owner_projects}");
+    assert_eq!(outside_projects, json!([]));
+    let (status, run) = request(address, "POST", "/api/runs", Some(json!({
+        "projectId": project, "requestId": unique_id("run"), "title":"Shared fixture run", "objective":"Read-only isolation"
+    })), at).await;
+    assert_eq!(status, 201, "{run}");
+    let run_id = run["id"].as_i64().unwrap();
+    let endpoint = format!("/api/runs/{run_id}?projectId={project}");
+    assert_eq!(request(address, "GET", &endpoint, None, bt).await.0, 404);
+    let members = format!("/api/projects/{project}/members");
+    assert_eq!(request(address, "POST", &members, Some(json!({
+        "requestId": unique_id("grant"), "subjectId": bob, "role": "reader"
+    })), at).await.0, 201);
+    assert_eq!(request(address, "GET", &endpoint, None, bt).await.0, 200);
+    let note_path = format!("/api/runs/{run_id}/notes?projectId={project}");
+    assert_eq!(request(address, "POST", &note_path, Some(json!({"requestId": "reader-note", "text": "fixture"})), bt).await.0, 403);
+    let mut versions = Vec::new();
+    for text in ["fixture limit 20", "fixture limit 30"] {
+        let (status, source) = request(address, "POST", "/api/local-sources", Some(json!({
+            "projectId": project, "name": "identity-review.diff", "content": text,
+        })), at).await;
+        assert_eq!(status, 201, "{source}");
+        versions.push(source["id"].as_i64().unwrap());
+    }
+    let (status, candidate) = request(address, "POST", &format!("/api/runs/{run_id}/candidates?projectId={project}"),
+        Some(json!({"requestId":"candidate", "kind":"technical_asset", "target":{"label":"fixture"},
+            "impactState":"impact", "rationale":"example only"})), at).await;
+    assert_eq!(status, 201, "{candidate}");
+    assert_eq!(request(address, "POST", &format!("/api/runs/{run_id}/evidence?projectId={project}"),
+        Some(json!({"sourceId":versions[1], "line":1})), at).await.0, 201);
+    let review_path = format!("/api/runs/{run_id}/change-reviews?projectId={project}");
+    let review = json!({"beforeId":versions[0], "afterId":versions[1], "sourceId":versions[1], "sourceLine":1,
+        "candidateId":candidate["id"], "candidateRevision":1, "decision":"confirmed", "reason":"fixture review"});
+    assert_eq!(request(address, "POST", &review_path, Some(review.clone()), bt).await.0, 403);
+    assert_eq!(request(address, "POST", &members, Some(json!({
+        "requestId": unique_id("grant"), "subjectId": bob, "role": "reviewer"
+    })), at).await.0, 201);
+    let (status, recorded) = request(address, "POST", &review_path, Some(review), bt).await;
+    assert_eq!(status, 200, "{recorded}");
+    assert_eq!(recorded["reviewerId"], bob);
+    // Preferences are tied to the authenticated actor, not the developer default.
+    let (status, changed) = request(address, "PUT", "/api/preferences", Some(json!({
+        "revision": 1, "density": "compact", "language": "ja", "displayName": "Alice fixture",
+    })), at).await;
+    assert_eq!(status, 200, "{changed}");
+    let (status, other_preferences) = request(address, "GET", "/api/preferences", None, bt).await;
+    assert_eq!(status, 200, "{other_preferences}");
+    assert_ne!(other_preferences["displayName"], changed["displayName"]);
+    sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND subject_id = $2")
+        .bind(&project).bind(&bob).execute(h.store.pool()).await.expect("revoke fixture membership");
+    assert_eq!(request(address, "GET", &endpoint, None, bt).await.0, 404);
+    test_server.abort();
 }

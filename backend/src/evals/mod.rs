@@ -25,7 +25,7 @@ use models::{
 use store::{CaseOutcome, CaseVersionOutcome, RunOutcome};
 
 async fn authorize(state: &AppState, project_id: &str, accepted: &[&str]) -> Result<(), EvalsError> {
-    let Some(roles) = store::member_roles(state.store.pool(), support::SUBJECT_ID, project_id).await? else {
+    let Some(roles) = store::member_roles(state.store.pool(), &crate::identity::subject(), project_id).await? else {
         return Err(support::not_found("プロジェクトが見つかりません。").into());
     };
     if support::permitted(&roles, accepted) {
@@ -57,7 +57,7 @@ async fn create_case(
     let request_hash = support::content_hash(&json!({ "key": request.key }));
     match store::create_case(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -118,7 +118,7 @@ async fn create_case_version(
     }));
     match store::create_case_version(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         case_id,
         &request.request_id,
@@ -191,7 +191,7 @@ async fn create_run(
     let request_hash = support::content_hash(&canonical);
     run_response(store::create_run(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -227,7 +227,7 @@ async fn replay_run(
     // Some(empty) is intentional: do not look up current sources when the original had none.
     run_response(store::create_run(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,

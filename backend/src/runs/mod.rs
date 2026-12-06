@@ -54,6 +54,8 @@ struct RunBody {
     project_id: String,
     title: String,
     objective: String,
+    #[serde(rename = "designDiff")]
+    design_diff: Option<SourceBody>,
     #[serde(rename = "createdAt")]
     created_at: String,
 }
@@ -65,6 +67,7 @@ impl From<RunRecord> for RunBody {
             project_id: record.project_id,
             title: record.title,
             objective: record.objective,
+            design_diff: record.design_diff.map(SourceBody::from),
             created_at: timestamp(record.created_at),
         }
     }
@@ -185,6 +188,14 @@ struct CreateRunRequest {
     request_id: String,
     title: String,
     objective: String,
+    #[serde(rename = "designDiff", default)]
+    design_diff: Option<DesignDiffRequest>,
+}
+
+#[derive(Deserialize)]
+struct DesignDiffRequest {
+    name: String,
+    content: String,
 }
 
 #[derive(Deserialize)]
@@ -259,9 +270,13 @@ async fn create_run(
     validate_identifier(&request.request_id, "requestId")?;
     validate_length(&request.title, 160, "件名")?;
     validate_length(&request.objective, 4000, "目的")?;
+    let diff = request.design_diff.as_ref().map(|diff| (diff.name.as_str(), diff.content.as_str()));
+    if let Some((name, content)) = diff {
+        sources::validate_design_diff(name, content).map_err(ApiError::bad_request)?;
+    }
     match state
         .store
-        .create_run(&request.project_id, &request.request_id, &request.title, &request.objective)
+        .create_run_with_diff(&request.project_id, &request.request_id, &request.title, &request.objective, diff)
         .await?
     {
         WriteOutcome::Created(run) => Ok((StatusCode::CREATED, Json(RunBody::from(run)))),

@@ -1,6 +1,7 @@
 mod assets;
 mod conversations;
 mod evals;
+mod identity;
 mod knowledge;
 mod market;
 mod registry;
@@ -33,6 +34,7 @@ async fn main() -> io::Result<()> {
     let store = runs::Store::connect(&database_url)
         .await
         .map_err(|error| io::Error::other(format!("PostgreSQL に接続できません: {error}")))?;
+    let identity = identity::Identity::from_env(store.pool().clone())?;
     store
         .initialize()
         .await
@@ -44,8 +46,7 @@ async fn main() -> io::Result<()> {
     conversations::spawn_worker(state.clone());
     assets::spawn_worker(state.clone());
     let listener = TcpListener::bind(LOCAL_API_ADDR).await?;
-    let api = Router::new()
-        .route("/api/health", get(health))
+    let protected = Router::new()
         .merge(runs::router(state.clone()))
         .merge(registry::router(state.clone()))
         .merge(assets::router(state.clone()))
@@ -53,6 +54,7 @@ async fn main() -> io::Result<()> {
         .merge(conversations::router(state.clone()))
         .merge(knowledge::router(state.clone()))
         .merge(evals::router(state));
+    let api = Router::new().route("/api/health", get(health)).merge(identity.protect(protected));
 
     println!("Investigation API: http://{}", listener.local_addr()?);
     axum::serve(listener, api)

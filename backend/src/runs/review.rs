@@ -89,6 +89,8 @@ pub struct CreateArchiveRequest {
     request_id: String,
     #[serde(default)]
     revision: Option<i32>,
+    #[serde(rename = "executionId", default)]
+    execution_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +143,14 @@ pub async fn create_archive(
         support::validate_revision(revision)?;
     }
     support::authorize_run(&state, &query.project_id, &support::INVESTIGATOR_ROLES).await?;
-    let report = match state.store.run_report(&query.project_id, run_id).await? {
+    if let Some(id) = request.execution_id { validate_positive(id, "実行 ID")?; }
+    let mut request_spec = json!({ "revision": request.revision });
+    if let Some(id) = request.execution_id { request_spec["executionId"] = json!(id); }
+    let request_hash = support::content_hash(&request_spec);
+    if let Some(outcome) = state.store.replay_archive(&query.project_id, run_id, &request.request_id, &request_hash).await? {
+        return archive_response(outcome);
+    }
+    let report = match state.store.run_report(&query.project_id, run_id, None).await? {
         ReportOutcome::Ready(record) => {
             serde_json::to_value(ReportBody::from(record)).map_err(|error| {
                 eprintln!("report serialization failure: {error}");
@@ -151,13 +160,15 @@ pub async fn create_archive(
         ReportOutcome::Missing => return Err(support::not_found("Run が見つかりません。")),
         ReportOutcome::Unconfirmed => {
             return Err(support::invalid_transition(
-                "確認済みの所見がないためアーカイブできません。",
+                "最新の実行が終了していないか、確認待ちの所見があるため、アーカイブできません。",
             ));
         }
     };
     let content_hash = support::content_hash(&report);
-    let request_hash = support::content_hash(&json!({ "revision": request.revision }));
-    match state
+    if request.execution_id.is_some() && request.execution_id != report["execution"]["id"].as_i64() {
+        return archive_response(ArchiveOutcome::ExecutionChanged);
+    }
+    let outcome = state
         .store
         .create_archive(
             &query.project_id,
@@ -168,8 +179,12 @@ pub async fn create_archive(
             &report,
             &content_hash,
         )
-        .await?
-    {
+        .await?;
+    archive_response(outcome)
+}
+
+fn archive_response(outcome: ArchiveOutcome) -> Result<(StatusCode, Json<ArchiveBody>), ApiError> {
+    match outcome {
         ArchiveOutcome::Created(record) | ArchiveOutcome::Existing(record) => {
             Ok((StatusCode::CREATED, Json(ArchiveBody::from(record))))
         }
@@ -177,6 +192,7 @@ pub async fn create_archive(
             Err(support::request_conflict("同じ requestId で異なる内容が送信されました。"))
         }
         ArchiveOutcome::RevisionConflict => Err(support::revision_conflict()),
+        ArchiveOutcome::ExecutionChanged => Err(ApiError::conflict("最新の調査実行が変わりました。再読み込みして対象を確認してください。").with_code("revision_conflict")),
         ArchiveOutcome::Missing => Err(support::not_found("Run が見つかりません。")),
     }
 }
@@ -217,6 +233,7 @@ pub async fn create_submission(
         SubmissionOutcome::Open => Err(support::request_conflict(
             "このアーカイブには進行中または承認済みの申請が既にあります。",
         )),
+        SubmissionOutcome::Ineligible => Err(support::invalid_transition("実行結果のみの記録や、複数の実行を含む旧版は知識登録審査に申請できません。")),
         SubmissionOutcome::Missing => Err(support::not_found("Run またはアーカイブが見つかりません。")),
     }
 }

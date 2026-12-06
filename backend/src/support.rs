@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::registry::hash;
 use crate::runs::ApiError;
 
+#[cfg(test)]
 pub const SUBJECT_ID: &str = "local-user";
 pub const READ_ROLES: [&str; 5] = ["reader", "investigator", "author", "reviewer", "admin"];
 pub const INVESTIGATOR_ROLES: [&str; 1] = ["investigator"];
@@ -142,7 +143,7 @@ pub fn permitted(roles: &[String], accepted: &[&str]) -> bool {
 }
 
 pub async fn authorize_run(state: &crate::runs::AppState, project_id: &str, accepted: &[&str]) -> Result<(), ApiError> {
-    let Some(roles) = state.store.member_roles(project_id).await? else {
+    let Some(roles) = state.store.member_roles_for(project_id, &crate::identity::subject()).await? else {
         return Err(not_found("プロジェクトが見つかりません。"));
     };
     if permitted(&roles, accepted) {

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::execution::FindingBody;
 use super::workflow_store::{
     AssessmentOutcome, AssessmentRecord, CandidateOutcome, CandidatePatchOutcome, CandidateRecord, ContextOutcome,
-    ContextRecord, ExternalEvidenceRecord, ReportOutcome, ReportRecord,
+    ContextRecord, ExternalEvidenceRecord, ReportExecution, ReportOutcome, ReportRecord,
 };
 use super::{ApiError, AppState, EventBody, ProjectQuery, SourceBody, timestamp, validate_identifier, validate_positive};
 use crate::support;
@@ -150,6 +150,9 @@ impl From<ExternalEvidenceRecord> for ExternalEvidenceBody {
 
 #[derive(Serialize)]
 pub struct ReportBody {
+    execution: ReportExecution,
+    #[serde(rename = "outcomeOnly")]
+    outcome_only: bool,
     #[serde(rename = "runId")]
     run_id: i64,
     #[serde(rename = "generatedAt")]
@@ -168,6 +171,8 @@ pub struct ReportBody {
 impl From<ReportRecord> for ReportBody {
     fn from(record: ReportRecord) -> Self {
         Self {
+            execution: record.execution,
+            outcome_only: record.outcome_only,
             run_id: record.run_id,
             generated_at: timestamp(Utc::now()),
             objective: record.objective,
@@ -437,19 +442,27 @@ pub async fn put_assessment(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportQuery {
+    project_id: String,
+    execution_id: Option<i64>,
+}
+
 pub async fn get_report(
     State(state): State<AppState>,
     Path(run_id): Path<i64>,
-    Query(query): Query<ProjectQuery>,
+    Query(query): Query<ReportQuery>,
 ) -> Result<Json<ReportBody>, ApiError> {
     validate_identifier(&query.project_id, "projectId")?;
     validate_positive(run_id, "Run ID")?;
+    if let Some(id) = query.execution_id { validate_positive(id, "実行 ID")?; }
     authorize(&state, &query.project_id).await?;
-    match state.store.run_report(&query.project_id, run_id).await? {
+    match state.store.run_report(&query.project_id, run_id, query.execution_id).await? {
         ReportOutcome::Ready(record) => Ok(Json(ReportBody::from(record))),
-        ReportOutcome::Missing => Err(support::not_found("Run が見つかりません。")),
+        ReportOutcome::Missing => Err(support::not_found("Run または実行が見つかりません。")),
         ReportOutcome::Unconfirmed => Err(support::invalid_transition(
-            "確認済みの所見がないため報告を作成できません。",
+            "対象の実行が終了していないか、確認待ちの所見があるため、報告を作成できません。",
         )),
     }
 }

@@ -33,6 +33,7 @@ export const runSchema = z.object({
   projectId: identifier,
   title: z.string(),
   objective: z.string(),
+  designDiff: z.object({ id: positiveInteger, name: z.string(), importedAt: timestamp }).nullable(),
   createdAt: timestamp,
 })
 
@@ -654,6 +655,15 @@ export type RunAssessment = z.infer<typeof runAssessmentSchema>
 export const runReportSchema = z.object({
   runId: z.number().int().positive(),
   objective: z.string(),
+  generatedAt: timestamp.optional(),
+  outcomeOnly: z.boolean().optional(),
+  execution: z.object({
+    id: positiveInteger, status: executionStatusSchema, resultKind: executionResultKindSchema.nullable(),
+    failureCode: z.string().nullable(), adapter: z.string(), adapterVersion: z.string(),
+    engineReleaseId: positiveInteger.nullable(), profileVersionId: positiveInteger.nullable(),
+    externalSnapshotId: positiveInteger.nullable(), sourceIds: z.array(positiveInteger),
+    details: z.object({ openQuestions: z.array(z.string()).optional(), examinedScopes: z.array(z.string()).optional() }).nullable(),
+  }).optional(),
   externalEvidence: z.array(runExternalEvidenceSchema.extend({ snapshotKey: z.string() })),
   findings: z.array(findingSchema),
   evidence: z.array(runEventSchema).optional(),

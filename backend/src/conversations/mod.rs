@@ -25,7 +25,7 @@ const MESSAGE_MODES: [&str; 2] = ["question", "investigation"];
 const DENSITIES: [&str; 2] = ["comfortable", "compact"];
 
 async fn authorize(state: &AppState, project_id: &str, accepted: &[&str]) -> Result<(), ConversationsError> {
-    let Some(roles) = store::member_roles(state.store.pool(), support::SUBJECT_ID, project_id).await? else {
+    let Some(roles) = store::member_roles(state.store.pool(), &crate::identity::subject(), project_id).await? else {
         return Err(support::not_found("プロジェクトが見つかりません。").into());
     };
     if support::permitted(&roles, accepted) {
@@ -57,7 +57,7 @@ async fn create_thread(
     let request_hash = support::content_hash(&json!({ "title": request.title }));
     match store::create_thread(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -124,7 +124,7 @@ async fn create_message(
 }
 
 async fn get_preferences(State(state): State<AppState>) -> Result<Json<PreferencesBody>, ConversationsError> {
-    let record = store::get_preferences(state.store.pool(), support::SUBJECT_ID).await?;
+    let record = store::get_preferences(state.store.pool(), &crate::identity::subject()).await?;
     Ok(Json(PreferencesBody::from(record)))
 }
 
@@ -140,7 +140,7 @@ async fn update_preferences(
     }
     match store::update_preferences(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         request.revision,
         &request.density,
         &request.language,

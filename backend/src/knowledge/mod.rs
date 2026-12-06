@@ -33,7 +33,7 @@ struct SubmissionQuery {
 }
 
 async fn authorize(state: &AppState, project_id: &str, accepted: &[&str]) -> Result<(), KnowledgeError> {
-    let Some(roles) = store::member_roles(state.store.pool(), support::SUBJECT_ID, project_id).await? else {
+    let Some(roles) = store::member_roles(state.store.pool(), &crate::identity::subject(), project_id).await? else {
         return Err(support::not_found("プロジェクトが見つかりません。").into());
     };
     if support::permitted(&roles, accepted) {
@@ -71,7 +71,7 @@ async fn create_connection(
     }));
     match store::create_connection(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &payload,
@@ -117,7 +117,7 @@ async fn create_snapshot(
     let payload = support::canonical(&json!({ "snapshotKey": request.snapshot_key }));
     match store::create_snapshot(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         connection_id,
         &request.request_id,
@@ -313,7 +313,7 @@ async fn create_submission(
     let payload = support::canonical(&json!({ "runId": request.run_id, "reason": request.reason }));
     match store::create_submission(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &payload,
@@ -349,7 +349,7 @@ async fn decide_submission(
     }));
     match store::decide_submission(
         state.store.pool(),
-        support::SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         submission_id,
         &request.request_id,

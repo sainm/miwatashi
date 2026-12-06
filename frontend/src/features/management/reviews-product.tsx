@@ -5,18 +5,19 @@ import {
   createRunReviewSubmission,
   decideRunReviewSubmission,
   listProjectReviewSubmissions,
+  listExecutions,
   listRunArchives,
   listRuns,
 } from '../../api/client'
 import { describeApiError } from '../../api/errors'
 import { runReportSchema } from '../../api/schemas'
-import type { Run, RunArchive, RunReviewSubmission, SubmissionState } from '../../api/schemas'
+import type { Execution, Run, RunArchive, RunReviewSubmission, SubmissionState } from '../../api/schemas'
 import { useRoute } from '../../app/store'
 import { useProductProjects } from '../../app/product-projects'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel } from '../../ui/components'
 
-import { ArchivePreview, missingArchiveEvidence } from './archive-preview'
+import { ArchivePreview, ineligibleArchive, missingArchiveEvidence } from './archive-preview'
 
 const title = 'レビュー・申請'
 const description = '調査の報告をアーカイブし、明示的に提出した申請を人が審査します。'
@@ -31,6 +32,7 @@ export function ReviewsProduct() {
   const requestedRun = Number(query.get('run'))
   const [runId, setRunId] = useState<number | null>(requestedRun || null)
   const [archives, setArchives] = useState<RunArchive[]>([])
+  const [archiveExecution, setArchiveExecution] = useState<Execution>()
   const [submissions, setSubmissions] = useState<RunReviewSubmission[]>([])
   const [allSubmissions, setAllSubmissions] = useState<RunReviewSubmission[]>([])
   const [filter, setFilter] = useState<'' | SubmissionState>('')
@@ -76,13 +78,19 @@ export function ReviewsProduct() {
   }, [projectId, filter, token])
 
   useEffect(() => {
+    setArchiveExecution(undefined)
     if (!projectId || runId === null) { setArchives([]); return }
     const controller = new AbortController()
     setArchives([])
     void (async () => {
       try {
-        const list = await listRunArchives(projectId, runId, controller.signal)
-        if (!controller.signal.aborted) setArchives(list)
+        const [list, executions] = await Promise.all([
+          listRunArchives(projectId, runId, controller.signal), listExecutions(projectId, runId, controller.signal),
+        ])
+        if (!controller.signal.aborted) {
+          setArchives(list)
+          setArchiveExecution([...executions].sort((a, b) => b.id - a.id)[0])
+        }
       } catch (cause) {
         if (!controller.signal.aborted) setActionError(describeApiError(cause))
       }
@@ -139,10 +147,10 @@ export function ReviewsProduct() {
   }
 
   function archive() {
-    if (!projectId || runId === null) return
+    if (!projectId || runId === null || !archiveExecution) return
     void run('archive', async () => {
       // 次の版番号を期待値として送り、別の操作と重なったら 409 で気づけるようにする。
-      const result = await createRunArchive(projectId, runId, { revision: archives.length + 1 })
+      const result = await createRunArchive(projectId, runId, { revision: archives.length + 1, executionId: archiveExecution.id })
       setNotice(`報告をアーカイブしました（revision ${result.data.revision}）。`)
       setToken(current => current + 1)
     })
@@ -211,7 +219,7 @@ export function ReviewsProduct() {
           </tbody></table></div> : <Empty title="登録申請はありません">{filter ? 'この状態の申請はありません。' : 'アーカイブした報告から「審査を申請」してください。'}</Empty>}
         </Panel>
         <Panel title="報告をアーカイブ" icon={Archive} action={
-          <Button icon={Archive} disabled={pending !== '' || runId === null} onClick={archive}>報告をアーカイブ</Button>
+          <Button icon={Archive} disabled={pending !== '' || runId === null || !archiveExecution || !['succeeded', 'cancelled', 'failed'].includes(archiveExecution.status)} onClick={archive}>報告をアーカイブ</Button>
         }>
           <div className="toolbar">
             <label className="field"><span>対象の調査</span>
@@ -220,25 +228,31 @@ export function ReviewsProduct() {
               </select>
             </label>
           </div>
+          <div className="panel-body">対象は最新の実行{archiveExecution ? ` #${archiveExecution.id}` : '（なし）'}です。実行結果だけの記録は保存できますが、知識登録の審査には使えません。</div>
           {archives.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>版</th><th>内容ハッシュ</th><th>アーカイブ日時</th><th>操作</th></tr></thead><tbody>
-            {archives.map(item => <tr key={item.id}>
-              <td><strong>revision {item.revision}</strong><small className="block muted">アーカイブ {item.id} ／ {item.archivedBy ?? '—'}</small></td>
+            {archives.map(item => {
+              const parsed = runReportSchema.safeParse(item.report)
+              const canSubmit = parsed.success && !ineligibleArchive(parsed.data)
+              return <tr key={item.id}>
+              <td><strong>revision {item.revision}</strong><small className="block muted">アーカイブ {item.id} ／ {item.archivedBy ?? '—'}
+                {parsed.success && parsed.data.execution && ` ／ 実行 #${parsed.data.execution.id}`}</small></td>
               <td><code className="mono">{item.contentHash.slice(0, 12)}…</code></td>
               <td><small className="muted">{formatDateTime(item.archivedAt)}</small></td>
               <td>
                 <Button onClick={() => setPreview(item)}>固定版を見る</Button>
                 {openFor(item.id)
                   ? <Badge tone={stateTone[openFor(item.id)!.state]}>{stateLabel[openFor(item.id)!.state]}</Badge>
-                  : <Button icon={Send} disabled={pending !== ''} onClick={() => { setApplyTo(item); setReason('') }}>審査を申請</Button>}
+                  : canSubmit ? <Button icon={Send} disabled={pending !== ''} onClick={() => { setApplyTo(item); setReason('') }}>審査を申請</Button>
+                    : <Badge tone="neutral">審査対象外</Badge>}
               </td>
-            </tr>)}
-          </tbody></table></div> : <div className="panel-body"><Notice>この調査にはアーカイブがありません。確認済みの所見がないとアーカイブできません。</Notice></div>}
+            </tr>})}
+          </tbody></table></div> : <div className="panel-body"><Notice>この調査にはアーカイブがありません。</Notice></div>}
         </Panel>
       </div>
       <aside className="side-stack">
         <Panel title="申請と審査の流れ" icon={ClipboardCheck}><div className="panel-body">
           <ol>
-            <li>確認済みの所見を含む報告をアーカイブする（所見が未確認なら 422）。</li>
+            <li>最新の実行の所見を確認して報告をアーカイブする。実行結果のみの記録は申請できない。</li>
             <li>アーカイブごとに申請理由付きで申請する（進行中・承認済みの申請があると 409）。</li>
             <li>審査者が承認または差し戻しを記録する。</li>
           </ol>

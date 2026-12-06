@@ -413,6 +413,7 @@ pub async fn list_releases(
     pool: &PgPool,
     category: Option<&str>,
     query: Option<&str>,
+    subject: Option<&str>,
 ) -> Result<Vec<MarketReleaseRecord>, sqlx::Error> {
     let pattern = query.map(|text| format!("%{}%", escape_like(text)));
     let rows = sqlx::query(&format!(
@@ -420,6 +421,7 @@ pub async fn list_releases(
          JOIN market_packages p ON p.id = r.package_id \
          JOIN market_submissions s ON s.id = r.submission_id \
          WHERE s.state = 'approved' \
+           AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.project_id AND m.subject_id = $3)) \
            AND ($1::text IS NULL OR p.category = $1) \
            AND ($2::text IS NULL OR p.name ILIKE $2 ESCAPE '\\' OR COALESCE(p.draft_json->>'summary', '') ILIKE $2 ESCAPE '\\') \
          ORDER BY r.published_at DESC, r.id DESC \
@@ -427,6 +429,7 @@ pub async fn list_releases(
     ))
     .bind(category)
     .bind(pattern.as_deref())
+    .bind(subject)
     .fetch_all(pool)
     .await?;
     let ids: Vec<i64> = rows.iter().map(|row| row.get::<i64, _>("id")).collect();
@@ -439,6 +442,16 @@ pub async fn list_releases(
             record
         })
         .collect())
+}
+
+pub async fn can_see_release(pool: &PgPool, subject: &str, release_id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM market_releases r
+         JOIN market_submissions s ON s.id = r.submission_id
+         JOIN market_packages p ON p.id = r.package_id
+         JOIN project_members m ON m.project_id = p.project_id
+         WHERE r.id = $1 AND s.state = 'approved' AND m.subject_id = $2)"
+    ).bind(release_id).bind(subject).fetch_one(pool).await
 }
 
 pub async fn list_grants(pool: &PgPool, project_id: &str) -> Result<Vec<PluginGrantRecord>, sqlx::Error> {

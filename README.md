@@ -13,6 +13,30 @@ npm run dev
 
 起動先は `http://127.0.0.1:4319`、API 確認先は `http://127.0.0.1:4319/api/health` です。初回は Cargo のビルドを待ちます。終了は Ctrl+C です。フロントエンドから同一オリジンの `/api/health` を呼び、接続結果をトップバーに表示します。データベースに接続できない場合は API が起動せず、フロントエンドのトップバーは「API 未接続」になります。
 
+## 共有準備モード（認証ゲートの検証用）
+
+標準起動は従来どおり、ループバック限定の開発モードです。共有を検証する
+場合はサーバーで `MIWATASHI_AUTH_MODE=shared` を明示し、
+`MIWATASHI_AUTH_PROFILES` に `subjectId` と `tokenSha256` の配列を
+秘密管理経由で設定します。利用者は事前に PostgreSQL の利用者台帳に個別
+登録し、プロジェクトに必要なロールだけを付与します。開発用の固定利用者
+は共有モードの設定に使用できません。
+
+共有モードでは、暗号学的乱数から作成した 64 桁の 16 進トークンを
+`Authorization: Bearer` の形式で受け取り、その**文字列の** SHA-256
+をサーバー設定の値と比較します。設定不足は起動エラー、認証不足・
+未登録利用者は 401 で、開発モードへのフォールバックはありません。
+ヘルスチェックのみ認証外です。市場の配布版は、ログインした利用者が
+所属する出品元プロジェクトのものだけを開示します。権限のない
+プロジェクトの調査・資料・報告は開けません。
+
+これはログイン UI、SSO、トークン発行・自動更新の実装ではありません。
+実運用では TLS と組織のセッション認証を担う承認済みゲートウェイを
+別途構成し、利用者ごとの資格情報をサーバー側から渡す必要があります。
+ブラウザー、URL、ソースコードにはトークンを置かないでください。
+静的資格情報の変更には再起動が必要です。サーバーは引き続き
+127.0.0.1 のみで待ち受けます。実際の企業アカウントや公開環境は未検証です。
+
 ## 工程構成
 
 ```text
@@ -36,7 +60,7 @@ miwatashi/
 | 調査画面の改善 | `frontend/src/features/investigation/` |
 | ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
 | エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
-| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 92 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
+| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 96 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
 | Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
 
 npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。

@@ -6,7 +6,6 @@ use super::execution_store::{FINDING_COLUMNS, FINDING_FROM, FindingRecord, findi
 use super::store::{EVENT_COLUMNS, EVENT_FROM, EventRecord, SourceRecord, append_event, event_from_row};
 use super::Store;
 
-const SUBJECT_ID: &str = "local-user";
 const OPERATION_REGISTER_CONTEXT: &str = "runs.context.register";
 const OPERATION_CREATE_CANDIDATE: &str = "runs.candidates.create";
 const OPERATION_PUT_ASSESSMENT: &str = "runs.assessments.put";
@@ -63,7 +62,25 @@ pub struct ExternalEvidenceRecord {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportExecution {
+    id: i64,
+    status: String,
+    result_kind: Option<String>,
+    failure_code: Option<String>,
+    adapter: String,
+    adapter_version: String,
+    engine_release_id: Option<i64>,
+    profile_version_id: Option<i64>,
+    external_snapshot_id: Option<i64>,
+    source_ids: Vec<i64>,
+    details: Option<Value>,
+}
+
 pub struct ReportRecord {
+    pub execution: ReportExecution,
+    pub outcome_only: bool,
     pub run_id: i64,
     pub objective: String,
     pub findings: Vec<FindingRecord>,
@@ -110,12 +127,17 @@ pub enum ReportOutcome {
 }
 
 impl Store {
+    #[cfg(test)]
     pub async fn member_roles(&self, project_id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
+        self.member_roles_for(project_id, &crate::identity::subject()).await
+    }
+
+    pub async fn member_roles_for(&self, project_id: &str, subject: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
         let roles: Vec<String> = sqlx::query_scalar(
             "SELECT m.role FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.project_id = $1 AND m.subject_id = $2 ORDER BY m.role",
         )
         .bind(project_id)
-        .bind(SUBJECT_ID)
+        .bind(subject)
         .fetch_all(self.pool())
         .await?;
         Ok(if roles.is_empty() { None } else { Some(roles) })
@@ -536,7 +558,7 @@ impl Store {
         Ok(AssessmentOutcome::Saved(record))
     }
 
-    pub async fn run_report(&self, project_id: &str, run_id: i64) -> Result<ReportOutcome, sqlx::Error> {
+    pub async fn run_report(&self, project_id: &str, run_id: i64, execution_id: Option<i64>) -> Result<ReportOutcome, sqlx::Error> {
         // All report data must come from the same committed snapshot, including
         // the evidence later saved inside the immutable archive JSON.
         let mut snapshot = self.pool().begin().await?;
@@ -552,16 +574,43 @@ impl Store {
             return Ok(ReportOutcome::Missing);
         };
         let objective: String = run.get("objective");
+        let execution = sqlx::query(
+            "SELECT e.id, e.status, e.result_kind, e.failure_code, e.adapter, e.adapter_version, e.engine_release_id, e.profile_version_id,
+             (e.request_spec_json->>'externalSnapshotId')::bigint AS external_snapshot_id,
+             ARRAY(SELECT source_id FROM execution_sources WHERE execution_id = e.id ORDER BY source_id) AS source_ids,
+             (SELECT evt.payload_json FROM run_events evt WHERE evt.run_id = e.run_id AND evt.kind = 'execution.finished'
+                AND evt.payload_json->>'executionId' = e.id::text ORDER BY evt.sequence DESC LIMIT 1) AS details
+             FROM run_executions e WHERE e.run_id = $1 AND ($2::bigint IS NULL OR e.id = $2) ORDER BY e.id DESC LIMIT 1",
+        )
+        .bind(run_id).bind(execution_id).fetch_optional(&mut *snapshot).await?;
+        let Some(execution) = execution else {
+            return Ok(if execution_id.is_some() { ReportOutcome::Missing } else { ReportOutcome::Unconfirmed });
+        };
+        let execution = ReportExecution {
+            id: execution.get("id"), status: execution.get("status"), result_kind: execution.get("result_kind"),
+            failure_code: execution.get("failure_code"), adapter: execution.get("adapter"), adapter_version: execution.get("adapter_version"),
+            engine_release_id: execution.get("engine_release_id"), profile_version_id: execution.get("profile_version_id"),
+            external_snapshot_id: execution.get("external_snapshot_id"), source_ids: execution.get("source_ids"),
+            details: execution.get("details"),
+        };
+        if !matches!(execution.status.as_str(), "succeeded" | "cancelled" | "failed") {
+            return Ok(ReportOutcome::Unconfirmed);
+        }
+        let outcome_only = execution.result_kind.as_deref() != Some("findings_proposed");
         let findings = sqlx::query(&format!(
-            "SELECT {FINDING_COLUMNS} {FINDING_FROM} WHERE f.run_id = $1 AND f.review_state = 'confirmed' ORDER BY f.id"
+            "SELECT {FINDING_COLUMNS} {FINDING_FROM} WHERE f.run_id = $1 AND f.execution_id = $2 ORDER BY f.id"
         ))
         .bind(run_id)
+        .bind(execution.id)
         .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
         .map(finding_from_row)
         .collect::<Vec<_>>();
-        if findings.is_empty() {
+        let allowed_partial = execution.result_kind.as_deref() == Some("insufficient_evidence")
+            && findings.iter().all(|item| matches!(item.impact_state.as_str(), "unknown" | "not_examined"));
+        if (outcome_only && !findings.is_empty() && !allowed_partial) || (!outcome_only &&
+            (findings.is_empty() || findings.iter().any(|item| item.review_state != "confirmed"))) {
             return Ok(ReportOutcome::Unconfirmed);
         }
         let candidates = sqlx::query(&format!(
@@ -594,19 +643,27 @@ impl Store {
         .map(event_from_row)
         .collect();
         let external_evidence = sqlx::query(&format!(
-            "SELECT {EXTERNAL_COLUMNS} FROM run_external_evidence e JOIN knowledge_snapshots s ON s.id = e.snapshot_id WHERE e.run_id = $1 ORDER BY e.id"
+            "SELECT {EXTERNAL_COLUMNS} FROM run_external_evidence e JOIN knowledge_snapshots s ON s.id = e.snapshot_id WHERE e.run_id = $1 AND EXISTS
+             (SELECT 1 FROM execution_external_evidence x WHERE x.run_id = e.run_id AND x.evidence_id = e.id AND x.execution_id = $2)
+             ORDER BY e.id"
         ))
         .bind(run_id)
+        .bind(execution.id)
         .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
         .map(external_from_row)
         .collect();
         let unlinked_sources = sqlx::query(
-            "SELECT latest.id, latest.name, latest.imported_at FROM (SELECT DISTINCT ON (name) id, name, imported_at FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest WHERE NOT EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = $2 AND e.kind = 'run.evidence_added' AND e.source_id = latest.id) ORDER BY latest.id DESC",
+            "SELECT s.id, s.name, s.imported_at FROM local_sources s JOIN execution_sources pinned ON pinned.source_id = s.id
+             WHERE s.project_id = $1 AND pinned.execution_id = $2 AND NOT EXISTS
+             (SELECT 1 FROM run_events e WHERE e.run_id = $3 AND e.kind = 'run.evidence_added' AND e.source_id = s.id AND e.sequence = ANY($4))
+             ORDER BY s.id DESC",
         )
         .bind(project_id)
+        .bind(execution.id)
         .bind(run_id)
+        .bind(&sequences)
         .fetch_all(&mut *snapshot)
         .await?
         .into_iter()
@@ -618,6 +675,8 @@ impl Store {
         .collect();
         snapshot.commit().await?;
         Ok(ReportOutcome::Ready(ReportRecord {
+            execution,
+            outcome_only,
             run_id,
             objective,
             findings,
@@ -726,7 +785,7 @@ async fn journal_entry(
     let row = sqlx::query(
         "SELECT request_hash, resource_id FROM request_journal WHERE subject_id = $1 AND project_id = $2 AND operation = $3 AND request_id = $4",
     )
-    .bind(SUBJECT_ID)
+    .bind(crate::identity::subject())
     .bind(project_id)
     .bind(operation)
     .bind(request_id)
@@ -751,7 +810,7 @@ async fn record_request(
     sqlx::query(
         "INSERT INTO request_journal (subject_id, project_id, operation, request_id, request_hash, resource_id) VALUES ($1, $2, $3, $4, $5, $6)",
     )
-    .bind(SUBJECT_ID)
+    .bind(crate::identity::subject())
     .bind(project_id)
     .bind(operation)
     .bind(request_id)

@@ -28,7 +28,6 @@ use store::{
     ReleaseOutcome, SettingsOutcome, SettingsPatch, ValidationOutcome,
 };
 
-const SUBJECT_ID: &str = "local-user";
 const MAX_NAME_CHARS: usize = 160;
 const MAX_KEY_CHARS: usize = 100;
 const MAX_SUBJECT_CHARS: usize = 100;
@@ -172,7 +171,7 @@ fn validate_draft(draft: &Value) -> Result<(), RegistryError> {
 }
 
 async fn authorize(state: &AppState, project_id: &str, accepted: &[&str]) -> Result<(), RegistryError> {
-    let Some(roles) = store::member_roles(state.store.pool(), SUBJECT_ID, project_id).await? else {
+    let Some(roles) = store::member_roles(state.store.pool(), &crate::identity::subject(), project_id).await? else {
         return Err(not_found("プロジェクトが見つかりません。"));
     };
     let permitted = roles.iter().any(|role| role == "admin")
@@ -185,7 +184,7 @@ async fn authorize(state: &AppState, project_id: &str, accepted: &[&str]) -> Res
 }
 
 async fn list_projects(State(state): State<AppState>) -> Result<Json<Vec<ProjectBody>>, RegistryError> {
-    let projects = store::list_projects(state.store.pool(), SUBJECT_ID).await?;
+    let projects = store::list_projects(state.store.pool(), &crate::identity::subject()).await?;
     Ok(Json(projects.into_iter().map(ProjectBody::from).collect()))
 }
 
@@ -203,7 +202,7 @@ async fn create_project(
     }));
     match store::create_project(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &request.project_id,
         &request.request_id,
         &request_hash,
@@ -227,7 +226,7 @@ async fn get_project(
 ) -> Result<Json<ProjectBody>, RegistryError> {
     validate_identifier(&project_id, "projectId")?;
     authorize(&state, &project_id, &READ_ROLES).await?;
-    match store::get_project(state.store.pool(), SUBJECT_ID, &project_id).await? {
+    match store::get_project(state.store.pool(), &crate::identity::subject(), &project_id).await? {
         Some(record) => Ok(Json(ProjectBody::from(record))),
         None => Err(not_found("プロジェクトが見つかりません。")),
     }
@@ -243,7 +242,7 @@ async fn update_project(
     validate_name(&request.display_name)?;
     authorize(&state, &project_id, &ADMIN_ROLES).await?;
     let project = store::update_project(
-        state.store.pool(), SUBJECT_ID, &project_id, request.revision, request.display_name.trim(),
+        state.store.pool(), &crate::identity::subject(), &project_id, request.revision, request.display_name.trim(),
     )
     .await?
     .ok_or_else(revision_conflict)?;
@@ -276,7 +275,7 @@ async fn add_member(
     }));
     match store::add_member(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -323,7 +322,7 @@ async fn create_profile(
     }));
     match store::create_profile(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -371,7 +370,7 @@ async fn create_profile_version(
     }));
     match store::create_profile_version(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         profile_id,
         &request.request_id,
@@ -456,7 +455,7 @@ async fn create_engine(
     let request_hash = hash::content_hash(&json!({ "name": request.name, "draft": request.draft }));
     match store::create_engine(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -583,7 +582,7 @@ async fn create_release(
     let request_hash = hash::content_hash(&canonical);
     match store::create_release(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         engine_id,
         &request.request_id,

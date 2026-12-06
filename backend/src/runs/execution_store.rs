@@ -10,7 +10,7 @@ use super::{Store, sources};
 use crate::runtime::{
     EngineSpec, ExaminedScope, PinnedExternalEvidence, MAX_EXTERNAL_EVIDENCE_PER_EXECUTION, ExecutionOutput, FindingDraft, EvidenceRef, Target, MAX_EVIDENCE_PER_FINDING,
     MAX_FINDINGS, MAX_OPEN_QUESTIONS, MAX_OPEN_QUESTION_CHARS, MAX_RATIONALE_CHARS, MAX_SOURCES_PER_EXECUTION,
-    scope_covers,
+    scope_covers, codex::{finding_permitted, result_is_consistent},
 };
 
 pub struct ExecutionRecord {
@@ -253,15 +253,16 @@ impl Store {
             "includeVerifiedExternalEvidence": include_verified_external_evidence, "includeReadOnlyMcp": include_read_only_mcp, "externalSnapshotId": external_snapshot_id,
         });
         let mut transaction = self.pool().begin().await?;
-        let locked = sqlx::query("SELECT id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
+        let locked = sqlx::query("SELECT design_diff_source_id FROM runs WHERE id = $1 AND project_id = $2 FOR UPDATE")
             .bind(run_id)
             .bind(project_id)
             .fetch_optional(&mut *transaction)
             .await?;
-        if locked.is_none() {
+        let Some(locked) = locked else {
             transaction.rollback().await?;
             return Ok(EnqueueOutcome::Missing);
-        }
+        };
+        let design_diff_source_id: Option<i64> = locked.get("design_diff_source_id");
         let existing = sqlx::query(&format!(
             "SELECT {EXECUTION_COLUMNS}, e.request_spec_json {EXECUTION_FROM} WHERE e.run_id = $1 AND e.request_id = $2"
         ))
@@ -313,6 +314,7 @@ impl Store {
                     ids.to_vec()
                 }
             }
+            None if design_diff_source_id.is_some() => design_diff_source_id.into_iter().collect(),
             None => sqlx::query_scalar(
                 "SELECT id FROM (SELECT DISTINCT ON (name) id FROM local_sources WHERE project_id = $1 ORDER BY name, id DESC) latest ORDER BY id LIMIT $2",
             )
@@ -810,7 +812,8 @@ impl Store {
             transaction.rollback().await?;
             return Ok(FinalizeOutcome::Discarded);
         }
-        if output.findings.len() > MAX_FINDINGS || output.findings.iter().any(|draft| !valid_draft(draft)) {
+        if !result_is_consistent(output) || output.findings.len() > MAX_FINDINGS
+            || output.findings.iter().any(|draft| !valid_draft(draft)) {
             transaction.rollback().await?;
             return Ok(FinalizeOutcome::InvalidFinding);
         }
@@ -1172,6 +1175,14 @@ impl Store {
         if record.revision != revision {
             transaction.rollback().await?;
             return Ok(FindingOutcome::Conflict);
+        }
+        // 旧バージョンで保存された矛盾した下書きは追認しない。
+        let originating_status: Option<String> = sqlx::query_scalar(
+            "SELECT result_kind FROM run_executions WHERE id = $1 AND run_id = $2",
+        ).bind(record.execution_id).bind(run_id).fetch_one(&mut *transaction).await?;
+        if !originating_status.as_deref().is_some_and(|kind| finding_permitted(kind, &record.impact_state)) {
+            transaction.rollback().await?;
+            return Ok(FindingOutcome::Rejected);
         }
         let satisfied = match record.impact_state.as_str() {
             "impact" | "no_impact" => !record.rationale.trim().is_empty() && !record.evidence_sequences.is_empty(),
@@ -1597,6 +1608,34 @@ mod tests {
             "SELECT external_evidence_id, text FROM run_events WHERE run_id = $1 AND kind = 'run.evidence_added'",
         ).bind(run_id).fetch_one(store.pool()).await.unwrap();
         assert_eq!(stored, (verified, "固定された引用".into()));
+    }
+
+    #[tokio::test]
+    async fn contradictory_findings_are_neither_saved_nor_confirmed() {
+        let (store, _guard) = store().await;
+        let (run_id, source_id) = prepare(&store, "cis", "state-consistency").await;
+        let (execution_id, mut output) = execute_fixture(&store, "cis", run_id, "state-consistency-run").await;
+        assert_eq!(output.findings[0].impact_state, "impact");
+        for kind in ["no_match", "source_unavailable", "insufficient_evidence"] {
+            output.result_kind = kind.to_owned();
+            assert!(matches!(store.finalize_execution(run_id, execution_id, &output).await.unwrap(), FinalizeOutcome::InvalidFinding));
+        }
+        output.result_kind = "insufficient_evidence".to_owned();
+        output.findings[0].impact_state = "unknown".to_owned();
+        output.findings[0].open_questions = vec!["DB 定義は未確認です。".to_owned()];
+        assert!(matches!(store.finalize_execution(run_id, execution_id, &output).await.unwrap(), FinalizeOutcome::Saved));
+        let finding = store.get_execution("cis", run_id, execution_id).await.unwrap().unwrap().1.remove(0);
+        assert_eq!(finding.impact_state, "unknown");
+        assert!(finding.evidence_sequences.len() > 0);
+        assert!(output.evidence_refs.iter().any(|reference| reference.source_id == source_id));
+
+        // A historical row saved by the old parser remains visible but cannot be confirmed.
+        sqlx::query("UPDATE run_executions SET result_kind = 'source_unavailable' WHERE id = $1")
+            .bind(execution_id).execute(store.pool()).await.unwrap();
+        assert!(matches!(store.confirm_finding("cis", run_id, finding.id, finding.revision, "legacy-reject").await.unwrap(), FindingOutcome::Rejected));
+        sqlx::query("UPDATE run_executions SET result_kind = 'insufficient_evidence' WHERE id = $1")
+            .bind(execution_id).execute(store.pool()).await.unwrap();
+        assert!(matches!(store.confirm_finding("cis", run_id, finding.id, finding.revision, "partial-confirm").await.unwrap(), FindingOutcome::Updated(_)));
     }
 
     #[tokio::test]

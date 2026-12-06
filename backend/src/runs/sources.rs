@@ -27,6 +27,18 @@ pub fn validate(name: &str, content: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub fn validate_design_diff(name: &str, content: &str) -> Result<(), &'static str> {
+    validate(name, content)?;
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
+    if !matches!(extension.as_deref(), Some("diff" | "patch" | "txt" | "md")) {
+        return Err("差分ファイルは diff、patch、txt、md で指定してください。");
+    }
+    if content.trim().is_empty() {
+        return Err("差分ファイルにはテキストを入力してください。");
+    }
+    Ok(())
+}
+
 pub fn line_text(content: &str, line: i64) -> Option<String> {
     if line < 1 {
         return None;

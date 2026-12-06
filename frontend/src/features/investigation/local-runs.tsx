@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, Check, ClipboardList, FileText, History, Layers3, Pencil, Play, Plus, RefreshCw, Search, Square } from 'lucide-react'
 import { newRequestId } from '../../api/config'
 import {
-  addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun, importLocalSource,
+  addRunEvidence, addRunNote, cancelExecution, confirmFinding, createExecution, createRun, getExecution, getRun,
   getInvestigationPlan, getRunReport, listExecutions, listKnowledgeSnapshots, listLocalSources, listRunExternalEvidence, listRuns, patchFinding, searchLocalSources,
 } from '../../api/client'
 import { describeApiError, errorCodeOf } from '../../api/errors'
@@ -25,7 +25,8 @@ import { evidenceLabel } from './evidence-label'
 import { RunPresentation, localSearchFor, runtimeBudgetFor } from './run-presentation'
 import { supplementFor } from './supplement-progress'
 import { planRankFor, unresolvedFor } from './plan-ranking'
-import { candidateLabel, planProcesses, RunWorkflow } from './workflow-product'
+import { RunWorkflow } from './workflow-product'
+import { runReportMarkdown } from './report-markdown'
 
 const impactStates: ImpactState[] = ['impact', 'no_impact', 'unknown', 'not_examined']
 const activeStatuses: ExecutionStatus[] = ['queued', 'running', 'cancel_requested']
@@ -46,10 +47,6 @@ function eventDetail(event: RunEvent): string {
     if (payload.data.failureCode) parts.push(executionFailureLabels[payload.data.failureCode])
   }
   return parts.join(' ／ ')
-}
-
-function escapeMarkdown(value: string) {
-  return value.replace(/[`*_{}\[\]()#+.!|<>\\]/g, '\\$&')
 }
 
 function ExternalRunEvidence({ projectId, runId, token, connectionId, objective, baselineId, executionId, snapshotTrace, planReady }: {
@@ -90,7 +87,8 @@ export function LocalRuns({ project, investigation = false }: { project?: Produc
   const { query } = useRoute()
   const route = investigation ? '/investigations' : '/local-runs'
   const listTitle = investigation ? '影響調査' : localRunsText.listTitle
-  const [diff, setDiff] = useState<File>()
+  const [diff, setDiff] = useState<{ name: string; content: string }>()
+  const [diffError, setDiffError] = useState('')
   const [readingDiff, setReadingDiff] = useState(false)
   const [runs, setRuns] = useState<Run[]>([])
   const [loading, setLoading] = useState(true)
@@ -117,15 +115,14 @@ export function LocalRuns({ project, investigation = false }: { project?: Produc
   }, [project, token])
 
   async function create() {
-    if (!project || pending || readingDiff || !title.trim() || !objective.trim()) return
+    if (!project || pending || readingDiff || diffError || !title.trim() || !objective.trim()) return
     setPending(true)
     setFormError('')
     try {
-      const imported = diff ? await importLocalSource({ projectId: project.id, name: diff.name, content: await diff.text() }) : null
-      const result = await createRun({ projectId: project.id, title: title.trim(), objective: objective.trim(), requestId: requestId.current })
-      if (imported) {
-        await addRunEvidence(project.id, result.data.id, { sourceId: imported.data.id, line: 1 })
-      }
+      const result = await createRun({
+        projectId: project.id, title: title.trim(), objective: objective.trim(), requestId: requestId.current,
+        designDiff: diff,
+      })
       requestId.current = newRequestId()
       setCreating(false)
       setTitle('')
@@ -164,26 +161,34 @@ export function LocalRuns({ project, investigation = false }: { project?: Produc
         </table></div>
         : <Empty title={localRunsText.emptyTitle}>{localRunsText.emptyBody}</Empty>}
     </Panel>
-    {creating && <Modal title={localRunsText.createTitle} close={() => { if (!pending) { setCreating(false); if (query.has('new')) go(route) } }} actions={<Button tone="primary" disabled={pending || readingDiff || !title.trim() || !objective.trim()} onClick={() => void create()}>{localRunsText.createAction}</Button>}>
+    {creating && <Modal title={localRunsText.createTitle} close={() => { if (!pending && !readingDiff) { setCreating(false); setDiff(undefined); setDiffError(''); if (query.has('new')) go(route) } }} actions={<Button tone="primary" disabled={pending || readingDiff || !!diffError || !title.trim() || !objective.trim()} onClick={() => void create()}>{localRunsText.createAction}</Button>}>
       <Field label={localRunsText.form.title} hint={localRunsText.form.titleHint}><input value={title} onChange={event => setTitle(event.target.value)} autoFocus/></Field>
       <Field label={localRunsText.form.objective} hint={localRunsText.form.objectiveHint}><textarea rows={5} value={objective} onChange={event => setObjective(event.target.value)}/></Field>
-      {investigation && <Field label="差分ファイル（任意）" hint="テキスト差分を資料版として保存し、調査に関連付けます。">
+      {investigation && <Field label="差分ファイル（任意）" hint="UTF-8 テキスト（256 KiB、1 行 4,000 文字まで）。作成時の差分を実行入力の初期値として固定します。">
         <input type="file" accept=".diff,.patch,.txt,.md" disabled={pending || readingDiff} onChange={event => {
           const file = event.target.files?.[0]
           setDiff(undefined)
           setFormError('')
+          setDiffError('')
           if (!file) return
-          if (file.size > 1_000_000) {
-            setFormError('差分ファイルは 1 MB 以下にしてください。')
+          if (file.size > 256 * 1024) {
+            setDiffError('差分ファイルは 256 KiB 以下にしてください。')
+            return
+          }
+          if (!/^.+\.(diff|patch|txt|md)$/i.test(file.name)) {
+            setDiffError('差分ファイルは diff、patch、txt、md で指定してください。')
             return
           }
           setReadingDiff(true)
-          void file.text().then(content => {
-            if (content.trim()) setDiff(file)
-            else setFormError('差分ファイルにはテキストを入力してください。')
-          }).catch(() => setFormError('差分ファイルを読み込めませんでした。')).finally(() => setReadingDiff(false))
+          void file.arrayBuffer().then(bytes => {
+            const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+            if (!content.trim() || content.includes('\0')) setDiffError('差分ファイルには NUL 文字を含まない UTF-8 テキストを入力してください。')
+            else if (content.split(/\r?\n/).some(line => Array.from(line).length > 4000)) setDiffError('差分ファイルの 1 行は 4,000 文字以下にしてください。')
+            else setDiff({ name: file.name, content })
+          }).catch(() => setDiffError('差分ファイルを UTF-8 テキストとして読み込めませんでした。')).finally(() => setReadingDiff(false))
         }}/>
       </Field>}
+      {diffError && <Notice tone="red">{diffError} 差分なしで作成する場合は、いったん閉じてください。</Notice>}
       {formError && <Notice tone="red">{formError}</Notice>}
     </Modal>}
   </>
@@ -335,7 +340,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       setExecutions(executionResult)
       if (!sourceSelectionInitialized.current) {
         sourceSelectionInitialized.current = true
-        setPinned(sourceResult.slice(0, 32).map(item => item.id))
+        setPinned(runResult.designDiff ? [runResult.designDiff.id] : sourceResult.slice(0, 32).map(item => item.id))
       }
       const current = selectedRef.current
       if (current === null && executionResult.length) await selectExecution(executionResult[0].id, signal)
@@ -475,6 +480,10 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
 
   const retainedVersions = new Map<number, { id: number; name: string }>()
   const latestIds = new Set(sources.map(source => source.id))
+  // The uploaded diff is a Run input, not inferred from citations or a project search.
+  // It must remain selectable even before the event stream has loaded.
+  const designDiff = run?.designDiff
+  if (designDiff && !latestIds.has(designDiff.id)) retainedVersions.set(designDiff.id, designDiff)
   for (const event of events) {
     if (event.kind === 'run.evidence_added' && event.source && !latestIds.has(event.source.id)) {
       retainedVersions.set(event.source.id, { id: event.source.id, name: event.source.name })
@@ -573,40 +582,11 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
   async function downloadReport() {
     setActionError('')
     try {
-      const report = await getRunReport(project.id, runId)
-      const lines = [`# 調査 Run ${report.runId}`, '', report.objective, '']
-      for (const finding of report.findings) {
-        const sources = finding.evidenceSequences.map(sequence => {
-          const event = (report.evidence ?? events).find(item => item.sequence === sequence)
-          return event ? escapeMarkdown(evidenceLabel(event)) : `根拠 #${sequence}`
-        })
-        lines.push(`## ${finding.target.label}`, '', impactLabels[finding.impactState] + ' / ' + reviewStateLabels[finding.reviewState],
-          '', finding.rationale, '', ...sources.map(source => `- ${source}`), '', ...finding.openQuestions.map(question => `- 未確認: ${question}`), '')
-      }
-      if (report.candidates.length) lines.push('## 影響候補（確認用）', '')
-      for (const item of report.candidates) {
-        lines.push(`- #${item.id} ${escapeMarkdown(candidateLabel(item))}：${impactLabels[item.impactState]}`,
-          ...item.rationale.split(/\r?\n/).map(line => '  ' + escapeMarkdown(line)), '')
-      }
-      if (report.assessments.length) lines.push('## 工程評価（確認用）', '')
-      const processes = planProcesses(plan)
-      for (const assessment of report.assessments) {
-        lines.push(`### ${escapeMarkdown(processes.get(assessment.processKey) ?? assessment.processKey)}`, '', impactLabels[assessment.state],
-          ...(assessment.candidateId ? [`関連候補 #${assessment.candidateId}`] : []), '', escapeMarkdown(assessment.note), '')
-      }
-      if (report.externalEvidence.length) {
-        lines.push('## 外部ナレッジの根拠', '')
-        for (const item of report.externalEvidence) {
-          lines.push(`### Snapshot #${item.snapshotId} ／ ${escapeMarkdown(item.snapshotKey)}`, '',
-            `- ${item.verifiedSourceId ? '接続先で再確認済み：' + escapeMarkdown(item.verifiedSourceId) : '手動引用（未検証）'}`,
-            `- 位置：${escapeMarkdown(item.locator)}`, `- SHA-256：${item.contentHash}`, '',
-            ...item.excerpt.split(/\r?\n/).map(line => '> ' + escapeMarkdown(line)), '')
-        }
-      }
-      const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }))
+      const report = await getRunReport(project.id, runId, undefined, tab === 'execution' ? selected ?? undefined : undefined)
+      const url = URL.createObjectURL(new Blob([runReportMarkdown(report)], { type: 'text/markdown;charset=utf-8' }))
       const link = document.createElement('a')
       link.href = url
-      link.download = `miwatashi-run-${runId}.md`
+      link.download = `miwatashi-run-${runId}-execution-${report.execution?.id ?? 'unknown'}.md`
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (cause) {
@@ -638,6 +618,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
       <span><History size={16}/>{formatDateTime(run.createdAt)}</span>
       <span>{localRunsText.history.stream}: {localRunsText.history.streamStates[streamState]}</span>
       <span>{localRunsText.executions.title} {executions.length} {localRunsText.count}</span>
+      <span>報告の対象：{tab === 'execution' && selected ? `選択中の実行 #${selected}` : '最新の実行のみ'}</span>
     </div>
     {streamError && <Notice tone="red">{streamError}</Notice>}
     {backgroundError && <Notice tone="red">{backgroundError}</Notice>}
@@ -691,13 +672,14 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         <Panel title={localRunsText.executions.title} icon={Play} action={<Button tone="primary" icon={Play} disabled={pendingAction !== ''} onClick={() => void startExecution()}>{localRunsText.executions.start}</Button>}>
           <div className="panel-body">
             <h3>{localRunsText.executions.sources}</h3>
-            <p className="muted">{localRunsText.executions.sourcesHint}</p>
+            {designDiff ? <Notice>作成時の差分：{designDiff.name} ／ 版 #{designDiff.id}。初期選択はこの版のみです。</Notice>
+              : <p className="muted">この調査には固定した差分入力がありません。実行前に資料版を確認してください。{localRunsText.executions.sourcesHint}</p>}
             {sources.length ? sources.map(source => <label className="filter-row" key={source.id}>
               <input type="checkbox" checked={pinned.includes(source.id)} disabled={pendingAction !== '' || (!pinned.includes(source.id) && pinned.filter(id => selectableIds.has(id)).length >= 32)} onChange={event => setPinned(current => event.target.checked ? [...current, source.id] : current.filter(item => item !== source.id))}/>
               <span>{source.name}</span><small>版 #{source.id} ／ {formatDateTime(source.importedAt)}</small>
             </label>) : <Notice>{localRunsText.executions.noSources}</Notice>}
             {retainedVersions.size > 0 && <>
-              <h4>根拠で参照した旧版（必要な版だけ選択）</h4>
+              <h4>固定差分または根拠で参照した旧版（必要な版だけ選択）</h4>
               {[...retainedVersions.values()].map(source => <label className="filter-row" key={source.id}>
                 <input type="checkbox" checked={pinned.includes(source.id)}
                   disabled={pendingAction !== '' || (!pinned.includes(source.id) && pinned.filter(id => selectableIds.has(id)).length >= 32)}

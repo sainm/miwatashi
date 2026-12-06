@@ -27,6 +27,8 @@ npm run verify:product
 | 独立 DB へのバックアップ復元 | `--sql-contracts` の最後に合成 DB を `pg_dump` し、同じ一時クラスタ内の空 DB に `pg_restore`。固定資料、引用、承認済みアーカイブ、品質判定など 15 テーブルの行数と内容ハッシュを比較 |
 | 中断後の実行状態と履歴 | Rust の `cancel_and_recovery_follow_the_state_machine`。中断実行・取消要求を回復し、二重回復を防止 |
 | Engine 検証後の市場承認 | 同じ DB 接続で資産版の検索を再利用し、Engine と市場で同じ型の公開版番号を照合 |
+| 共有準備の認証・権限 | 別々の合成利用者で、未認証・未登録の拒否、プロジェクト非表示、読取ロール、審査者の識別、設定の分離を確認する。実 SSO は対象外。 |
+| 作成時の固定差分 | 同名の新版が追加された後も、Run を開き直して指定なしで実行した場合は作成時の差分版を使用。明示的な版指定と「資料なし」は保持。 |
 | 固定資料の版と調査結果の追跡 | `scripts/verify-local-source-diff.mjs`、`scripts/verify-run-workflow.mjs`、`scripts/verify-eval-source-pin.mjs` |
 | エンジン、外部 Snapshot、Studio の合成受入 | `scripts/verify-cis-simulation.mjs`、`scripts/verify-knowledge-mcp.mjs`、`scripts/verify-studio-combination.mjs` |
 
@@ -128,3 +130,13 @@ Copilot 用 ZIP を出力する。ZIP を展開し、GitHub Copilot の VS Code
 本文に秘密情報がないことは、配布・導入前に確認する。
 Miwatashi の Web 実行には引き続き Codex App Server を使用する。撤回は
 今後のダウンロードを止めるが、既に取得したローカルコピーを消去しない。
+
+### 報告の対象実行と未確認結果
+
+現在の報告は最新実行一つを対象とし、異なる実行の所見を合算しません。
+履歴で明示した旧実行の Markdown は履歴確認用です。確定済みの報告、
+元の根拠、既存アーカイブは保持します。最新実行を再現する資料版、
+Engine・Profile・Snapshot を報告に明示し、各所見に対応する引用本文を
+出力します。終了した零件・取得不可などは「調査記録」として出力でき
+ますが、正式ナレッジへの申請ではありません。実行が更新された場合、
+画面に表示していた古い実行を新しいアーカイブに差し替えません。

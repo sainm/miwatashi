@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::runs::{ApiError, AppState};
 use crate::support::{
-    AUTHOR_ROLES, JsonBody, READ_ROLES, SUBJECT_ID, authorize_run, canonical, content_hash, invalid_input,
+    AUTHOR_ROLES, JsonBody, READ_ROLES, authorize_run, canonical, content_hash, invalid_input,
     invalid_transition, not_found, parse_id, request_conflict, revision_conflict, validate_choice, validate_identifier,
     validate_object, validate_required_text, validate_revision,
 };
@@ -81,7 +81,7 @@ async fn create_asset(
     }));
     match store::create_asset(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -239,7 +239,7 @@ async fn create_asset_release(
     }));
     match store::create_release(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         asset_id,
         &request.request_id,
@@ -281,7 +281,7 @@ async fn suggest_asset(
     let configured = state.adapter.as_ref().is_some_and(|adapter| adapter.mode() == "connected");
     match store::create_suggestion(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         asset_id,
         &request.request_id,

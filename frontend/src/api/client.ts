@@ -110,13 +110,16 @@ export async function getRun(projectId: string, runId: number, signal?: AbortSig
 }
 
 export async function createRun(
-  input: { projectId: string; title: string; objective: string; requestId?: string },
+  input: { projectId: string; title: string; objective: string; requestId?: string; designDiff?: { name: string; content: string } },
   signal?: AbortSignal,
 ): Promise<WriteResult<Run>> {
   const { status, data } = await send('/api/runs', {
     method: 'POST',
     schema: runSchema,
-    body: { projectId: input.projectId, requestId: input.requestId ?? newRequestId(), title: input.title, objective: input.objective },
+    body: {
+      projectId: input.projectId, requestId: input.requestId ?? newRequestId(),
+      title: input.title, objective: input.objective, designDiff: input.designDiff,
+    },
     signal,
   })
   return { status, created: created(status), data }
@@ -665,14 +668,14 @@ export async function listRunArchives(projectId: string, runId: number, signal?:
 export async function createRunArchive(
   projectId: string,
   runId: number,
-  input: { revision?: number; requestId?: string } = {},
+  input: { revision?: number; requestId?: string; executionId?: number } = {},
   signal?: AbortSignal,
 ): Promise<WriteResult<RunArchive>> {
   const { status, data } = await send(`/api/runs/${runId}/archives`, {
     method: 'POST',
     schema: runArchiveSchema,
     query: { projectId },
-    body: { requestId: input.requestId ?? newRequestId(), ...(input.revision === undefined ? {} : { revision: input.revision }) },
+    body: { requestId: input.requestId ?? newRequestId(), ...(input.revision === undefined ? {} : { revision: input.revision }), executionId: input.executionId },
     signal,
   })
   return { status, created: created(status), data }
@@ -916,8 +919,8 @@ export async function putRunAssessment(projectId: string, runId: number, key: st
   })).data
 }
 
-export async function getRunReport(projectId: string, runId: number, signal?: AbortSignal) {
-  return (await send(`/api/runs/${runId}/report`, { query: { projectId }, schema: runReportSchema, signal })).data
+export async function getRunReport(projectId: string, runId: number, signal?: AbortSignal, executionId?: number) {
+  return (await send(`/api/runs/${runId}/report`, { query: { projectId, ...(executionId === undefined ? {} : { executionId }) }, schema: runReportSchema, signal })).data
 }
 
 

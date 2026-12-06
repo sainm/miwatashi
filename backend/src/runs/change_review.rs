@@ -142,7 +142,7 @@ async fn record(State(state): State<AppState>, Path(run_id): Path<i64>, Query(q)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING {COLUMNS}"
     )).bind(run_id).bind(input.before_id).bind(input.after_id).bind(input.source_id).bind(input.source_line)
         .bind(name).bind(excerpt).bind(sequence).bind(input.candidate_id).bind(revision).bind(label)
-        .bind(impact_state).bind(rationale).bind(input.decision).bind(reason).bind(support::SUBJECT_ID).fetch_one(&mut *tx).await?;
+        .bind(impact_state).bind(rationale).bind(input.decision).bind(reason).bind(crate::identity::subject()).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(saved))
 }

@@ -5,7 +5,6 @@ use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use super::store::append_event;
 use super::Store;
 
-const SUBJECT_ID: &str = "local-user";
 const OPERATION_CREATE_ARCHIVE: &str = "runs.archives.create";
 const OPERATION_CREATE_SUBMISSION: &str = "runs.reviews.submit";
 const OPERATION_DECIDE_SUBMISSION: &str = "runs.reviews.decide";
@@ -45,6 +44,7 @@ pub enum ArchiveOutcome {
     Existing(ArchiveRecord),
     Conflict,
     RevisionConflict,
+    ExecutionChanged,
     Missing,
 }
 
@@ -53,6 +53,7 @@ pub enum SubmissionOutcome {
     Existing(SubmissionRecord),
     Conflict,
     Open,
+    Ineligible,
     Missing,
 }
 
@@ -86,6 +87,18 @@ impl Store {
         .fetch_all(self.pool())
         .await?;
         Ok(Some(rows.into_iter().map(archive_from_row).collect()))
+    }
+
+    pub async fn replay_archive(
+        &self, project_id: &str, run_id: i64, request_id: &str, request_hash: &str,
+    ) -> Result<Option<ArchiveOutcome>, sqlx::Error> {
+        let mut tx = self.pool().begin().await?;
+        let entry = journal_entry(&mut tx, project_id, OPERATION_CREATE_ARCHIVE, request_id).await?;
+        let Some((stored_hash, archive_id)) = entry else { return Ok(None); };
+        if stored_hash != request_hash { return Ok(Some(ArchiveOutcome::Conflict)); }
+        let Some(id) = archive_id else { return Ok(Some(ArchiveOutcome::Conflict)); };
+        let archive = archive_record(&mut tx, run_id, id).await?;
+        Ok(Some(archive.map(ArchiveOutcome::Existing).unwrap_or(ArchiveOutcome::Conflict)))
     }
 
     pub async fn create_archive(
@@ -124,6 +137,12 @@ impl Store {
                 None => ArchiveOutcome::Conflict,
             });
         }
+        let execution: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM run_executions WHERE run_id = $1 ORDER BY id DESC LIMIT 1",
+        ).bind(run_id).fetch_optional(&mut *transaction).await?;
+        if execution.is_none() || execution != report["execution"]["id"].as_i64() {
+            return Ok(ArchiveOutcome::ExecutionChanged);
+        }
         let next_revision: i32 =
             sqlx::query_scalar("SELECT COALESCE(MAX(revision), 0) + 1 FROM run_archives WHERE run_id = $1")
                 .bind(run_id)
@@ -142,7 +161,7 @@ impl Store {
         .bind(next_revision)
         .bind(report)
         .bind(content_hash)
-        .bind(SUBJECT_ID)
+        .bind(crate::identity::subject())
         .fetch_one(&mut *transaction)
         .await?;
         let record = archive_from_row(row);
@@ -236,14 +255,17 @@ impl Store {
                 None => SubmissionOutcome::Conflict,
             });
         }
-        let archive: Option<i64> = sqlx::query_scalar("SELECT id FROM run_archives WHERE id = $1 AND run_id = $2")
+        let archive: Option<Value> = sqlx::query_scalar("SELECT report_json FROM run_archives WHERE id = $1 AND run_id = $2")
             .bind(archive_id)
             .bind(run_id)
             .fetch_optional(&mut *transaction)
             .await?;
-        if archive.is_none() {
+        let Some(archive) = archive else {
             transaction.rollback().await?;
             return Ok(SubmissionOutcome::Missing);
+        };
+        if !has_single_execution_scope(&archive) || archive["outcomeOnly"] == true {
+            return Ok(SubmissionOutcome::Ineligible);
         }
         let open: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM run_review_submissions WHERE archive_id = $1 AND state IN ('submitted', 'approved'))",
@@ -262,7 +284,7 @@ impl Store {
         .bind(archive_id)
         .bind(request_id)
         .bind(reason)
-        .bind(SUBJECT_ID)
+        .bind(crate::identity::subject())
         .fetch_one(&mut *transaction)
         .await;
         let row = match inserted {
@@ -368,7 +390,7 @@ impl Store {
         ))
         .bind(submission_id)
         .bind(decision)
-        .bind(SUBJECT_ID)
+        .bind(crate::identity::subject())
         .bind(comment)
         .fetch_optional(&mut *transaction)
         .await?;
@@ -406,7 +428,22 @@ impl Store {
     }
 }
 
+fn has_single_execution_scope(report: &Value) -> bool {
+    let Some(findings) = report["findings"].as_array().filter(|items| !items.is_empty()) else {
+        return false;
+    };
+    if let Some(id) = report["execution"]["id"].as_i64() {
+        return findings.iter().all(|finding| finding["executionId"].as_i64() == Some(id));
+    }
+    // Archives made before the execution was stored can still be read and
+    // submitted if their stored findings do not mix different executions.
+    let ids = findings.iter().filter_map(|finding| finding["executionId"].as_i64())
+        .collect::<std::collections::HashSet<_>>();
+    ids.len() <= 1
+}
+
 fn has_archived_evidence(report: &Value) -> bool {
+    if report["outcomeOnly"] == true || !has_single_execution_scope(report) { return false; }
     let Some(findings) = report["findings"].as_array().filter(|items| !items.is_empty()) else {
         return false;
     };
@@ -415,7 +452,8 @@ fn has_archived_evidence(report: &Value) -> bool {
         .filter_map(|event| event["sequence"].as_i64())
         .collect();
     findings.iter().all(|finding| finding["evidenceSequences"].as_array().is_some_and(|sequences|
-        sequences.iter().all(|sequence| sequence.as_i64().is_some_and(|seq| saved.contains(&seq)))))
+        (report["execution"].is_null() || !sequences.is_empty())
+            && sequences.iter().all(|sequence| sequence.as_i64().is_some_and(|seq| saved.contains(&seq)))))
 }
 
 #[cfg(test)]
@@ -429,6 +467,28 @@ fn approvals_require_referenced_evidence_in_the_archive_not_live_data() {
     same["evidence"][0]["text"] = Value::Null;
     assert!(!has_archived_evidence(&same));
     assert!(has_archived_evidence(&json!({"findings":[{"evidenceSequences":[]}]})));
+}
+
+#[cfg(test)]
+#[test]
+fn new_archives_require_nonempty_matching_confirmed_execution_evidence() {
+    let report = json!({
+        "execution": { "id": 9 }, "outcomeOnly": false,
+        "findings": [{"executionId":9, "evidenceSequences":[4]}],
+        "evidence": [{"sequence":4, "kind":"run.evidence_added", "text":"原文"}]
+    });
+    assert!(has_archived_evidence(&report));
+    let mut outcome = report.clone();
+    outcome["outcomeOnly"] = json!(true);
+    assert!(!has_archived_evidence(&outcome));
+    let mut mixed = report.clone();
+    mixed["findings"].as_array_mut().unwrap().push(json!({"executionId":7, "evidenceSequences":[4]}));
+    assert!(!has_archived_evidence(&mixed));
+    mixed.as_object_mut().unwrap().remove("execution");
+    assert!(!has_archived_evidence(&mixed));
+    let mut missing = report;
+    missing["findings"][0]["evidenceSequences"] = json!([]);
+    assert!(!has_archived_evidence(&missing));
 }
 
 async fn archive_record(
@@ -468,7 +528,7 @@ async fn journal_entry(
     let row = sqlx::query(
         "SELECT request_hash, resource_id FROM request_journal WHERE subject_id = $1 AND project_id = $2 AND operation = $3 AND request_id = $4",
     )
-    .bind(SUBJECT_ID)
+    .bind(crate::identity::subject())
     .bind(project_id)
     .bind(operation)
     .bind(request_id)
@@ -493,7 +553,7 @@ async fn record_request(
     sqlx::query(
         "INSERT INTO request_journal (subject_id, project_id, operation, request_id, request_hash, resource_id) VALUES ($1, $2, $3, $4, $5, $6)",
     )
-    .bind(SUBJECT_ID)
+    .bind(crate::identity::subject())
     .bind(project_id)
     .bind(operation)
     .bind(request_id)

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::runs::{ApiError, AppState};
 use crate::support::{
-    ADMIN_ROLES, AUTHOR_ROLES, JsonBody, READ_ROLES, REVIEWER_ROLES, SUBJECT_ID, authorize_run, canonical,
+    ADMIN_ROLES, AUTHOR_ROLES, JsonBody, READ_ROLES, REVIEWER_ROLES, authorize_run, canonical,
     content_hash, invalid_input, invalid_transition, not_found, parse_id, request_conflict, revision_conflict,
     validate_choice, validate_identifier, validate_object, validate_optional_text, validate_positive,
     validate_required_text, validate_revision,
@@ -73,7 +73,7 @@ async fn create_market_package(
     }));
     match store::create_package(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -108,7 +108,7 @@ async fn create_market_submission(
     }));
     match store::create_submission(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         package_id,
         &request.request_id,
@@ -150,7 +150,7 @@ async fn decide_market_submission(
     }));
     match store::decide_submission(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         submission_id,
         &request.request_id,
@@ -181,7 +181,8 @@ async fn list_market_releases(
 ) -> Result<Json<Vec<MarketReleaseBody>>, ApiError> {
     validate_optional_text(query.category.as_deref(), MAX_CATEGORY_CHARS, "category")?;
     validate_optional_text(query.q.as_deref(), MAX_QUERY_CHARS, "q")?;
-    let releases = store::list_releases(state.store.pool(), query.category.as_deref(), query.q.as_deref()).await?;
+    let subject = crate::identity::authenticated_subject();
+    let releases = store::list_releases(state.store.pool(), query.category.as_deref(), query.q.as_deref(), subject.as_deref()).await?;
     Ok(Json(releases.into_iter().map(MarketReleaseBody::from).collect()))
 }
 
@@ -208,13 +209,18 @@ async fn create_plugin_grant(
         return Err(invalid_input("consent は 64 KiB 以下にしてください。"));
     }
     authorize_run(&state, &project_id, &ADMIN_ROLES).await?;
+    if let Some(subject) = crate::identity::authenticated_subject()
+        && !store::can_see_release(state.store.pool(), &subject, request.market_release_id).await?
+    {
+        return Err(not_found("承認済みの配布版が見つかりません。"));
+    }
     let request_hash = content_hash(&json!({
         "marketReleaseId": request.market_release_id,
         "consent": request.consent,
     }));
     match store::create_grant(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         &request.request_id,
         &request_hash,
@@ -248,7 +254,7 @@ async fn update_plugin_grant(
     authorize_run(&state, &project_id, &ADMIN_ROLES).await?;
     match store::update_grant(
         state.store.pool(),
-        SUBJECT_ID,
+        &crate::identity::subject(),
         &project_id,
         grant_id,
         request.revision,

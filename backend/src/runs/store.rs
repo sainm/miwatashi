@@ -20,6 +20,7 @@ pub struct RunRecord {
     pub project_id: String,
     pub title: String,
     pub objective: String,
+    pub design_diff: Option<SourceRecord>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -59,6 +60,11 @@ pub enum WriteOutcome<T> {
     Missing,
     Rejected,
 }
+
+const RUN_COLUMNS: &str = "r.id, r.project_id, r.title, r.objective, r.created_at,
+    d.id AS design_diff_id, d.name AS design_diff_name, d.imported_at AS design_diff_imported_at";
+const RUN_FROM: &str = "FROM runs r LEFT JOIN local_sources d
+    ON d.project_id = r.project_id AND d.id = r.design_diff_source_id";
 
 pub(super) const EVENT_COLUMNS: &str =
     "e.sequence, e.kind, e.text, e.occurred_at, e.source_id, e.source_line, e.payload_json, s.name AS source_name";
@@ -100,9 +106,9 @@ impl Store {
     }
 
     pub async fn list_runs(&self, project_id: &str) -> Result<Vec<RunRecord>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT id, project_id, title, objective, created_at FROM runs WHERE project_id = $1 ORDER BY id DESC",
-        )
+        let rows = sqlx::query(&format!(
+            "SELECT {RUN_COLUMNS} {RUN_FROM} WHERE r.project_id = $1 ORDER BY r.id DESC"
+        ))
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
@@ -110,9 +116,9 @@ impl Store {
     }
 
     pub async fn get_run(&self, project_id: &str, run_id: i64) -> Result<Option<RunRecord>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT id, project_id, title, objective, created_at FROM runs WHERE id = $1 AND project_id = $2",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {RUN_COLUMNS} {RUN_FROM} WHERE r.id = $1 AND r.project_id = $2"
+        ))
         .bind(run_id)
         .bind(project_id)
         .fetch_optional(&self.pool)
@@ -130,6 +136,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn create_run(
         &self,
         project_id: &str,
@@ -137,11 +144,24 @@ impl Store {
         title: &str,
         objective: &str,
     ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
+        self.create_run_with_diff(project_id, request_id, title, objective, None).await
+    }
+
+    pub async fn create_run_with_diff(
+        &self,
+        project_id: &str,
+        request_id: &str,
+        title: &str,
+        objective: &str,
+        diff: Option<(&str, &str)>,
+    ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
-        let outcome = Self::create_run_in(&mut transaction, project_id, request_id, title, objective).await?;
-        transaction.commit().await?;
+        let outcome = Self::create_run_with_diff_in(&mut transaction, project_id, request_id, title, objective, diff).await?;
         if matches!(outcome, WriteOutcome::Created(_)) {
+            transaction.commit().await?;
             self.signal();
+        } else {
+            transaction.rollback().await?;
         }
         Ok(outcome)
     }
@@ -152,6 +172,17 @@ impl Store {
         request_id: &str,
         title: &str,
         objective: &str,
+    ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
+        Self::create_run_with_diff_in(transaction, project_id, request_id, title, objective, None).await
+    }
+
+    async fn create_run_with_diff_in(
+        transaction: &mut Transaction<'_, Postgres>,
+        project_id: &str,
+        request_id: &str,
+        title: &str,
+        objective: &str,
+        diff: Option<(&str, &str)>,
     ) -> Result<WriteOutcome<RunRecord>, sqlx::Error> {
         let row = sqlx::query(
             "INSERT INTO runs (project_id, request_id, title, objective) VALUES ($1, $2, $3, $4)
@@ -165,8 +196,25 @@ impl Store {
         .fetch_optional(&mut **transaction)
         .await?;
         if let Some(row) = row {
-            let run = run_from_row(row);
-            append_event(transaction, run.id, "run.created", None, Some(request_id), None, None).await?;
+            let id: i64 = row.get("id");
+            let design_diff = if let Some((name, text)) = diff {
+                let Some(first_line) = sources::line_text(text, 1) else { return Ok(WriteOutcome::Rejected) };
+                let (source, _) = Self::import_source_in(transaction, project_id, name, text).await?;
+                sqlx::query("UPDATE runs SET design_diff_source_id = $2 WHERE id = $1")
+                    .bind(id).bind(source.id).execute(&mut **transaction).await?;
+                Some((source, first_line))
+            } else {
+                None
+            };
+            append_event(transaction, id, "run.created", None, Some(request_id), None, None).await?;
+            if let Some((source, first_line)) = design_diff.as_ref() {
+                append_event(transaction, id, "run.evidence_added", Some(first_line), None,
+                    Some((source.id, 1, source.name.clone())), None).await?;
+            }
+            let run = RunRecord {
+                id, project_id: row.get("project_id"), title: row.get("title"), objective: row.get("objective"),
+                created_at: row.get("created_at"), design_diff: design_diff.map(|(source, _)| source),
+            };
             let context = sqlx::query(
                 "INSERT INTO run_contexts (run_id, project_id, engine_release_id, profile_version_id, knowledge_connection_id)
                  SELECT $1, project_id, engine_release_id, profile_version_id, knowledge_connection_id
@@ -188,15 +236,21 @@ impl Store {
             }
             return Ok(WriteOutcome::Created(run));
         }
-        let row = sqlx::query(
-            "SELECT id, project_id, title, objective, created_at FROM runs WHERE project_id = $1 AND request_id = $2",
-        )
+        let row = sqlx::query(&format!(
+            "SELECT {RUN_COLUMNS}, d.content AS design_diff_content {RUN_FROM} WHERE r.project_id = $1 AND r.request_id = $2"
+        ))
         .bind(project_id)
         .bind(request_id)
         .fetch_one(&mut **transaction)
         .await?;
+        let diff_content: Option<String> = row.get("design_diff_content");
         let run = run_from_row(row);
-        Ok(if run.title == title && run.objective == objective {
+        let same_diff = match (run.design_diff.as_ref(), diff) {
+            (None, None) => true,
+            (Some(source), Some((name, text))) => source.name == name && diff_content.as_deref() == Some(text),
+            _ => false,
+        };
+        Ok(if run.title == title && run.objective == objective && same_diff {
             WriteOutcome::Existing(run)
         } else {
             WriteOutcome::Conflict
@@ -319,12 +373,23 @@ impl Store {
         content: &str,
     ) -> Result<WriteOutcome<SourceRecord>, sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
+        let (source, created) = Self::import_source_in(&mut transaction, project_id, name, content).await?;
+        transaction.commit().await?;
+        Ok(if created { WriteOutcome::Created(source) } else { WriteOutcome::Existing(source) })
+    }
+
+    async fn import_source_in(
+        transaction: &mut Transaction<'_, Postgres>,
+        project_id: &str,
+        name: &str,
+        content: &str,
+    ) -> Result<(SourceRecord, bool), sqlx::Error> {
         let latest = sqlx::query(
             "SELECT id, name, content, imported_at FROM local_sources WHERE project_id = $1 AND name = $2 ORDER BY id DESC LIMIT 1",
         )
         .bind(project_id)
         .bind(name)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(&mut **transaction)
         .await?;
         if let Some(row) = latest {
             let existing_content: String = row.get("content");
@@ -334,8 +399,7 @@ impl Store {
                     name: row.get("name"),
                     imported_at: row.get("imported_at"),
                 };
-                transaction.rollback().await?;
-                return Ok(WriteOutcome::Existing(record));
+                return Ok((record, false));
             }
         }
         let row = sqlx::query(
@@ -344,11 +408,9 @@ impl Store {
         .bind(project_id)
         .bind(name)
         .bind(content)
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut **transaction)
         .await?;
-        let record = source_from_row(row);
-        transaction.commit().await?;
-        Ok(WriteOutcome::Created(record))
+        Ok((source_from_row(row), true))
     }
 
     pub async fn search_sources(&self, project_id: &str, query: &str) -> Result<(Vec<SearchHit>, bool), sqlx::Error> {
@@ -465,6 +527,11 @@ fn run_from_row(row: PgRow) -> RunRecord {
         project_id: row.get("project_id"),
         title: row.get("title"),
         objective: row.get("objective"),
+        design_diff: row.get::<Option<i64>, _>("design_diff_id").map(|id| SourceRecord {
+            id,
+            name: row.get("design_diff_name"),
+            imported_at: row.get("design_diff_imported_at"),
+        }),
         created_at: row.get("created_at"),
     }
 }
@@ -536,6 +603,41 @@ mod tests {
             .expect("conflict");
         assert!(matches!(changed, WriteOutcome::Conflict));
         assert_eq!(store.list_runs("cis").await.expect("list").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn uploaded_design_diff_is_atomic_and_replays_the_original_version() {
+        let (store, _guard) = store().await;
+        let name = "screen.diff";
+        let first = "元の差分\n変更内容\n";
+        let other = "次の差分\n";
+        let rejected = store.create_run_with_diff("cis", "empty", "件名", "目的", Some((name, "")))
+            .await.expect("reject empty");
+        assert!(matches!(rejected, WriteOutcome::Rejected));
+        assert!(store.list_runs("cis").await.expect("list").is_empty());
+        assert!(store.list_sources("cis").await.expect("list").is_empty());
+
+        let WriteOutcome::Created(run) =
+            store.create_run_with_diff("cis", "fixed", "件名", "目的", Some((name, first))).await.expect("create")
+        else { panic!("expected created") };
+        let pinned = run.design_diff.expect("pinned").id;
+        let WriteOutcome::Created(next) = store.import_source("cis", name, other).await.expect("import")
+        else { panic!("expected new version") };
+        assert_ne!(pinned, next.id);
+        let WriteOutcome::Existing(replay) =
+            store.create_run_with_diff("cis", "fixed", "件名", "目的", Some((name, first))).await.expect("replay")
+        else { panic!("expected exact retry") };
+        assert_eq!(replay.id, run.id);
+        assert_eq!(replay.design_diff.expect("pinned").id, pinned);
+        let changed = store.create_run_with_diff("cis", "fixed", "件名", "目的", Some(("should-not-exist.diff", other)))
+            .await.expect("conflict");
+        assert!(matches!(changed, WriteOutcome::Conflict));
+        assert_eq!(store.list_sources("cis").await.expect("list").len(), 1);
+        let history = store.events_after("cis", run.id, 0, 128).await.expect("events").expect("run");
+        let evidence: Vec<_> = history.iter().filter(|entry| entry.kind == "run.evidence_added").collect();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].text.as_deref(), Some("元の差分"));
+        assert_eq!(evidence[0].source.as_ref().expect("source").id, pinned);
     }
 
     #[tokio::test]

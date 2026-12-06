@@ -24,6 +24,7 @@ MIGRATIONS = [
     "009_eval_source_pin.sql",
     "010_change_review.sql",
     "011_engine_release_quality_gate.sql",
+    "012_run_design_diff.sql",
 ]
 EXPECTED_TABLES = {
     "runs",
@@ -90,6 +91,7 @@ EXPECTED_CONSTRAINTS = {
     "run_events_kind_check",
     "run_executions_product_mode_check",
     "engine_release_quality_gate_check",
+    "runs_design_diff_source_fkey",
 }
 EXPECTED_FOREIGN_KEYS = {
     "runs->projects",
