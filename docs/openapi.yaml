@@ -209,6 +209,44 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/runs/{runId}/evidence/{sequence}/context:
+    get:
+      tags: [runs]
+      operationId: getRunEvidenceContext
+      summary: Run の根拠が指す固定資料版の周辺行を取得
+      description: 最新版や同名資料には切り替えない。archiveId を指定した場合は、当該固定報告書に収録済みの根拠だけを返す。
+      parameters:
+        - $ref: '#/components/parameters/RunIdPath'
+        - $ref: '#/components/parameters/ProjectIdQuery'
+        - {name: sequence, in: path, required: true, schema: {type: integer, minimum: 1}}
+        - {name: archiveId, in: query, required: false, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: 固定資料と引用行の前後（最大 11 行）。キャッシュしない。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source, anchorLine, lines, omittedBefore, omittedAfter]
+                properties:
+                  source: {$ref: '#/components/schemas/LocalSource'}
+                  anchorLine: {type: integer, minimum: 1}
+                  lines:
+                    type: array
+                    maxItems: 11
+                    items:
+                      type: object
+                      required: [line, text, clipped]
+                      properties:
+                        line: {type: integer, minimum: 1}
+                        text: {type: string}
+                        clipped: {type: boolean}
+                  omittedBefore: {type: boolean}
+                  omittedAfter: {type: boolean}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
   /api/runs/{runId}/executions:
     get:
       tags: [executions]
@@ -2044,7 +2082,7 @@ paths:
                 query: { type: string, minLength: 1, maxLength: 500 }
       responses:
         '200':
-          description: 検索結果・無命中・取得不可のいずれか
+          description: 検索結果、一部取得不可、無命中、取得不可のいずれか
           content:
             application/json:
               schema:
@@ -2053,10 +2091,17 @@ paths:
                 properties:
                   snapshotId: { type: integer, format: int64 }
                   snapshotKey: { type: string }
-                  state: { type: string, enum: [matched, no_match, source_unavailable] }
+                  state: { type: string, enum: [matched, partial, no_match, source_unavailable] }
                   unavailableReason:
                     type: [string, 'null']
                     enum: [mcp_unconfigured, mcp_unavailable, mcp_timeout, mcp_invalid_response, mcp_busy, null]
+                  sourceGaps:
+                    description: partial の場合のみ。取得できた出典と取得不可の出典を混同しない。
+                    type: array
+                    minItems: 1
+                    maxItems: 8
+                    items:
+                      $ref: '#/components/schemas/ExternalSourceGap'
                   hits:
                     type: array
                     maxItems: 20
@@ -2244,28 +2289,14 @@ paths:
     post:
       tags: [knowledge]
       operationId: createKnowledgeSubmission
-      summary: 知識反映の申請
+      deprecated: true
+      summary: 廃止済みの知識反映申請
+      description: 過去の申請は GET でのみ閲覧できる。新規申請は根拠付き固定アーカイブから行う。
       parameters:
         - $ref: '#/components/parameters/ProjectIdPath'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateKnowledgeSubmissionRequest'
       responses:
-        '201':
-          description: 申請
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KnowledgeSubmission'
-        '200':
-          description: 同一内容の再送
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KnowledgeSubmission'
+        '410':
+          description: 廃止済み。固定 Run アーカイブの審査 API を使用する。
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2274,29 +2305,18 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
   /api/projects/{projectId}/knowledge/submissions/{submissionId}/decision:
     post:
       tags: [knowledge]
       operationId: decideKnowledgeSubmission
-      summary: 知識反映の決定
+      deprecated: true
+      summary: 廃止済みの知識反映決定
       parameters:
         - $ref: '#/components/parameters/ProjectIdPath'
         - $ref: '#/components/parameters/SubmissionIdPath'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DecideSubmissionRequest'
       responses:
-        '200':
-          description: 決定後の申請
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KnowledgeSubmission'
+        '410':
+          description: 廃止済み。固定 Run アーカイブの審査 API を使用する。
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2305,10 +2325,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/Unprocessable'
   /api/projects/{projectId}/market/packages:
     get:
       tags: [market]
@@ -3239,7 +3255,7 @@ components:
             sourceIds（選択した固定資料版）、sources（取得できた版の ID と名称）、queries（label・matchCount・hits）、
             skippedTasks・skippedLines を格納する。hits は調査入力に選んだ sourceId と 1 始まりの line で、確認済み出典ではない。
             固定 Snapshot 自動検索の stage は external_snapshot_search。externalSnapshotSearch に
-            snapshotId・snapshotKey・state（matched / no_match / source_unavailable）・hitCount（障害時 null）・
+            snapshotId・snapshotKey・state（matched / partial / no_match / source_unavailable）・sourceGaps（partial の場合）・hitCount（障害時 null）・
             pinnedCount・unavailableReason を格納する。検索が 0 件または取得不可なら所見は生成しない。
             実行制限の stage は runtime_budget。runtimeBudget に phase・reason・timeoutSeconds・maxModelTurns・attemptedModelTurns・taskLabels を格納する。
             taskLabels は上限の影響を受けた予定観点であり、完了記録ではない。
@@ -3394,6 +3410,7 @@ components:
             - engine_unavailable
             - engine_timeout
             - engine_interrupted
+            - engine_quality_runtime_changed
             - engine_invalid_output
             - plugin_unauthorized
             - engine_asset_unsupported
@@ -3791,6 +3808,26 @@ components:
         createdAt:
           type: string
           format: date-time
+    ExternalSourceGap:
+      type: object
+      additionalProperties: false
+      required: [sourceId, reason]
+      properties:
+        sourceId: {type: string, minLength: 1, maxLength: 120}
+        relatedSourceId: {type: [string, 'null'], minLength: 1, maxLength: 120}
+        reason: {type: string, enum: [source_unavailable, timeout, permission_denied]}
+    ReleasePolicyInput:
+      type: object
+      additionalProperties: false
+      required: [requiredCaseVersionIds, maxLatencyMs]
+      properties:
+        requiredCaseVersionIds:
+          type: array
+          minItems: 2
+          maxItems: 50
+          uniqueItems: true
+          items: {type: integer, minimum: 1}
+        maxLatencyMs: {type: integer, minimum: 1, maximum: 300000}
     EngineRelease:
       type: object
       required: [id, engineId, releaseNo, revision, contentHash]
@@ -3823,6 +3860,14 @@ components:
         candidate:
           type: boolean
           description: true の場合は評価専用。調査で有効化できない。
+        qualityPolicy:
+          type: object
+          required: [requiredCaseVersionIds, maxLatencyMs, baselineReleaseId, runtimeProfile]
+          properties:
+            requiredCaseVersionIds: {type: array, items: {type: integer, minimum: 1}}
+            maxLatencyMs: {type: integer, minimum: 1, maximum: 300000}
+            baselineReleaseId: {type: [integer, 'null'], minimum: 1}
+            runtimeProfile: {type: string}
         qualityGate:
           type: [object, 'null']
           additionalProperties: true
@@ -3848,6 +3893,9 @@ components:
           type: boolean
           default: false
           description: 管理者が通常実行に使えない評価専用候補を固定する。promote とは同時指定不可。
+        qualityPolicy:
+          $ref: '#/components/schemas/ReleasePolicyInput'
+          description: stageForEvaluation=true の場合に必須。この候補の評価条件を固定する。
         promote:
           type: object
           additionalProperties: false

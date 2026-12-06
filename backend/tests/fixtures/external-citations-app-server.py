@@ -86,6 +86,33 @@ for frame in sys.stdin:
                   if line.startswith('{') and '"contentHash"' in line and '"snapshotKey"' in line]
         refs = [{"sourceId": quote["sourceId"], "line": 1} for quote in quotes]
         assert "MANUAL_ONLY_DO_NOT_USE" not in prompt
+        if "件名: direct-partial-snapshot" in prompt:
+            assert len(quotes) == 2 and {quote["verifiedSourceId"] for quote in quotes} == {"Check.java", "screen.jsp"}
+            assert all(quote["snapshotKey"] == "synthetic-run-db-unavailable" for quote in quotes)
+            assert '"relatedSourceId":"Check.java"' in prompt and '"sourceId":"schema.sql"' in prompt
+            assert 'CREATE TABLE' not in prompt
+            bad_decision = "direct-partial-snapshot-invalid-decision" in prompt
+            bad_citation = "direct-partial-snapshot-invalid-citation" in prompt
+            jsp = next(ref for quote, ref in zip(quotes, refs) if quote["verifiedSourceId"] == "screen.jsp")
+            java = next(ref for quote, ref in zip(quotes, refs) if quote["verifiedSourceId"] == "Check.java")
+            finding = {
+                "target": {"kind": "technical_asset", "label": "JSP → Java"},
+                "impactState": "unknown",
+                "rationale": "画面から Java の入力チェックを呼び出す引用を確認しました。",
+                "openQuestions": ["変更後の業務影響は未確認です。"],
+                "evidence": [jsp, java],
+            }
+            if bad_decision:
+                finding["target"]["label"] = "Java → DB"
+                finding["impactState"] = "no_impact"
+            if bad_citation:
+                finding["evidence"][0] = {"sourceId": -999999999, "line": 1}
+            output = {"resultKind": "findings_proposed" if bad_decision else "insufficient_evidence",
+                      "openQuestions": [], "evidence": [], "findings": [finding]}
+            send(id=req["id"], result={})
+            send(method="item/completed", params={"item": {"type": "agentMessage", "text": json.dumps(output)}})
+            send(method="turn/completed", params={"turn": {"status": "completed"}})
+            continue
         if "件名: xxx4110g-synthetic" in prompt:
             # Use only the quoted, fixed-version evidence supplied by the actual Run.
             # With no quotes the model cannot conclude whether retrieval failed or found zero.

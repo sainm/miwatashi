@@ -27,9 +27,9 @@ const VALIDATION_COLUMNS: &str =
     "v.id, v.engine_id, v.revision, v.content_hash, v.result, v.detail_json, v.created_at";
 const VALIDATION_RETURN: &str = "id, engine_id, revision, content_hash, result, detail_json, created_at";
 const RELEASE_COLUMNS: &str =
-    "r.id, r.engine_id, r.release_no, r.revision, r.content_hash, r.content_json, r.budget_json, r.published_at, r.stage_pending, r.quality_gate_json";
+    "r.id, r.engine_id, r.release_no, r.revision, r.content_hash, r.content_json, r.budget_json, r.published_at, r.stage_pending, r.quality_gate_json, r.quality_policy_json";
 const RELEASE_RETURN: &str =
-    "id, engine_id, release_no, revision, content_hash, content_json, budget_json, published_at, stage_pending, quality_gate_json";
+    "id, engine_id, release_no, revision, content_hash, content_json, budget_json, published_at, stage_pending, quality_gate_json, quality_policy_json";
 const SETTINGS_COLUMNS: &str =
     "project_id, engine_release_id, profile_version_id, knowledge_connection_id, revision, updated_at";
 
@@ -115,6 +115,7 @@ pub struct ReleaseRecord {
     pub asset_version_ids: Vec<i64>,
     pub candidate: bool,
     pub quality_gate: Option<Value>,
+    pub quality_policy: Option<super::quality_gate::Policy>,
     pub published_at: DateTime<Utc>,
 }
 
@@ -1023,6 +1024,8 @@ pub async fn create_release(
     asset_version_ids: &[i64],
     stage: bool,
     promotion: Option<&super::models::PromoteCandidate>,
+    stage_policy: Option<&super::models::StagePolicyInput>,
+    current_runtime: Option<(&str, &str)>,
 ) -> Result<ReleaseOutcome, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     let lock_key = json!([subject, project_id, OPERATION_CREATE_RELEASE, request_id]).to_string();
@@ -1071,7 +1074,13 @@ pub async fn create_release(
         if !crate::runs::engine_assets::permits_market_assets(&mut transaction, project_id, candidate.id, true).await? {
             return Ok(ReleaseOutcome::GateRejected("参照する市場資産の利用許可が現在無効です。".into()));
         }
-        let proof = match super::quality_gate::proof(&mut transaction, project_id, subject, &candidate, promotion).await? {
+        if let Some(policy) = &candidate.quality_policy {
+            let now_baseline = latest_release_id(&mut transaction, engine_id).await?;
+            if now_baseline != policy.public.baseline_release_id {
+                return Ok(ReleaseOutcome::GateRejected("基準の公開版が更新されました。新しい候補を登録して再評価してください。".into()));
+            }
+        }
+        let proof = match super::quality_gate::proof(&mut transaction, project_id, subject, &candidate, promotion, current_runtime).await? {
             Ok(proof) => proof,
             Err(reason) => return Ok(ReleaseOutcome::GateRejected(reason)),
         };
@@ -1121,6 +1130,28 @@ pub async fn create_release(
         };
         market.push(reference);
     }
+    let policy = if stage {
+        let (Some(input), Some((runtime_profile, runtime_fingerprint))) = (stage_policy, current_runtime) else {
+            return Ok(ReleaseOutcome::GateRejected("固定する評価方針と検証可能な実行環境を設定してください。".into()));
+        };
+        let case_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM eval_case_versions v JOIN eval_cases c ON v.case_id = c.id
+             WHERE c.project_id = $1 AND v.id = ANY($2)",
+        ).bind(project_id).bind(&input.required_case_version_ids).fetch_one(&mut *transaction).await?;
+        if case_count as usize != input.required_case_version_ids.len() {
+            return Ok(ReleaseOutcome::GateRejected("選択した評価ケース版はこのプロジェクトに揃っていません。".into()));
+        }
+        let policy = super::quality_gate::Policy {
+            public: super::quality_gate::PublicPolicy {
+                required_case_version_ids: input.required_case_version_ids.clone(),
+                max_latency_ms: input.max_latency_ms,
+                baseline_release_id: latest_release_id(&mut transaction, engine_id).await?,
+                runtime_profile: runtime_profile.to_owned(),
+            },
+            runtime_fingerprint: runtime_fingerprint.to_owned(),
+        };
+        Some(sqlx::types::Json(policy))
+    } else { None };
     let release_no: i32 = sqlx::query_scalar("SELECT COALESCE(MAX(release_no), 0) + 1 FROM engine_releases WHERE engine_id = $1")
         .bind(engine_id)
         .fetch_one(&mut *transaction)
@@ -1132,7 +1163,7 @@ pub async fn create_release(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let row = sqlx::query(&format!(
-        "INSERT INTO engine_releases (engine_id, release_no, revision, content_hash, content_json, budget_json, stage_pending) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {RELEASE_RETURN}"
+        "INSERT INTO engine_releases (engine_id, release_no, revision, content_hash, content_json, budget_json, stage_pending, quality_policy_json) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {RELEASE_RETURN}"
     ))
     .bind(engine_id)
     .bind(release_no)
@@ -1141,6 +1172,7 @@ pub async fn create_release(
     .bind(&engine.draft)
     .bind(&budget)
     .bind(stage)
+    .bind(policy)
     .fetch_one(&mut *transaction)
     .await?;
     let mut record = release_from_row(row);
@@ -1480,6 +1512,30 @@ fn release_from_row(row: PgRow) -> ReleaseRecord {
         asset_version_ids: Vec::new(),
         candidate: row.get("stage_pending"),
         quality_gate: row.get("quality_gate_json"),
+        quality_policy: row.get::<Option<sqlx::types::Json<super::quality_gate::Policy>>, _>("quality_policy_json").map(|value| value.0),
         published_at: row.get("published_at"),
     }
+}
+
+/// Normal investigation must not run a quality-gated publication under an
+/// unattested runtime. A historical pre-policy proof remains readable, not executable.
+pub(crate) async fn permits_release_runtime(
+    pool: &PgPool,
+    project_id: &str,
+    release_id: i64,
+    adapter: &crate::runtime::Adapter,
+) -> Result<bool, sqlx::Error> {
+    let details = sqlx::query_as::<_, (bool, bool, Option<sqlx::types::Json<super::quality_gate::Policy>>)>(
+        "SELECT r.stage_pending, r.quality_gate_json IS NOT NULL, r.quality_policy_json
+         FROM engine_releases r JOIN engines e ON e.id = r.engine_id
+         WHERE r.id = $1 AND e.project_id = $2",
+    ).bind(release_id).bind(project_id).fetch_optional(pool).await?;
+    Ok(match details {
+        Some((false, false, None)) => true,
+        Some((false, true, Some(sqlx::types::Json(policy)))) => {
+            policy.public.runtime_profile == adapter.name()
+                && adapter.gate_fingerprint().as_deref() == Some(policy.runtime_fingerprint.as_str())
+        }
+        _ => false,
+    })
 }

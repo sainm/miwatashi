@@ -1,21 +1,31 @@
 import type { RunArchive, RunReport } from '../../api/schemas'
 import { formatDateTime, impactLabels } from '../../app/strings'
 import { Button, download, Notice } from '../../ui/components'
+import { EvidenceContextButton, ExternalEvidenceContextButton } from '../investigation/evidence-context'
 import { evidenceLabel } from '../investigation/evidence-label'
 import { reportExecutionLabel, runReportMarkdown } from '../investigation/report-markdown'
 
 export function ineligibleArchive(report: RunReport): boolean {
-  const ids = new Set(report.findings.map(item => item.executionId))
-  return report.outcomeOnly === true || !report.findings.length || ids.size > 1 ||
-    (report.execution !== undefined && !ids.has(report.execution.id))
+  const executionId = report.execution?.id ?? report.findings[0]?.executionId
+  return report.outcomeOnly === true || !report.findings.length || !executionId ||
+    report.findings.some(item => item.runId !== report.runId || item.executionId !== executionId || item.reviewState !== 'confirmed')
 }
 
 export function missingArchiveEvidence(report: RunReport): boolean {
-  const saved = new Set(report.evidence?.filter(item => item.kind === 'run.evidence_added' && item.text).map(item => item.sequence))
-  return ineligibleArchive(report) || report.findings.some(item => (report.execution && !item.evidenceSequences.length) || item.evidenceSequences.some(sequence => !saved.has(sequence)))
+  const positive = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value > 0
+  const nonblank = (value: unknown) => typeof value === 'string' && !!value.trim()
+  const saved = new Set(report.evidence?.filter(item => {
+    if (item.kind !== 'run.evidence_added' || !positive(item.sequence) || !nonblank(item.text)) return false
+    const { source, payload } = item
+    return (source && positive(source.id) && positive(source.line) && nonblank(source.name)) ||
+      (payload && positive(payload.externalEvidenceId) && positive(payload.snapshotId) &&
+        nonblank(payload.snapshotKey) && nonblank(payload.verifiedSourceId) && nonblank(payload.locator))
+  }).map(item => item.sequence))
+  return ineligibleArchive(report) || report.findings.some(item =>
+    !item.evidenceSequences.length || item.evidenceSequences.some(sequence => !saved.has(sequence)))
 }
 
-export function ArchivePreview({ archive, report }: { archive: RunArchive; report: RunReport }) {
+export function ArchivePreview({ projectId, archive, report }: { projectId: string; archive: RunArchive; report: RunReport }) {
   const evidence = new Map(report.evidence?.map(item => [item.sequence, item]))
   function exportArchive() {
     // Export exactly the stored report, never a live Run or a reloaded source.
@@ -35,8 +45,8 @@ export function ArchivePreview({ archive, report }: { archive: RunArchive; repor
         runReportMarkdown(report, archive), 'text/markdown;charset=utf-8')}>固定版 Markdown を保存</Button>
     </div>
     {report.outcomeOnly && <Notice>対象実行の結果のみ。影響の有無は確定していません。知識登録審査の対象外です。</Notice>}
-    {!report.outcomeOnly && ineligibleArchive(report) && <Notice tone="gold">この旧版には複数の実行の所見が含まれるため、知識登録審査には使えません。</Notice>}
-    {!report.outcomeOnly && !ineligibleArchive(report) && missingArchiveEvidence(report) && <Notice tone="gold">この版には参照した根拠の本文がすべて保存されていません。この版は承認せず、差し戻して新しい版を提出してください。</Notice>}
+    {!report.outcomeOnly && ineligibleArchive(report) && <Notice tone="gold">単一の実行と、その確認済み所見を照合できないため、知識登録審査には使えません。</Notice>}
+    {!report.outcomeOnly && !ineligibleArchive(report) && missingArchiveEvidence(report) && <Notice tone="gold">この版には参照根拠の出典・原文がすべて保存されていません。新しいアーカイブを作成して申請してください。既存の申請は差し戻せます。</Notice>}
     <div>
       <h4>調査の問い</h4>
       <p className="note-block">{report.objective}</p>
@@ -54,6 +64,7 @@ export function ArchivePreview({ archive, report }: { archive: RunArchive; repor
             <strong>{event ? evidenceLabel(event) : `根拠 #${sequence}（この版に本文なし）`}
               {event?.source && report.execution && !report.execution.sourceIds.includes(event.source.id) && '（追加根拠・実行入力外）'}</strong>
             {event?.text && <p className="note-block">{event.text}</p>}
+            {event && <EvidenceContextButton event={event} scope={{ projectId, runId: archive.runId, archiveId: archive.id }}/>}
           </div>
         })}
       </article>)}
@@ -79,6 +90,7 @@ export function ArchivePreview({ archive, report }: { archive: RunArchive; repor
         <strong>{item.snapshotKey} ／ {item.locator}</strong>
         <p>{item.verifiedSourceId ? `接続先で再確認：${item.verifiedSourceId}` : '手動引用（未検証）'}</p>
         <p className="note-block">{item.excerpt}</p>
+        <ExternalEvidenceContextButton evidence={item}/>
       </article>)}
     </div>}
   </section>

@@ -5,6 +5,7 @@ mod validate;
 mod worker;
 
 pub use worker::spawn_worker;
+pub(crate) use worker::recover_interrupted;
 
 use axum::{
     Json, Router,

@@ -1,6 +1,6 @@
 use sqlx::PgConnection;
 
-use super::search::{Binding, Failure, Hit};
+use super::search::{Binding, Failure, SourceResults};
 
 pub(crate) struct Snapshot {
     pub id: i64,
@@ -22,7 +22,7 @@ impl Snapshot {
         Ok(selected.map(|(key, ref_key)| Self { id: snapshot, key, ref_key }))
     }
 
-    pub(crate) async fn search(&self, project: &str, objective: &str) -> Result<Vec<Hit>, Failure> {
+    pub(crate) async fn search(&self, project: &str, objective: &str) -> Result<SourceResults, Failure> {
         let query: String = objective.trim().chars().take(500).collect();
         Binding::configured(project, &self.ref_key)?.search(&self.key, &query).await
     }

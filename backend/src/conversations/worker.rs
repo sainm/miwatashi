@@ -6,25 +6,27 @@ use sqlx::Row;
 use crate::runs::AppState;
 use crate::runtime::ExecutionFailure;
 
-pub fn spawn_worker(state: AppState) {
-    tokio::spawn(async move {
-        let pool = state.store.pool();
-        // The API and its workers run in a single local process.
-        if let Err(error) = sqlx::query(
+pub(crate) async fn recover_interrupted(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
             "UPDATE messages SET status = 'failed', text = '応答が中断されました。' WHERE role = 'assistant' AND status = 'running'",
         )
         .execute(pool)
-        .await
-        {
-            eprintln!("chat recovery failure: {error}");
-        }
-        loop {
+        .await?;
+    Ok(())
+}
+
+pub fn spawn_worker(state: AppState, mut stop: tokio::sync::watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while !*stop.borrow() {
             if let Err(error) = answer_next(&state).await {
-                eprintln!("chat worker failure: {error}");
+                eprintln!("conversations worker failure: {error}");
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::select! {
+                _ = stop.wait_for(|value| *value) => break,
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
         }
-    });
+    })
 }
 
 async fn answer_next(state: &AppState) -> Result<(), sqlx::Error> {

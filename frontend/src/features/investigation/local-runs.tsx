@@ -21,6 +21,7 @@ import {
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel, SearchBox, Tabs } from '../../ui/components'
 
 import { SnapshotComparison } from './snapshot-comparison'
+import { EvidenceContextButton, ExternalEvidenceContextButton, type EvidenceScope } from './evidence-context'
 import { evidenceLabel } from './evidence-label'
 import { RunPresentation, localSearchFor, runtimeBudgetFor } from './run-presentation'
 import { supplementFor } from './supplement-progress'
@@ -72,6 +73,7 @@ function ExternalRunEvidence({ projectId, runId, token, connectionId, objective,
           <summary>{item.locator} ／ {item.snapshotKey}</summary>
           <small className="block">{item.verifiedSourceId ? `接続先で再確認済み：${item.verifiedSourceId}` : '手動引用（未検証）'}</small>
           <p>{item.excerpt}</p><small>SHA-256：<code>{item.contentHash}</code></small>
+          <div><ExternalEvidenceContextButton evidence={item}/></div>
         </details>)}
       {planReady && <SnapshotComparison key={connectionId ?? 'not-configured'} projectId={projectId} runId={runId}
         connectionId={connectionId} objective={objective} baselineId={baselineId} evidence={items} evidenceError={error}
@@ -658,7 +660,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
           </table></div> : <Empty title={localRunsText.sources.noHits}/>)}
           {truncated && <div className="panel-footer"><Notice>{localRunsText.sources.truncated}</Notice></div>}
           <div className="panel-body"><h3>{localRunsText.sources.evidence}（{evidenceEvents.length} {localRunsText.count}）</h3>
-            <RunPresentation section="evidence" evidence={evidenceEvents}/>
+            <RunPresentation section="evidence" evidence={evidenceEvents} evidenceScope={{ projectId: project.id, runId }}/>
           </div>
         </Panel>
         {investigation && <ExternalRunEvidence key={`${project.id}:${runId}`} projectId={project.id} runId={runId} token={token}
@@ -689,7 +691,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
             </>}
             {pinned.filter(id => selectableIds.has(id)).length >= 32 && <Notice>固定する資料は最大 32 版です。選択を外して入れ替えられます。</Notice>}
             {investigation && canEditWorkflow && connectionId && <Field label="外部 Snapshot を読み取り専用で検索"
-              hint="選択した版に調査目的の先頭 500 文字までを送信します。一致した根拠を最大 8 件固定し、入力上限内でモデルに渡します。0 件または取得不可では所見を作りません。">
+              hint="選択した版に調査目的の先頭 500 文字までを送信します。一致した根拠を最大 8 件固定し、入力上限内でモデルに渡します。0 件または全件取得不可では所見を作りません。一部取得では業務影響を断定しません。">
               <select value={snapshotId || ''} disabled={pendingAction !== '' || includeExternal || includeMcp}
                 onChange={event => setSnapshotId(Number(event.target.value))}>
                 <option value="">自動検索しない</option>
@@ -727,7 +729,12 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
           <div className="panel-body">
             <p>{snapshotTrace.snapshotKey} ／ #{snapshotTrace.snapshotId}</p>
             {snapshotTrace.state === 'matched' ? <p>一致 {snapshotTrace.hitCount} 件 ／ 根拠 {snapshotTrace.pinnedCount} 件を固定</p>
-              : snapshotTrace.state === 'no_match' ? <p>検索成功：該当なし（0 件）</p>
+              : snapshotTrace.state === 'partial' ? <>
+                <p>一部取得：根拠 {snapshotTrace.pinnedCount} 件を固定／業務影響は未確認</p>
+                <ul>{snapshotTrace.sourceGaps?.map(gap => <li key={gap.sourceId}>
+                  {gap.relatedSourceId ? `${gap.relatedSourceId} → ` : ''}{gap.sourceId}：未確認（{{ source_unavailable: '取得不可', timeout: '取得時間切れ', permission_denied: '利用権限なし' }[gap.reason]}）
+                </li>)}</ul>
+              </> : snapshotTrace.state === 'no_match' ? <p>検索成功：該当なし（0 件）</p>
               : <p>取得不可（{snapshotTrace.unavailableReason}）</p>}
           </div>
         </Panel>}
@@ -749,7 +756,7 @@ export function LocalRunDetail({ id, project, investigation = false }: { id: str
         </Panel>}
         <Panel title={localRunsText.findings.title} icon={Layers3}>
           <div className="panel-body"><RunPresentation section="findings" findings={detail?.findings} plan={plan}
-            renderFinding={finding => <FindingCard finding={finding} events={events} onEdit={() => setDraft(draftFrom(finding))} onConfirm={() => setConfirming(finding)}/>}/></div>
+            renderFinding={finding => <FindingCard finding={finding} events={events} evidenceScope={{ projectId: project.id, runId }} onEdit={() => setDraft(draftFrom(finding))} onConfirm={() => setConfirming(finding)}/>}/></div>
         </Panel>
       </div>
     </div>}
@@ -791,7 +798,7 @@ function NotFound({ listTitle, route }: { listTitle: string; route: string }) {
   </>
 }
 
-function FindingCard({ finding, events, onEdit, onConfirm }: { finding: Finding; events: RunEvent[]; onEdit: () => void; onConfirm: () => void }) {
+function FindingCard({ finding, events, evidenceScope, onEdit, onConfirm }: { finding: Finding; events: RunEvent[]; evidenceScope: EvidenceScope; onEdit: () => void; onConfirm: () => void }) {
   const evidence = finding.evidenceSequences.map(sequence => events.find(event => event.sequence === sequence)).filter((event): event is RunEvent => Boolean(event))
   const draft = finding.reviewState === 'draft'
   return <div className="panel-body">
@@ -812,7 +819,7 @@ function FindingCard({ finding, events, onEdit, onConfirm }: { finding: Finding;
     <h3>{localRunsText.findings.openQuestions}</h3>
     {finding.openQuestions.length ? <ul>{finding.openQuestions.map(question => <li key={question}>{question}</li>)}</ul> : <p className="muted">—</p>}
     <h3>{localRunsText.findings.evidence}</h3>
-    {evidence.length ? evidence.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{evidenceLabel(event)}</strong><small>{event.text}</small></span></div>) : <p className="muted">{localRunsText.findings.noEvidence}</p>}
+    {evidence.length ? evidence.map(event => <div className="evidence-row" key={event.sequence}><BookOpen size={16}/><span><strong>{evidenceLabel(event)}</strong><small>{event.text}</small></span><EvidenceContextButton event={event} scope={evidenceScope}/></div>) : <p className="muted">{localRunsText.findings.noEvidence}</p>}
     {draft && <div className="actions"><Button icon={Pencil} onClick={onEdit}>{localRunsText.findings.edit}</Button><Button tone="primary" icon={Check} onClick={onConfirm}>{localRunsText.findings.confirm}</Button></div>}
   </div>
 }

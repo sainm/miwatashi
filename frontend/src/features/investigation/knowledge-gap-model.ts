@@ -8,7 +8,7 @@ export type GapScope = {
 }
 type Pair = { from: string; to: string }
 type Unavailable = { error: string }
-type SearchOutcome = ('matched' | 'no_match' | 'source_unavailable')
+type SearchOutcome = ('matched' | 'partial' | 'no_match' | 'source_unavailable')
 type Quote = { sourceId: string; locator: string; excerpt: string }
 type GapStatus = 'supported' | 'not_found' | 'unavailable' | 'conflicting'
 
@@ -21,6 +21,7 @@ export const gapLabels: Record<GapStatus, string> = {
 
 export const searchLabels: Record<SearchOutcome, string> = {
   matched: '検索成功・命中',
+  partial: '検索結果を一部取得',
   no_match: '検索成功・0 件',
   source_unavailable: '検索結果の取得不可',
 }
@@ -82,7 +83,7 @@ export function makeGapReport(
   const search: GapReport['search'] = 'error' in found
     ? { state: 'source_unavailable', hitCount: null, reason: found.error }
     : { state: found.state, hitCount: found.state === 'source_unavailable' ? null : found.hits.length,
-      reason: found.unavailableReason ?? undefined }
+      reason: found.unavailableReason ?? found.sourceGaps?.map(gap => `${gap.sourceId}：${gap.reason}`).join('／') }
   const observations: Quote[] = [
     ...('error' in found ? [] : found.hits),
     ...links.flatMap(({ trace }) => 'error' in trace ? [] : trace.edges.map(({ evidenceSourceId, locator, excerpt }) =>

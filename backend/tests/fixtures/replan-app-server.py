@@ -6,6 +6,10 @@ import sys
 import time
 
 
+if sys.argv[1:] == ["--version"]:
+    print("synthetic-replan-app-server 1")
+    sys.exit(0)
+
 def send(value):
     print(json.dumps({"jsonrpc": "2.0", **value}), flush=True)
 
@@ -74,7 +78,7 @@ for line in sys.stdin:
             continue
         if "件名: eval-local-evidence-" in prompt:
             if "gate-positive" in prompt:
-                time.sleep(0.05)
+                time.sleep(0.5 if "SYNTHETIC_SLOW_GATE" in prompt else 0.05)
             assert "mcp_servers={}" in sys.argv and "features.shell_tool=false" in sys.argv
             if "キーワード検索で選んだ固定ローカル資料" in prompt:
                 quoted = [json.loads(line) for line in prompt.splitlines()

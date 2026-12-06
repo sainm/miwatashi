@@ -161,7 +161,10 @@ function SnapshotSearch({ projectId, connectionId, runId }: { projectId: string;
             <thead><tr><th>資料</th><th>出典位置</th><th>抜粋</th><th>調査に保存</th></tr></thead>
             <tbody>{result.response.hits.map((hit, index) => <tr key={`${hit.sourceId}:${hit.locator}:${index}`}><td>{hit.title}<small className="block">{hit.sourceId}</small></td><td>{hit.locator}</td><td>{hit.excerpt}</td><td>{evidenceAction({ sourceId: hit.sourceId, locator: hit.locator, excerpt: hit.excerpt }, { kind: 'search', query: result.query })}</td></tr>)}</tbody>
           </table></div>}
-      {result.response.state === 'matched' && <ExternalGraph
+      {result.response.state === 'partial' && <Notice tone="gold">
+        一部取得・未確認：{(result.response.sourceGaps ?? []).map(item => item.sourceId).join('、')}
+      </Notice>}
+      {(result.response.state === 'matched' || result.response.state === 'partial') && result.response.hits.length > 0 && <ExternalGraph
         projectId={projectId} connectionId={connectionId} snapshotId={result.response.snapshotId}
         snapshotKey={result.response.snapshotKey} sources={result.response.hits} evidenceAction={evidenceAction}/>}
     </section>}

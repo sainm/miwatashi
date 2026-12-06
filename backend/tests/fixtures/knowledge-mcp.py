@@ -66,9 +66,10 @@ for frame in sys.stdin:
         args = request["params"]["arguments"]
         snapshot = args["snapshotKey"]
         if snapshot not in ("synthetic-complete", "synthetic-partial", "synthetic-empty", "synthetic-wrong-snapshot", "synthetic-source-conflict",
-                            "synthetic-revised"):
+                            "synthetic-revised", "synthetic-run-db-unavailable", "synthetic-run-db-empty"):
             send(request, {"isError": True, "content": [{"type": "text", "text": "資料が取得できません。"}]})
         elif tool == "trace_knowledge":
+            assert not snapshot.startswith("synthetic-run-db-"), "direct Run partial coverage must originate in search only"
             assert args["limit"] == 24
             output = trace(snapshot, args)
             if snapshot == "synthetic-empty":
@@ -77,11 +78,16 @@ for frame in sys.stdin:
         else:
             assert tool == "search_knowledge" and args["limit"] == 20
             hits = []
+            gaps = []
             if "入力チェック" in args["query"]:
                 if snapshot in ("synthetic-complete", "synthetic-source-conflict"):
                     hits = HITS
-                elif snapshot == "synthetic-partial":
+                elif snapshot in ("synthetic-partial", "synthetic-run-db-unavailable"):
                     hits = HITS[:2]
+                    if snapshot == "synthetic-run-db-unavailable":
+                        gaps = [{"sourceId": "schema.sql", "relatedSourceId": "Check.java", "reason": "source_unavailable"}]
+                elif snapshot == "synthetic-run-db-empty":
+                    gaps = [{"sourceId": "schema.sql", "reason": "timeout"}]
                 elif snapshot == "synthetic-revised":
                     hits = [
                         HITS[0],
@@ -92,5 +98,6 @@ for frame in sys.stdin:
             send(request, {"content": [], "structuredContent": {
                 "snapshotKey": "other-version" if snapshot == "synthetic-wrong-snapshot" else snapshot,
                 "hits": hits,
+                **({"sourceGaps": gaps} if gaps else {}),
             }})
         break

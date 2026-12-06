@@ -14,6 +14,7 @@ import {
   evalCaseVersionSchema,
   evalRunDetailSchema,
   evalRunSchema,
+  evidenceContextSchema,
   executionDetailSchema,
   executionSchema,
   findingSchema,
@@ -139,6 +140,14 @@ export async function addRunNote(
     signal,
   })
   return { status, created: created(status), data }
+}
+
+export async function getEvidenceContext(
+  projectId: string, runId: number, sequence: number, archiveId?: number, signal?: AbortSignal,
+) {
+  return (await send(`/api/runs/${runId}/evidence/${sequence}/context`, {
+    schema: evidenceContextSchema, query: archiveId ? { projectId, archiveId } : { projectId }, signal,
+  })).data
 }
 
 export async function addRunEvidence(
@@ -329,6 +338,7 @@ export async function publishEngineRelease(
   engineId: number,
   input: {
     revision: number; assetVersionIds?: number[]; requestId?: string; stageForEvaluation?: boolean
+    qualityPolicy?: { requiredCaseVersionIds: number[]; maxLatencyMs: number }
     promote?: { candidateReleaseId: number; evalRunId: number; maxLatencyMs: number; reviewedCaseVersionIds: number[] }
   },
   signal?: AbortSignal,
@@ -338,7 +348,7 @@ export async function publishEngineRelease(
     schema: engineReleaseSchema,
     body: {
       requestId: input.requestId ?? newRequestId(), revision: input.revision, assetVersionIds: input.assetVersionIds ?? [],
-      stageForEvaluation: input.stageForEvaluation, promote: input.promote,
+      stageForEvaluation: input.stageForEvaluation, qualityPolicy: input.qualityPolicy, promote: input.promote,
     },
     signal,
   })

@@ -113,6 +113,7 @@ export const executionFailureLabels: Record<ExecutionFailureCode, string> = {
   engine_interrupted: '実行が中断されました',
   plugin_unauthorized: '市場資産の利用許可が無効です',
   engine_asset_unsupported: '公開資産をこのランタイムで実行できません',
+  engine_quality_runtime_changed: '実行環境が公開時と異なります。再評価と再公開が必要です',
   engine_mcp_opt_in_required: 'この Engine では読み取り専用 MCP の利用を選択してください',
   engine_mcp_unconfigured: 'この Engine 版の MCP は設定または許可されていません',
   engine_mcp_unavailable: 'MCP から応答を取得できませんでした',

@@ -6,6 +6,7 @@ mod store;
 mod worker;
 
 pub use worker::spawn_worker;
+pub(crate) use store::recover_interrupted;
 
 use axum::{
     Json, Router,

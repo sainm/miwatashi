@@ -264,7 +264,7 @@ impl Store {
             transaction.rollback().await?;
             return Ok(SubmissionOutcome::Missing);
         };
-        if !has_single_execution_scope(&archive) || archive["outcomeOnly"] == true {
+        if !has_archived_evidence(&archive, run_id) {
             return Ok(SubmissionOutcome::Ineligible);
         }
         let open: bool = sqlx::query_scalar(
@@ -380,7 +380,7 @@ impl Store {
             .bind(run_id)
             .fetch_optional(&mut *transaction)
             .await?;
-            if !archived.as_ref().is_some_and(has_archived_evidence) {
+            if !archived.as_ref().is_some_and(|report| has_archived_evidence(report, run_id)) {
                 transaction.rollback().await?;
                 return Ok(DecisionOutcome::IncompleteEvidence);
             }
@@ -428,67 +428,104 @@ impl Store {
     }
 }
 
-fn has_single_execution_scope(report: &Value) -> bool {
-    let Some(findings) = report["findings"].as_array().filter(|items| !items.is_empty()) else {
-        return false;
+/// Older archives may omit execution metadata, but every frozen finding must
+/// name the same positive execution ID. Never infer a scope from live state.
+fn report_execution_id(report: &Value, findings: &[Value]) -> Option<i64> {
+    let id = if report["execution"].is_null() {
+        findings.first()?["executionId"].as_i64()?
+    } else {
+        report["execution"]["id"].as_i64()?
     };
-    if let Some(id) = report["execution"]["id"].as_i64() {
-        return findings.iter().all(|finding| finding["executionId"].as_i64() == Some(id));
+    (id > 0 && findings.iter().all(|finding| finding["executionId"].as_i64() == Some(id))).then_some(id)
+}
+
+fn has_archived_evidence(report: &Value, run_id: i64) -> bool {
+    if report["runId"].as_i64() != Some(run_id) || report["outcomeOnly"] == true {
+        return false;
     }
-    // Archives made before the execution was stored can still be read and
-    // submitted if their stored findings do not mix different executions.
-    let ids = findings.iter().filter_map(|finding| finding["executionId"].as_i64())
-        .collect::<std::collections::HashSet<_>>();
-    ids.len() <= 1
-}
-
-fn has_archived_evidence(report: &Value) -> bool {
-    if report["outcomeOnly"] == true || !has_single_execution_scope(report) { return false; }
-    let Some(findings) = report["findings"].as_array().filter(|items| !items.is_empty()) else {
+    let Some(findings) = report["findings"].as_array() else {
         return false;
     };
+    if report_execution_id(report, findings).is_none() || findings.is_empty() {
+        return false;
+    }
+    let positive = |value: &Value| value.as_i64().is_some_and(|id| id > 0);
+    let text = |value: &Value| value.as_str().is_some_and(|value| !value.trim().is_empty());
     let saved: std::collections::HashSet<i64> = report["evidence"].as_array().into_iter().flatten()
-        .filter(|event| event["kind"] == "run.evidence_added" && event["text"].as_str().is_some_and(|text| !text.is_empty()))
-        .filter_map(|event| event["sequence"].as_i64())
+        .filter(|event| {
+            if event["kind"] != "run.evidence_added" || !text(&event["text"]) {
+                return false;
+            }
+            let source = &event["source"];
+            let external = &event["payload"];
+            (positive(&source["id"]) && positive(&source["line"]) && text(&source["name"]))
+                || (positive(&external["externalEvidenceId"]) && positive(&external["snapshotId"])
+                    && text(&external["snapshotKey"]) && text(&external["verifiedSourceId"])
+                    && text(&external["locator"]))
+        })
+        .filter_map(|event| event["sequence"].as_i64().filter(|sequence| *sequence > 0))
         .collect();
-    findings.iter().all(|finding| finding["evidenceSequences"].as_array().is_some_and(|sequences|
-        (report["execution"].is_null() || !sequences.is_empty())
-            && sequences.iter().all(|sequence| sequence.as_i64().is_some_and(|seq| saved.contains(&seq)))))
+    findings.iter().all(|finding|
+        finding["runId"].as_i64() == Some(run_id) && finding["reviewState"] == "confirmed"
+            && finding["evidenceSequences"].as_array().is_some_and(|sequences|
+                !sequences.is_empty()
+                    && sequences.iter().all(|sequence| sequence.as_i64().is_some_and(|seq| saved.contains(&seq)))))
 }
 
 #[cfg(test)]
-#[test]
-fn approvals_require_referenced_evidence_in_the_archive_not_live_data() {
-    let base = json!({"findings":[{"evidenceSequences":[4]}]});
-    assert!(!has_archived_evidence(&base));
-    let mut same = base.clone();
-    same["evidence"] = json!([{"sequence":4, "kind":"run.evidence_added", "text":"原文"}]);
-    assert!(has_archived_evidence(&same));
-    same["evidence"][0]["text"] = Value::Null;
-    assert!(!has_archived_evidence(&same));
-    assert!(has_archived_evidence(&json!({"findings":[{"evidenceSequences":[]}]})));
-}
+mod eligibility_tests {
+    use super::*;
 
-#[cfg(test)]
-#[test]
-fn new_archives_require_nonempty_matching_confirmed_execution_evidence() {
-    let report = json!({
-        "execution": { "id": 9 }, "outcomeOnly": false,
-        "findings": [{"executionId":9, "evidenceSequences":[4]}],
-        "evidence": [{"sequence":4, "kind":"run.evidence_added", "text":"原文"}]
-    });
-    assert!(has_archived_evidence(&report));
-    let mut outcome = report.clone();
-    outcome["outcomeOnly"] = json!(true);
-    assert!(!has_archived_evidence(&outcome));
-    let mut mixed = report.clone();
-    mixed["findings"].as_array_mut().unwrap().push(json!({"executionId":7, "evidenceSequences":[4]}));
-    assert!(!has_archived_evidence(&mixed));
-    mixed.as_object_mut().unwrap().remove("execution");
-    assert!(!has_archived_evidence(&mixed));
-    let mut missing = report;
-    missing["findings"][0]["evidenceSequences"] = json!([]);
-    assert!(!has_archived_evidence(&missing));
+    fn example() -> Value {
+        json!({
+            "runId": 6, "execution": { "id": 9 }, "outcomeOnly": false,
+            "findings": [{"runId":6, "executionId":9, "reviewState":"confirmed", "evidenceSequences":[4]}],
+            "evidence": [{"sequence":4, "kind":"run.evidence_added", "text":"原文",
+                          "source":{"id":101, "name":"design.md", "line":7}}]
+        })
+    }
+
+    #[test]
+    fn formal_review_requires_historical_quote_and_provenance() {
+        let mut report = example();
+        assert!(has_archived_evidence(&report, 6));
+        assert!(!has_archived_evidence(&report, 7));
+        report["evidence"][0]["text"] = json!("  ");
+        assert!(!has_archived_evidence(&report, 6));
+        let mut report = example();
+        report["evidence"][0]["source"] = Value::Null;
+        assert!(!has_archived_evidence(&report, 6));
+        report["evidence"][0]["payload"] = json!({
+            "externalEvidenceId":12, "snapshotId":7, "snapshotKey":"fixed-v1",
+            "verifiedSourceId":"design.md", "locator":"design.md#L7"
+        });
+        assert!(has_archived_evidence(&report, 6));
+        report["evidence"][0]["payload"]["verifiedSourceId"] = Value::Null;
+        assert!(!has_archived_evidence(&report, 6));
+    }
+
+    #[test]
+    fn formal_review_allows_complete_old_archive_but_refuses_empty_or_mixed_execution() {
+        let mut report = example();
+        let mut outcome = report.clone();
+        outcome["outcomeOnly"] = json!(true);
+        assert!(!has_archived_evidence(&outcome, 6));
+        report.as_object_mut().unwrap().remove("execution");
+        assert!(has_archived_evidence(&report, 6), "old archive with exact frozen citations");
+        let mut mixed = report.clone();
+        mixed["findings"].as_array_mut().unwrap().push(json!({
+            "runId":6, "executionId":7, "reviewState":"confirmed", "evidenceSequences":[4]
+        }));
+        assert!(!has_archived_evidence(&mixed, 6));
+        report["findings"][0]["evidenceSequences"] = json!([]);
+        assert!(!has_archived_evidence(&report, 6));
+        let mut missing = example();
+        missing["findings"][0]["executionId"] = Value::Null;
+        assert!(!has_archived_evidence(&missing, 6));
+        missing = example();
+        missing["findings"][0]["reviewState"] = json!("draft");
+        assert!(!has_archived_evidence(&missing, 6));
+    }
 }
 
 async fn archive_record(

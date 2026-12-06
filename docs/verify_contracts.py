@@ -26,6 +26,7 @@ MIGRATIONS = [
     "011_engine_release_quality_gate.sql",
     "012_run_design_diff.sql",
     "013_project_role_revocations.sql",
+    "014_engine_release_gate_policy.sql",
 ]
 EXPECTED_TABLES = {
     "runs",
@@ -680,8 +681,9 @@ def check_openapi(report):
             else:
                 operations[operation_id] = f"{method.upper()} {path}"
             responses = operation.get("responses") or {}
-            if not any(str(code).startswith("2") for code in responses):
-                report.fail(f"operation_success_{method}_{path}", "2xx の応答がありません")
+            retired = operation.get("deprecated") is True and any(str(code) == "410" for code in responses)
+            if not retired and not any(str(code).startswith("2") for code in responses):
+                report.fail(f"operation_success_{method}_{path}", "2xx または廃止済みの 410 が必要です")
             local = dict(declared)
             for parameter in operation.get("parameters") or []:
                 resolved = resolve_ref(document, parameter["$ref"]) if "$ref" in parameter else parameter

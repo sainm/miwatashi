@@ -14,7 +14,7 @@ export function ReleaseQualityGate({ projectId, candidate, close, onPublished }:
   const [selected, setSelected] = useState('')
   const [detail, setDetail] = useState<EvalRunDetail | null>(null)
   const [reviewed, setReviewed] = useState(false)
-  const [maxLatency, setMaxLatency] = useState('')
+  const policy = candidate.qualityPolicy
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
 
@@ -22,10 +22,13 @@ export function ReleaseQualityGate({ projectId, candidate, close, onPublished }:
     const controller = new AbortController()
     void listEvalRuns(projectId, controller.signal).then(items => {
       if (!controller.signal.aborted) setRuns(items.filter(item => item.comparisonReleaseId === candidate.id && item.state === 'succeeded'
-        && item.sourceMode === 'local_sources' && item.sourceIds.length > 0))
+        && item.sourceMode === 'local_sources' && item.sourceIds.length > 0 && policy
+        && item.runtimeProfile === policy.runtimeProfile
+        && item.baselineReleaseId === (policy.baselineReleaseId ?? candidate.id)
+        && item.caseVersionIds.slice().sort((a, b) => a - b).join(',') === policy.requiredCaseVersionIds.join(',')))
     }).catch(cause => { if (!controller.signal.aborted) setError(describeApiError(cause)) })
     return () => controller.abort()
-  }, [projectId, candidate.id])
+  }, [projectId, candidate.id, policy])
 
   useEffect(() => {
     if (!selected) return
@@ -37,21 +40,19 @@ export function ReleaseQualityGate({ projectId, candidate, close, onPublished }:
   }, [projectId, selected])
 
   const results = detail?.results.filter(item => item.side === 'comparison') ?? []
-  const limit = Number(maxLatency)
-  const valid = reviewed && detail?.evalRun.id === Number(selected) && results.length >= 2 && results.length <= 50
-    && results.every(item => item.status === 'passed' && typeof item.detail.adapterElapsedMs === 'number')
-    && Number.isInteger(limit) && limit >= 1 && limit <= 300_000
+  const valid = policy && reviewed && detail?.evalRun.id === Number(selected) && results.length >= 2 && results.length <= 50
+    && results.every(item => item.status === 'passed' && typeof item.detail.adapterElapsedMs === 'number' && item.detail.adapterElapsedMs <= policy.maxLatencyMs)
 
   async function promote() {
-    if (!valid || !detail || pending) return
+    if (!valid || !detail || !policy || pending) return
     setPending(true)
     setError('')
     try {
       const result = await publishEngineRelease(projectId, candidate.engineId, {
         revision: candidate.revision,
         promote: {
-          candidateReleaseId: candidate.id, evalRunId: detail.evalRun.id, maxLatencyMs: limit,
-          reviewedCaseVersionIds: results.map(item => item.caseVersionId),
+          candidateReleaseId: candidate.id, evalRunId: detail.evalRun.id, maxLatencyMs: policy.maxLatencyMs,
+          reviewedCaseVersionIds: policy.requiredCaseVersionIds,
         },
       })
       onPublished(result.data)
@@ -66,7 +67,11 @@ export function ReleaseQualityGate({ projectId, candidate, close, onPublished }:
     <div className="form-rows">
       <p>Evals の比較版にこの候補を選びます。期待する出典（資料版・行・影響判定）と、根拠不足時に断定しないケースを用意してください。全ケースで根拠のない影響断定と未検証の引用を 0 件にします。</p>
       <LinkButton to="/evals">Evals で実行・詳細確認</LinkButton>
-      {!runs.length && <Notice>条件に合う完了済み評価がありません。資料版を固定して評価を実行してください。</Notice>}
+      {!policy && <Notice tone="gold">この旧候補には固定評価方針がありません。新しい候補を登録してから再評価してください。</Notice>}
+      {policy && <>
+        <p>固定ケース版: {policy.requiredCaseVersionIds.join(', ')} ／ 上限 {policy.maxLatencyMs} ms ／ 基準版 {policy.baselineReleaseId ?? '今回の候補（初回公開）'} ／ {policy.runtimeProfile}</p>
+        {!runs.length && <Notice>一致する完了済み評価がありません。上記の固定ケース版・基準版と固定資料を選んで評価してください。</Notice>}
+      </>}
       <Field label="完了済み評価">
         <select disabled={pending} value={selected} onChange={event => {
           setSelected(event.target.value); setDetail(null); setReviewed(false); setError('')
@@ -81,14 +86,14 @@ export function ReleaseQualityGate({ projectId, candidate, close, onPublished }:
           {String(item.detail.caseKey ?? `ケース版 ${item.caseVersionId}`)}（ID {item.caseVersionId}）／
           {item.status === 'passed' ? '合格' : '不合格・未判定'} ／
           {typeof item.detail.adapterElapsedMs === 'number' ? `${item.detail.adapterElapsedMs} ms` : '計測なし'}
+          <details><summary>期待・観測結果と出典</summary><pre>{JSON.stringify({
+            checks: item.detail.checks, verifiedEvidence: item.detail.verifiedEvidence,
+          }, null, 2)}</pre></details>
         </li>)}</ul>
         <label><input type="checkbox" disabled={pending} checked={reviewed} onChange={event => setReviewed(event.target.checked)}/>
           この評価のケース版と期待結果を確認しました
         </label>
       </div>}
-      <Field label="ケースごとの実行時間の上限（ms）">
-        <input type="number" min={1} max={300_000} value={maxLatency} disabled={pending} onChange={event => setMaxLatency(event.target.value)}/>
-      </Field>
       {error && <Notice tone="red">{error}</Notice>}
     </div>
   </Modal>

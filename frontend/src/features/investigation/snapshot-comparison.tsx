@@ -10,7 +10,7 @@ type StoredSearch = {
   executionId: number;
   snapshotId: number;
   snapshotKey: string;
-  state: 'matched' | 'no_match' | 'source_unavailable';
+  state: 'matched' | 'partial' | 'no_match' | 'source_unavailable';
   hitCount: number | null;
   pinnedCount: number;
 }
@@ -34,11 +34,13 @@ const quoteLabels = {
 function sideStatus(side: ComparisonSide) {
   if (side.state === 'unavailable') return `取得不可：${side.reason}`
   if (side.state === 'no_match') return '検索成功・0 件'
+  if (side.state === 'partial') return `一部取得・${side.hits.length} 件／未確認 ${side.gaps.length} 件`
   return `検索成功・${side.hits.length} 件`
 }
 
 function savedStatus(stored: StoredSearch) {
   if (stored.state === 'source_unavailable') return '取得不可'
+  if (stored.state === 'partial') return `一部取得・${stored.hitCount ?? '—'} 件`
   return `検索成功・${stored.hitCount ?? '—'} 件`
 }
 
@@ -63,8 +65,8 @@ function Result({ comparison, evidence, evidenceError }: {
       <thead><tr><th>資料 ID・出典位置</th><th>基準版の抜粋</th><th>比較版の抜粋</th><th>照合結果</th></tr></thead>
       <tbody>{rows.map(row => <tr key={JSON.stringify([row.sourceId, row.locator])}>
         <th scope="row">{row.sourceId}<small className="block">{row.locator}</small></th>
-        <td>{row.before.length ? row.before.map(hit => <p key={hit.excerpt}>{hit.excerpt}</p>) : left.state === 'unavailable' ? '取得不可' : '検索結果なし'}</td>
-        <td>{row.after.length ? row.after.map(hit => <p key={hit.excerpt}>{hit.excerpt}</p>) : right.state === 'unavailable' ? '取得不可' : '検索結果なし'}</td>
+        <td>{row.before.length ? row.before.map(hit => <p key={hit.excerpt}>{hit.excerpt}</p>) : left.state === 'unavailable' ? '取得不可' : left.state === 'partial' ? '一部取得・未確認' : '検索結果なし'}</td>
+        <td>{row.after.length ? row.after.map(hit => <p key={hit.excerpt}>{hit.excerpt}</p>) : right.state === 'unavailable' ? '取得不可' : right.state === 'partial' ? '一部取得・未確認' : '検索結果なし'}</td>
         <td>{rowLabels[row.state]}</td>
       </tr>)}</tbody>
     </table></div>}

@@ -41,7 +41,9 @@ const impactStates = [
   { value: 'not_examined', label: 'not_examined（未調査）' },
 ]
 
-type ReleaseOption = { id: number; label: string; canEvaluateAlone: boolean }
+type ReleaseOption = { id: number; label: string; canEvaluateAlone: boolean; policy?: {
+  baselineReleaseId: number | null; requiredCaseVersionIds: number[]; runtimeProfile: string; maxLatencyMs: number
+} }
 type Check = { condition: string; status: string; required: unknown; observed: unknown; missing: unknown; reason: string }
 
 function textOf(value: unknown): string {
@@ -158,6 +160,7 @@ export function EvalsProduct() {
           list.map(item => ({
             id: item.id, label: `${engine.name} v${item.releaseNo}${item.candidate ? '（未公開候補）' : ''}`,
             canEvaluateAlone: Boolean(item.candidate || item.qualityGate),
+            policy: item.candidate ? item.qualityPolicy : undefined,
           }))))
       } catch (cause) {
         if (!controller.signal.aborted) setError(describeApiError(cause))
@@ -344,6 +347,14 @@ export function EvalsProduct() {
     ...cases.map(item => item.latestVersionId).filter((id): id is number => id !== null),
     ...selectedVersions,
   ])]
+  const candidatePolicy = releases.find(item => item.id === comparisonId)?.policy
+  function applyCandidatePolicy() {
+    if (!candidatePolicy || comparisonId === null) return
+    setBaselineId(candidatePolicy.baselineReleaseId ?? comparisonId)
+    setSelectedVersions(candidatePolicy.requiredCaseVersionIds)
+    setRuntimeProfile(candidatePolicy.runtimeProfile)
+    setSourceMode('local_sources')
+  }
   const sameRelease = baselineId !== null && baselineId === comparisonId
   const invalidSameRelease = sameRelease && !releases.some(item => item.id === comparisonId && item.canEvaluateAlone)
   const explicitVersions = sourceVersions.trim().split(/[、,\s]+/).filter(Boolean).map(value => /^\d+$/.test(value) ? Number(value) : NaN)
@@ -472,6 +483,9 @@ export function EvalsProduct() {
                 {releases.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
               </select>
             </Field>
+            {candidatePolicy && <Notice>公開用の固定ケース版 {candidatePolicy.requiredCaseVersionIds.join('、')} ／ 上限 {candidatePolicy.maxLatencyMs} ms。
+              <Button onClick={applyCandidatePolicy}>固定した評価方針を適用</Button>
+            </Notice>}
             {invalidSameRelease && <Notice tone="gold">基準版と比較版は異なる版を指定してください。</Notice>}
             {sameRelease && !invalidSameRelease && <Notice>同じ版を指定した場合は絶対条件のみを確認でき、旧版との差は判定できません。</Notice>}
             <Field label="実行プロファイル" hint="サーバー側の実行先と一致しない場合は結果に runtimeMismatch として記録されます。">

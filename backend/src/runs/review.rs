@@ -233,7 +233,7 @@ pub async fn create_submission(
         SubmissionOutcome::Open => Err(support::request_conflict(
             "このアーカイブには進行中または承認済みの申請が既にあります。",
         )),
-        SubmissionOutcome::Ineligible => Err(support::invalid_transition("実行結果のみの記録や、複数の実行を含む旧版は知識登録審査に申請できません。")),
+        SubmissionOutcome::Ineligible => Err(support::invalid_transition("確認済み所見と参照根拠（固定版・原文）を含む、単一の実行のアーカイブだけ申請できます。")),
         SubmissionOutcome::Missing => Err(support::not_found("Run またはアーカイブが見つかりません。")),
     }
 }
@@ -294,7 +294,7 @@ pub async fn decide_submission(
         }
         DecisionOutcome::Missing => Err(support::not_found("申請が見つかりません。")),
         DecisionOutcome::IncompleteEvidence => Err(support::invalid_transition(
-            "固定版に所見の根拠本文がありません。差し戻して新しいアーカイブを提出してください。",
+            "固定版の実行・確認済み所見・根拠を照合できません。差し戻して新しいアーカイブを提出してください。",
         )),
         DecisionOutcome::InvalidTransition => {
             Err(support::invalid_transition("この申請は既に審査済みです。"))

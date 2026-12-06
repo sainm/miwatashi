@@ -9,6 +9,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{StatusCode, header},
+    response::IntoResponse,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -18,14 +19,13 @@ use crate::runs::{AppState, ProjectQuery};
 use crate::support;
 use error::KnowledgeError;
 use models::{
-    AddEvidenceRequest, ConnectionBody, CreateConnectionRequest, CreateSnapshotRequest, CreateSubmissionRequest,
-    DecideSubmissionRequest, EvidenceLookup, EvidenceBody, SnapshotBody, SubmissionBody,
+    AddEvidenceRequest, ConnectionBody, CreateConnectionRequest, CreateSnapshotRequest, EvidenceLookup, EvidenceBody,
+    SnapshotBody, SubmissionBody,
 };
-use store::{ConnectionOutcome, DecisionOutcome, EvidenceOutcome, SnapshotOutcome, SubmissionOutcome};
+use store::{ConnectionOutcome, EvidenceOutcome, SnapshotOutcome};
 
 const CONNECTION_KINDS: [&str; 2] = ["external_kb", "snapshot_import"];
 const SUBMISSION_STATES: [&str; 3] = ["submitted", "approved", "returned"];
-const DECISIONS: [&str; 2] = ["approved", "returned"];
 
 #[derive(Deserialize)]
 struct SubmissionQuery {
@@ -148,6 +148,8 @@ struct SearchBody {
     state: &'static str,
     unavailable_reason: Option<&'static str>,
     hits: Vec<search::Hit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source_gaps: Vec<search::SourceGap>,
 }
 
 async fn search_snapshot(
@@ -169,12 +171,13 @@ async fn search_snapshot(
             Err(error) => Err(error),
         }
     };
-    let (state, unavailable_reason, hits) = match result {
-        Ok(hits) if hits.is_empty() => ("no_match", None, hits),
-        Ok(hits) => ("matched", None, hits),
-        Err(error) => ("source_unavailable", Some(error.code()), Vec::new()),
+    let (state, unavailable_reason, hits, source_gaps) = match result {
+        Ok(outcome) if !outcome.source_gaps.is_empty() => ("partial", None, outcome.hits, outcome.source_gaps),
+        Ok(outcome) if outcome.hits.is_empty() => ("no_match", None, outcome.hits, Vec::new()),
+        Ok(outcome) => ("matched", None, outcome.hits, Vec::new()),
+        Err(error) => ("source_unavailable", Some(error.code()), Vec::new(), Vec::new()),
     };
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(SearchBody { snapshot_id, snapshot_key, state, unavailable_reason, hits })))
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(SearchBody { snapshot_id, snapshot_key, state, unavailable_reason, hits, source_gaps })))
 }
 
 async fn resolve_snapshot(
@@ -223,7 +226,7 @@ async fn add_external_evidence(
                 let term = query.trim();
                 support::validate_required_text(term, 500, "query")?;
                 let hits = binding.search(&snapshot_key, term).await.map_err(verification_unavailable)?;
-                hits.iter().any(|hit| hit.source_id == verification.source_id
+                hits.hits.iter().any(|hit| hit.source_id == verification.source_id
                     && hit.locator == request.locator && hit.excerpt == request.excerpt)
             }
             EvidenceLookup::Graph { trace } => graph::recheck_evidence(
@@ -283,11 +286,13 @@ fn verification_unavailable(error: search::Failure) -> KnowledgeError {
     KnowledgeError::SourceUnavailable(error.code())
 }
 
-async fn list_submissions(
+// Legacy records have no immutable report binding. Retain their project-scoped
+// audit history without treating it as input to the formal review workflow.
+async fn list_legacy_submissions(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
     Query(query): Query<SubmissionQuery>,
-) -> Result<Json<Vec<SubmissionBody>>, KnowledgeError> {
+) -> Result<impl IntoResponse, KnowledgeError> {
     support::validate_identifier(&project_id, "projectId")?;
     if let Some(state_filter) = query.state.as_deref() {
         support::validate_choice(state_filter, &SUBMISSION_STATES, "state")?;
@@ -295,81 +300,34 @@ async fn list_submissions(
     authorize(&state, &project_id, &support::READ_ROLES).await?;
     let submissions =
         store::list_submissions(state.store.pool(), &project_id, query.state.as_deref()).await?;
-    Ok(Json(submissions.into_iter().map(SubmissionBody::from).collect()))
+    Ok(([(header::CACHE_CONTROL, "no-store")],
+        Json(submissions.into_iter().map(SubmissionBody::from).collect::<Vec<_>>())))
 }
 
-async fn create_submission(
+fn legacy_submission_gone() -> impl IntoResponse {
+    (StatusCode::GONE, [(header::CACHE_CONTROL, "no-store")], Json(json!({
+        "error": "旧方式のナレッジ申請は閲覧専用です。調査報告をアーカイブし、固定版から知識登録審査を申請してください。",
+        "code": "invalid_transition",
+    })))
+}
+
+async fn refuse_legacy_submission(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
-    support::JsonBody(request): support::JsonBody<CreateSubmissionRequest>,
-) -> Result<(StatusCode, Json<SubmissionBody>), KnowledgeError> {
+) -> Result<impl IntoResponse, KnowledgeError> {
     support::validate_identifier(&project_id, "projectId")?;
-    support::validate_identifier(&request.request_id, "requestId")?;
-    support::validate_required_text(&request.reason, 2000, "reason")?;
-    if let Some(run_id) = request.run_id {
-        support::validate_positive(run_id, "runId")?;
-    }
     authorize(&state, &project_id, &support::INVESTIGATOR_ROLES).await?;
-    let payload = support::canonical(&json!({ "runId": request.run_id, "reason": request.reason }));
-    match store::create_submission(
-        state.store.pool(),
-        &crate::identity::subject(),
-        &project_id,
-        &request.request_id,
-        &payload,
-        request.run_id,
-        &request.reason,
-    )
-    .await?
-    {
-        SubmissionOutcome::Created(record) => Ok((StatusCode::CREATED, Json(SubmissionBody::from(record)))),
-        SubmissionOutcome::Existing(record) => Ok((StatusCode::OK, Json(SubmissionBody::from(record)))),
-        SubmissionOutcome::Conflict => {
-            Err(support::request_conflict("同じ requestId で異なる内容が送信されました。").into())
-        }
-        SubmissionOutcome::Missing => Err(support::not_found("プロジェクトまたは Run が見つかりません。").into()),
-    }
+    Ok(legacy_submission_gone())
 }
 
-async fn decide_submission(
+async fn refuse_legacy_decision(
     State(state): State<AppState>,
     Path((project_id, submission_id)): Path<(String, String)>,
-    support::JsonBody(request): support::JsonBody<DecideSubmissionRequest>,
-) -> Result<Json<SubmissionBody>, KnowledgeError> {
+) -> Result<impl IntoResponse, KnowledgeError> {
     support::validate_identifier(&project_id, "projectId")?;
-    support::validate_identifier(&request.request_id, "requestId")?;
-    let submission_id = support::parse_id(&submission_id, "submissionId")?;
-    support::validate_choice(&request.decision, &DECISIONS, "decision")?;
-    support::validate_optional_text(request.comment.as_deref(), 2000, "comment")?;
+    support::parse_id(&submission_id, "submissionId")?;
     authorize(&state, &project_id, &support::REVIEWER_ROLES).await?;
-    let payload = support::canonical(&json!({
-        "submissionId": submission_id,
-        "decision": request.decision,
-        "comment": request.comment,
-    }));
-    match store::decide_submission(
-        state.store.pool(),
-        &crate::identity::subject(),
-        &project_id,
-        submission_id,
-        &request.request_id,
-        &payload,
-        &request.decision,
-        request.comment.as_deref(),
-    )
-    .await?
-    {
-        DecisionOutcome::Decided(record) | DecisionOutcome::Existing(record) => {
-            Ok(Json(SubmissionBody::from(record)))
-        }
-        DecisionOutcome::Conflict => {
-            Err(support::request_conflict("同じ requestId で異なる内容が送信されました。").into())
-        }
-        DecisionOutcome::Missing => Err(support::not_found("申請が見つかりません。").into()),
-        DecisionOutcome::InvalidTransition => {
-            Err(support::invalid_transition("この申請は既に審査済みです。").into())
-        }
-    }
+    Ok(legacy_submission_gone())
 }
 
 pub fn router(state: AppState) -> Router {
@@ -393,11 +351,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/runs/{id}/external-evidence", get(list_external_evidence).post(add_external_evidence))
         .route(
             "/api/projects/{projectId}/knowledge/submissions",
-            get(list_submissions).post(create_submission),
+            get(list_legacy_submissions).post(refuse_legacy_submission),
         )
         .route(
             "/api/projects/{projectId}/knowledge/submissions/{submissionId}/decision",
-            post(decide_submission),
+            post(refuse_legacy_decision),
         )
         .with_state(state)
 }

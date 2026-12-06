@@ -5,25 +5,28 @@ use sqlx::Row;
 
 use crate::runs::AppState;
 
-pub fn spawn_worker(state: AppState) {
-    tokio::spawn(async move {
-        let pool = state.store.pool();
-        if let Err(error) = sqlx::query(
+pub(crate) async fn recover_interrupted(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
             "UPDATE asset_suggestions SET state = 'failed', failure_code = 'interrupted', finished_at = now()
              WHERE state = 'running'",
         )
         .execute(pool)
-        .await
-        {
-            eprintln!("asset suggestion recovery failure: {error}");
-        }
-        loop {
+        .await?;
+    Ok(())
+}
+
+pub fn spawn_worker(state: AppState, mut stop: tokio::sync::watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while !*stop.borrow() {
             if let Err(error) = generate_next(&state).await {
-                eprintln!("asset suggestion worker failure: {error}");
+                eprintln!("assets worker failure: {error}");
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::select! {
+                _ = stop.wait_for(|value| *value) => break,
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
         }
-    });
+    })
 }
 
 async fn generate_next(state: &AppState) -> Result<(), sqlx::Error> {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::execution_store::{AdapterInfo, CancelOutcome, ClaimedExecution, EnqueueOutcome, ExecutionRecord, FinalizeOutcome};
 use super::{ApiError, AppState, ProjectQuery, timestamp, validate_identifier, validate_positive};
 use crate::runtime::{
-    CancellationSignal, ExecutionFailure, ExecutionInput, ExecutionOutput, MAX_SOURCES_PER_EXECUTION, ProgressSink,
+    CancellationSignal, ExecutionFailure, ExecutionInput, ExecutionOutput, MAX_OPEN_QUESTIONS, MAX_SOURCES_PER_EXECUTION, ProgressSink,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -182,8 +182,16 @@ pub async fn create_execution(
         version: adapter.version().to_owned(),
         mode: adapter.mode().to_owned(),
     };
+    let selected_release = state.store.engine_release_for_run(&query.project_id, run_id).await?;
+    if let Some(release_id) = selected_release {
+        if !crate::registry::store::permits_release_runtime(state.store.pool(), &query.project_id, release_id, adapter).await? {
+            return Err(ApiError::unprocessable(
+                "Engine の公開時と現在の実行環境が一致しません。現在の環境で評価と公開をやり直してください。",
+            ).with_code("invalid_transition"));
+        }
+    }
     let engine_release_id = if adapter.mode() == "connected" {
-        match state.store.engine_release_for_run(&query.project_id, run_id).await? {
+        match selected_release {
             Some(release_id) => Some(release_id),
             None => {
                 return Err(
@@ -289,17 +297,15 @@ pub async fn cancel_execution(
     }
 }
 
-pub fn spawn_worker(state: AppState) -> tokio::task::JoinHandle<()> {
+pub fn spawn_worker(state: AppState, mut stop: tokio::sync::watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        if let Err(error) = state.store.recover_interrupted().await {
-            eprintln!("execution recovery failure: {error}");
-        }
         let notify = state.store.subscribe();
-        loop {
+        while !*stop.borrow() {
             // 停止要求だけ残して Worker が手放した実行を先に終端させる。
             if let Err(error) = state.store.settle_orphan_cancels().await {
                 eprintln!("orphan cancel settlement failure: {error}");
             }
+            if *stop.borrow() { break; }
             match state.store.claim_execution().await {
                 Ok(Some(claimed)) => run_execution(&state, claimed).await,
                 Ok(None) => {}
@@ -309,6 +315,7 @@ pub fn spawn_worker(state: AppState) -> tokio::task::JoinHandle<()> {
             tokio::pin!(notified);
             notified.as_mut().enable();
             tokio::select! {
+                _ = stop.wait_for(|value| *value) => break,
                 _ = &mut notified => {}
                 _ = tokio::time::sleep(POLL_INTERVAL) => {}
             }
@@ -324,6 +331,22 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
             .await;
         return;
     };
+    if let Some(release) = &claimed.engine {
+        let rejection = match crate::registry::store::permits_release_runtime(
+            state.store.pool(), &claimed.project_id, release.release_id, &adapter,
+        ).await {
+            Ok(true) => None,
+            Ok(false) => Some("engine_quality_runtime_changed"),
+            Err(error) => {
+                eprintln!("quality runtime check failed: {error}");
+                Some("storage_failed")
+            }
+        };
+        if let Some(code) = rejection {
+            let _ = state.store.settle_execution(claimed.run_id, claimed.id, Some(code)).await;
+            return;
+        }
+    }
     let cancellation = CancellationSignal::new();
     let watcher = {
         let store = state.store.clone();
@@ -389,6 +412,7 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
         objective: claimed.objective,
         pinned_source_ids: claimed.source_ids,
         external_evidence: claimed.external_evidence,
+        external_source_gaps: Vec::new(),
         engine: claimed.engine,
     };
     let progress = ProgressSink::new(state.store.clone(), &input, cancellation.clone());
@@ -459,20 +483,27 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
                     return Err(ExecutionFailure::Interrupted);
                 }
                 let hits = snapshot.search(&input.project_id, &input.objective).await;
-                let (status, pins) = state.store.record_snapshot_search(input.execution_id, input.run_id, &snapshot, hits)
+                let (status, pins, gaps) = state.store.record_snapshot_search(input.execution_id, input.run_id, &snapshot, hits)
                     .await.map_err(|error| {
                         eprintln!("snapshot search persistence failure: {error}");
                         ExecutionFailure::StorageFailed
                     })?.ok_or(ExecutionFailure::Interrupted)?;
                 if pins.is_empty() {
+                    let is_partial = status == "partial";
                     return Ok(ExecutionOutput {
-                        result_kind: status, findings: Vec::new(), evidence_refs: Vec::new(),
-                        evidence_scopes: Vec::new(), examined_scopes: Vec::new(), open_questions: Vec::new(),
+                        result_kind: if is_partial { "insufficient_evidence".to_owned() } else { status },
+                        findings: Vec::new(), evidence_refs: Vec::new(), evidence_scopes: Vec::new(),
+                        examined_scopes: Vec::new(), open_questions: source_gap_questions(&gaps),
                     });
                 }
                 input.external_evidence = pins;
+                input.external_source_gaps = gaps;
             }
-            adapter.execute(&input, &progress, &cancellation).await
+            let mut output = adapter.execute(&input, &progress, &cancellation).await?;
+            if !input.external_source_gaps.is_empty() {
+                apply_snapshot_partial(&mut output, &input.external_source_gaps)?;
+            }
+            Ok(output)
         } => result,
     };
     watcher.abort();
@@ -505,4 +536,35 @@ async fn run_execution(state: &AppState, claimed: ClaimedExecution) {
             let _ = state.store.settle_execution(claimed.run_id, claimed.id, code).await;
         }
     }
+}
+
+fn source_gap_questions(gaps: &[crate::knowledge::search::SourceGap]) -> Vec<String> {
+    gaps.iter().map(|gap| {
+        let scope = gap.related_source_id.as_ref()
+            .map_or_else(|| gap.source_id.clone(), |available| format!("{available} → {}", gap.source_id));
+        format!("{scope}：未確認（{}）。", gap.reason.text())
+    }).collect()
+}
+
+fn apply_snapshot_partial(
+    output: &mut ExecutionOutput, gaps: &[crate::knowledge::search::SourceGap],
+) -> Result<(), ExecutionFailure> {
+    // Coverage came from MCP, not model prose. Never finalize a definite conclusion
+    // from an explicitly incomplete Snapshot, even if it cites an available quote.
+    if output.result_kind != "insufficient_evidence"
+        || output.findings.iter().any(|finding| finding.impact_state != "unknown")
+    {
+        return Err(ExecutionFailure::InvalidOutput);
+    }
+    let mut questions = source_gap_questions(gaps);
+    for question in output.open_questions.drain(..) {
+        if !questions.contains(&question) {
+            questions.push(question);
+        }
+    }
+    if questions.len() > MAX_OPEN_QUESTIONS {
+        return Err(ExecutionFailure::InvalidOutput);
+    }
+    output.open_questions = questions;
+    Ok(())
 }

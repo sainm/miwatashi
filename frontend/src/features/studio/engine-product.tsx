@@ -18,6 +18,7 @@ import {
 } from '../../api/client'
 import { describeApiError } from '../../api/errors'
 import { ReleaseQualityGate } from './release-quality-gate'
+import { StageQualityPolicy, type StageQualityPolicyInput } from './stage-quality-policy'
 import type { Engine, EngineRelease, EngineValidation, ProjectSettings } from '../../api/schemas'
 import { useProductProjects } from '../../app/product-projects'
 import { go } from '../../app/store'
@@ -69,6 +70,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [dialog, setDialog] = useState<'publish' | 'activate' | 'create' | 'promote'>()
+  const [stagePolicy, setStagePolicy] = useState<StageQualityPolicyInput>()
   const [target, setTarget] = useState<EngineRelease | null>(null)
   const [name, setName] = useState('')
 
@@ -211,12 +213,12 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
   }
 
   function publish(stageForEvaluation: boolean) {
-    if (!engine || !projectId || !validation) return
+    if (!engine || !projectId || !validation || (stageForEvaluation && !stagePolicy)) return
     void run('publish', async () => {
       const result = await publishEngineRelease(projectId, engine.id, {
         revision: engine.revision,
         assetVersionIds: numbers(validation.detail.assetVersionIds),
-        stageForEvaluation,
+        stageForEvaluation, qualityPolicy: stageForEvaluation ? stagePolicy : undefined,
       })
       setDialog(undefined)
       setNotice(result.data.candidate ? `未公開候補 ${result.data.id} を登録しました。Evals で確認してください。` : `release ${result.data.releaseNo} を公開しました。`)
@@ -289,6 +291,8 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
           {published.length ? <>
             <Field label="比較元の公開版"><select value={baseline || String(published[0].id)} onChange={event => setBaseline(event.target.value)}>{published.map(release => <option key={release.id} value={release.id}>release {release.releaseNo}（revision {release.revision}）</option>)}</select></Field>
             <Diff before={schemaView(baselineRelease?.content ?? {})} after={yaml}/>
+      {projectId && <StageQualityPolicy key={projectId} projectId={projectId} pending={pending !== ''} onPolicy={setStagePolicy}/>}
+
           </> : <Notice>公開版がありません。先に検証して公開してください。</Notice>}
         </div></Panel>
         <Panel title="公開版の履歴" icon={CloudUpload}>{published.length ? published.map(release => <div key={release.id} className="side-record">
@@ -440,7 +444,7 @@ export function EngineStudioProduct({ id, compare }: { id?: string; compare: boo
     </div>
     {dialog === 'publish' && <Modal title="エンジン構成を公開" close={() => setDialog(undefined)} actions={<>
       {!qualityGateRequired && <Button disabled={pending !== ''} onClick={() => publish(false)}>確認して公開</Button>}
-      <Button tone="primary" disabled={pending !== ''} onClick={() => publish(true)}>品質ゲート用の候補に登録</Button>
+      <Button tone="primary" disabled={pending !== '' || !stagePolicy} onClick={() => publish(true)}>品質ゲート用の候補に登録</Button>
     </>}>
       <p>{engine.name} の revision {engine.revision}。候補を登録すると、このエンジンの以降の公開には品質ゲートを通過する必要があります。未公開候補は Evals でのみ使用できます。</p>
       <Diff before={schemaView(baselineRelease?.content ?? {})} after={yaml}/>

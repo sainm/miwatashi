@@ -1,6 +1,6 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises'
 import { createServer as createSocket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,6 +101,59 @@ async function ready(api, port) {
     await delay(100)
   }
   throw new Error(`ポート ${port} の API が起動しませんでした。`)
+}
+
+async function verifyPrimaryRecovery(binary, environment, pgport, password) {
+  const apiEnv = { ...environment, MIWATASHI_EXECUTION_ADAPTER: 'fixture' }
+  const pgEnv = { ...localEnv, PGHOST: '127.0.0.1', PGPORT: String(pgport), PGUSER: 'verify',
+    PGPASSWORD: password, PGDATABASE: 'postgres', PGCONNECT_TIMEOUT: '5' }
+  const sql = query => execFileSync('psql', ['--no-psqlrc', '--set', 'ON_ERROR_STOP=1', '-At', '--command', query],
+    { cwd: root, env: pgEnv, encoding: 'utf8', timeout: 15000 }).trim()
+  const keyScope = "database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'advisory' AND granted AND classid = 1296652097::oid AND objid = 1381322289::oid AND objsubid = 2"
+  const live = []
+  async function exited(api, ms = 12000) {
+    return Promise.race([api.done.then(() => true, () => false), delay(ms, 'deadline', { ref: false })])
+  }
+  try {
+    let first = start(binary, [], apiEnv)
+    live.push(first)
+    await ready(first, 4320)
+    // Seed one synthetic interrupted execution while the primary is alive.
+    // Starting a duplicate must not run global recovery against this row.
+    const project = 'primary-fixture-' + randomBytes(6).toString('hex')
+    sql(`INSERT INTO projects (id, display_name) VALUES ('${project}', '単一起動の検証')`)
+    const runId = Number(sql(`INSERT INTO runs (project_id, request_id, title, objective)
+      VALUES ('${project}', 'primary-run', '再起動の検証', '合成データ') RETURNING id`).split('\n')[0])
+    const execId = Number(sql(`INSERT INTO run_executions (run_id, request_id, request_spec_json, status, mode, adapter, adapter_version, started_at)
+      VALUES (${runId}, 'primary-running', '{}'::jsonb, 'running', 'fixture', 'fixture', 'synthetic', now()) RETURNING id`).split('\n')[0])
+    if (!Number.isSafeInteger(runId) || !Number.isSafeInteger(execId) || execId < 1) throw new Error('再起動用合成データを作成できません。')
+    const duplicate = spawnSync(binary, [], { cwd: root, env: apiEnv, encoding: 'utf8', timeout: 10000 })
+    if (duplicate.status === null || duplicate.status === 0 || !duplicate.stderr.includes('Miwatashi primary already holds this database')
+        || sql(`SELECT status FROM run_executions WHERE id = ${execId}`) !== 'running') {
+      throw new Error('二重起動が安全に停止せず、または稼働中の実行が変更されました。')
+    }
+    signalChild(first.child, 'SIGTERM')
+    if (await exited(first) !== true) throw new Error('SIGTERM で正常終了しませんでした。')
+    for (let retry = 0; retry < 20 && sql(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE ${keyScope})`) === 't'; retry++) {
+      await delay(100)
+    }
+    const resumed = start(binary, [], apiEnv)
+    live.push(resumed)
+    await ready(resumed, 4320)
+    if (sql(`SELECT status || ':' || failure_code FROM run_executions WHERE id = ${execId}`) !== 'failed:engine_interrupted') {
+      throw new Error('再起動後に中断した実行の状態を回復できませんでした。')
+    }
+    // Terminate only the dedicated advisory session of this disposable test DB.
+    if (sql(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE ${keyScope}`) !== 't' || await exited(resumed) !== false) {
+      throw new Error('起動ロック用 DB セッションの消失を検知して停止できませんでした。')
+    }
+    console.log('単一起動と回復: 二重起動を拒否、実行状態を保持、SIGTERM 後の回復とロック消失時の停止を確認。')
+  } finally {
+    for (const api of live) {
+      signalChild(api.child, 'SIGKILL')
+      await api.done.catch(() => {})
+    }
+  }
 }
 
 // Run only after all product processes have exited. The caller supplies the
@@ -208,9 +261,12 @@ try {
     await run('npm', ['run', 'build'], demoEnv)
     await run('npm', ['test'], demoEnv)
     await productSuite('製品モード（固定応答）', binary, { ...env, MIWATASHI_EXECUTION_ADAPTER: 'fixture' },
-      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-report-execution-scope', 'verify-local-source-diff', 'verify-run-design-diff', 'verify-change-review', 'verify-role-revocation'])
+      ['verify-eval-source-pin', 'verify-run-workflow', 'verify-evidence-context', 'verify-report-execution-scope', 'verify-local-source-diff', 'verify-run-design-diff', 'verify-change-review', 'verify-role-revocation'])
+    const qualityHome = join(directory, 'codex-quality-synthetic')
+    await mkdir(qualityHome, { mode: 0o700 })
     await productSuite('製品モード（固定 App Server：順位付け・補足・JSP）', binary, {
       ...env, MIWATASHI_EXECUTION_ADAPTER: 'codex', MIWATASHI_CODEX_BIN: fixture('replan-app-server.py'),
+      MIWATASHI_QUALITY_RUNTIME_REVISION: 'synthetic-replan-fixture-v1', MIWATASHI_CODEX_HOME: qualityHome,
     }, ['verify-dynamic-plan', 'verify-replan-progress', 'verify-local-task-search', 'verify-release-quality-gate'])
   }
   if (codexOnly) {
@@ -238,8 +294,11 @@ try {
       projectId: 'cis', assetReleaseId: 77101, tool: 'check_metadata', command: fixture('run-readonly-mcp.py'), readOnly: true, sendObjective: true,
     }]),
     MIWATASHI_VERIFY_EXTERNAL_EXECUTION: '1',
-  }, cisOnly ? ['verify-cis-simulation', 'verify-knowledge-gaps', 'verify-snapshot-comparison'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-knowledge-gaps', 'verify-snapshot-comparison', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination', 'verify-market-copilot'])
-  if (args.includes('--sql-contracts')) await verifyBackupRestore(pgport, password)
+  }, cisOnly ? ['verify-cis-simulation', 'verify-partial-snapshot-run', 'verify-knowledge-gaps', 'verify-snapshot-comparison'] : ['verify-knowledge-mcp', 'verify-cis-simulation', 'verify-partial-snapshot-run', 'verify-knowledge-gaps', 'verify-snapshot-comparison', 'verify-agent-profile', 'verify-run-readonly-mcp', 'verify-studio-combination', 'verify-market-copilot'])
+  if (args.includes('--sql-contracts')) {
+    await verifyPrimaryRecovery(binary, env, pgport, password)
+    await verifyBackupRestore(pgport, password)
+  }
   console.log('\n合成データによる製品受入が完了しました。実モデル・企業環境への接続はしていません。')
 } catch (error) {
   console.error(error.message)

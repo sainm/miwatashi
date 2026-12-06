@@ -773,66 +773,85 @@ async fn knowledge_connection_snapshot_evidence_and_review() {
     .await;
     assert_eq!(status, 404, "{crossed}");
 
-    let (status, submission) = call(
-        harness.address,
-        "POST",
-        &format!("/api/projects/{project_id}/knowledge/submissions"),
-        Some(json!({ "requestId": "submission-1", "runId": run_id, "reason": "正式反映の相談" })),
+    // Existing history remains readable, but an unbound record can never advance
+    // through the formal archive review pathway or be changed by the old API.
+    let legacy_id: i64 = sqlx::query_scalar(
+        "INSERT INTO knowledge_submissions (project_id, state, reason) VALUES ($1, 'submitted', '合成: 旧方式の審査記録') RETURNING id",
     )
-    .await;
-    assert_eq!(status, 201, "{submission}");
-    assert_eq!(submission["state"], "submitted");
-    let submission_id = submission["id"].as_i64().expect("submission id");
+    .bind(&project_id)
+    .fetch_one(harness.store.pool())
+    .await
+    .expect("legacy fixture");
+    let legacy_path = format!("/api/projects/{project_id}/knowledge/submissions");
+    for request in [
+        json!({ "requestId": "submission-1", "runId": run_id, "reason": "正式反映の相談" }),
+        json!({ "requestId": "submission-2", "reason": "調査なしの旧申請" }),
+    ] {
+        let (status, refused) = call(harness.address, "POST", &legacy_path, Some(request)).await;
+        assert_eq!(status, 410, "{refused}");
+        assert_eq!(refused["code"], "invalid_transition");
+    }
 
-    let (status, listed) = call(
-        harness.address,
-        "GET",
-        &format!("/api/projects/{project_id}/knowledge/submissions?state=submitted"),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200);
+    for decision in ["approved", "returned"] {
+        let (status, refused) = call(
+            harness.address, "POST", &format!("{legacy_path}/{legacy_id}/decision"),
+            Some(json!({ "requestId": "legacy-decision", "decision": decision })),
+        )
+        .await;
+        assert_eq!(status, 410, "{refused}");
+        assert_eq!(refused["code"], "invalid_transition");
+    }
+
+    let (status, listed) = call(harness.address, "GET", &format!("{legacy_path}?state=submitted"), None).await;
+    assert_eq!(status, 200, "{listed}");
     assert_eq!(listed.as_array().expect("array").len(), 1);
-
-    let (status, invalid) = call(
-        harness.address,
-        "GET",
-        &format!("/api/projects/{project_id}/knowledge/submissions?state=unknown"),
-        None,
-    )
-    .await;
+    assert_eq!(listed[0]["id"], legacy_id);
+    assert_eq!(listed[0]["state"], "submitted");
+    assert!(listed[0]["decidedAt"].is_null());
+    let (status, approved) = call(harness.address, "GET", &format!("{legacy_path}?state=approved"), None).await;
+    assert_eq!(status, 200, "{approved}");
+    assert_eq!(approved, json!([]));
+    let (status, invalid) = call(harness.address, "GET", &format!("{legacy_path}?state=unknown"), None).await;
     assert_eq!(status, 400, "{invalid}");
+    let (status, outside) = call(
+        harness.address, "GET", &format!("/api/projects/{other_project}/knowledge/submissions"), None,
+    ).await;
+    assert_eq!(status, 200, "{outside}");
+    assert_eq!(outside, json!([]));
+    let (status, formal) = call(
+        harness.address, "GET", &format!("/api/projects/{project_id}/review-submissions"), None,
+    ).await;
+    assert_eq!(status, 200, "{formal}");
+    assert_eq!(formal, json!([]));
 
-    let decision_path = format!("/api/projects/{project_id}/knowledge/submissions/{submission_id}/decision");
-    let (status, decided) = call(
-        harness.address,
-        "POST",
-        &decision_path,
-        Some(json!({ "requestId": "decision-1", "decision": "approved", "comment": "確認済み" })),
-    )
-    .await;
-    assert_eq!(status, 200, "{decided}");
-    assert_eq!(decided["state"], "approved");
-    assert!(decided["decidedAt"].is_string());
+    insert_confirmed_finding(&harness, run_id).await;
+    let archive_path = format!("/api/runs/{run_id}/archives?projectId={project_id}");
+    let (status, archive) = call(harness.address, "POST", &archive_path,
+        Some(json!({"requestId":"pinned-review-archive", "revision":1}))).await;
+    assert_eq!(status, 201, "{archive}");
+    let eligible_id = archive["id"].as_i64().expect("eligible archive");
+    assert!(archive["report"]["evidence"][0]["source"]["line"].is_number());
+    let incomplete_id: i64 = sqlx::query_scalar(
+        "INSERT INTO run_archives (run_id, revision, report_json, content_hash, archived_by) SELECT run_id, 2, report_json - 'evidence', content_hash, archived_by FROM run_archives WHERE id = $1 RETURNING id",
+    ).bind(eligible_id).fetch_one(harness.store.pool()).await.expect("incomplete archived fixture");
+    let formal_path = format!("/api/runs/{run_id}/review-submissions?projectId={project_id}");
+    let (status, refused) = call(harness.address, "POST", &formal_path,
+        Some(json!({"requestId":"incomplete-proof", "archiveId":incomplete_id, "reason":"出典が欠落した固定版"}))).await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["code"], "invalid_transition");
 
-    let (status, resent) = call(
-        harness.address,
-        "POST",
-        &decision_path,
-        Some(json!({ "requestId": "decision-1", "decision": "approved", "comment": "確認済み" })),
-    )
-    .await;
-    assert_eq!(status, 200, "{resent}");
-
-    let (status, again) = call(
-        harness.address,
-        "POST",
-        &decision_path,
-        Some(json!({ "requestId": "decision-2", "decision": "returned" })),
-    )
-    .await;
-    assert_eq!(status, 422, "{again}");
-    assert_eq!(again["code"], "invalid_transition");
+    let (status, submitted) = call(harness.address, "POST", &formal_path,
+        Some(json!({"requestId":"eligible-proof", "archiveId":eligible_id, "reason":"出典と原文が固定された記録"}))).await;
+    assert_eq!(status, 201, "{submitted}");
+    let formal_id = submitted["id"].as_i64().expect("formal submission");
+    let decision_path = format!("/api/runs/{run_id}/review-submissions/{formal_id}/decision?projectId={project_id}");
+    let (status, decision) = call(harness.address, "POST", &decision_path,
+        Some(json!({"requestId":"eligible-decision", "decision":"approved"}))).await;
+    assert_eq!(status, 200, "{decision}");
+    assert_eq!(decision["state"], "approved");
+    assert_eq!(decision["archiveId"], eligible_id);
+    let (_, approved) = call(harness.address, "GET", &format!("{legacy_path}?state=approved"), None).await;
+    assert_eq!(approved, json!([]), "formal review must not update the old table");
 
     cleanup(&harness, &project_id).await;
     cleanup(&harness, &other_project).await;

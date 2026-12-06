@@ -145,6 +145,8 @@ pub struct ReleaseBody {
     pub candidate: bool,
     #[serde(rename = "qualityGate", skip_serializing_if = "Option::is_none")]
     pub quality_gate: Option<Value>,
+    #[serde(rename = "qualityPolicy", skip_serializing_if = "Option::is_none")]
+    pub quality_policy: Option<super::quality_gate::PublicPolicy>,
     #[serde(rename = "publishedAt")]
     pub published_at: String,
 }
@@ -162,6 +164,7 @@ impl From<ReleaseRecord> for ReleaseBody {
             asset_version_ids: record.asset_version_ids,
             candidate: record.candidate,
             quality_gate: record.quality_gate,
+            quality_policy: record.quality_policy.map(|policy| policy.public),
             published_at: timestamp(record.published_at),
         }
     }
@@ -295,8 +298,17 @@ pub struct CreateReleaseRequest {
     pub asset_version_ids: Vec<i64>,
     #[serde(rename = "stageForEvaluation", default)]
     pub stage_for_evaluation: bool,
+    #[serde(rename = "qualityPolicy", default)]
+    pub quality_policy: Option<StagePolicyInput>,
     #[serde(default)]
     pub promote: Option<PromoteCandidate>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StagePolicyInput {
+    pub required_case_version_ids: Vec<i64>,
+    pub max_latency_ms: u64,
 }
 
 #[derive(Deserialize, Serialize)]

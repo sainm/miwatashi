@@ -3,8 +3,6 @@ use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 pub const OPERATION_CREATE_CONNECTION: &str = "knowledge.connections.create";
 pub const OPERATION_CREATE_SNAPSHOT: &str = "knowledge.snapshots.create";
-pub const OPERATION_CREATE_SUBMISSION: &str = "knowledge.submissions.create";
-pub const OPERATION_DECIDE_SUBMISSION: &str = "knowledge.submissions.decide";
 
 const CONNECTION_COLUMNS: &str =
     "c.id, c.project_id, c.kind, c.ref_key, c.display_name, c.state, c.created_at, c.updated_at";
@@ -16,7 +14,6 @@ const EVIDENCE_COLUMNS: &str =
 const EVIDENCE_RETURN: &str = "id, run_id, snapshot_id, locator, excerpt, verified_source_id, content_hash, created_at";
 const SUBMISSION_COLUMNS: &str =
     "s.id, s.project_id, s.run_id, s.state, s.reason, s.decision_comment, s.created_at, s.decided_at";
-const SUBMISSION_RETURN: &str = "id, project_id, run_id, state, reason, decision_comment, created_at, decided_at";
 const CONNECTION_UNIQUE: &str = "knowledge_connections_project_id_ref_key_key";
 const SNAPSHOT_UNIQUE: &str = "knowledge_snapshots_connection_id_snapshot_key_key";
 
@@ -80,21 +77,6 @@ pub enum EvidenceOutcome {
     Conflict,
     ScopeConflict,
     Missing,
-}
-
-pub enum SubmissionOutcome {
-    Created(SubmissionRecord),
-    Existing(SubmissionRecord),
-    Conflict,
-    Missing,
-}
-
-pub enum DecisionOutcome {
-    Decided(SubmissionRecord),
-    Existing(SubmissionRecord),
-    Conflict,
-    Missing,
-    InvalidTransition,
 }
 
 pub async fn member_roles(pool: &PgPool, subject: &str, project_id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
@@ -395,152 +377,6 @@ pub async fn list_submissions(
     Ok(rows.into_iter().map(submission_from_row).collect())
 }
 
-pub async fn create_submission(
-    pool: &PgPool,
-    subject: &str,
-    project_id: &str,
-    request_id: &str,
-    payload: &str,
-    run_id: Option<i64>,
-    reason: &str,
-) -> Result<SubmissionOutcome, sqlx::Error> {
-    let mut transaction = pool.begin().await?;
-    if let Some((matches, resource_id)) = journal_entry(
-        &mut transaction,
-        subject,
-        project_id,
-        OPERATION_CREATE_SUBMISSION,
-        request_id,
-        payload,
-    )
-    .await?
-    {
-        transaction.rollback().await?;
-        if !matches {
-            return Ok(SubmissionOutcome::Conflict);
-        }
-        let Some(submission_id) = resource_id else {
-            return Ok(SubmissionOutcome::Missing);
-        };
-        let mut connection = pool.acquire().await?;
-        return Ok(match submission_record(&mut connection, project_id, submission_id).await? {
-            Some(record) => SubmissionOutcome::Existing(record),
-            None => SubmissionOutcome::Missing,
-        });
-    }
-    if let Some(run_id) = run_id {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id = $1 AND project_id = $2)")
-            .bind(run_id)
-            .bind(project_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-        if !exists {
-            transaction.rollback().await?;
-            return Ok(SubmissionOutcome::Missing);
-        }
-    }
-    let row = sqlx::query(&format!(
-        "INSERT INTO knowledge_submissions (project_id, run_id, state, reason) VALUES ($1, $2, 'submitted', $3) RETURNING {SUBMISSION_RETURN}"
-    ))
-    .bind(project_id)
-    .bind(run_id)
-    .bind(reason)
-    .fetch_one(&mut *transaction)
-    .await?;
-    let record = submission_from_row(row);
-    record_request(
-        &mut transaction,
-        subject,
-        project_id,
-        OPERATION_CREATE_SUBMISSION,
-        request_id,
-        payload,
-        Some(record.id),
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(SubmissionOutcome::Created(record))
-}
-
-pub async fn decide_submission(
-    pool: &PgPool,
-    subject: &str,
-    project_id: &str,
-    submission_id: i64,
-    request_id: &str,
-    payload: &str,
-    decision: &str,
-    comment: Option<&str>,
-) -> Result<DecisionOutcome, sqlx::Error> {
-    let mut transaction = pool.begin().await?;
-    if let Some((matches, resource_id)) = journal_entry(
-        &mut transaction,
-        subject,
-        project_id,
-        OPERATION_DECIDE_SUBMISSION,
-        request_id,
-        payload,
-    )
-    .await?
-    {
-        transaction.rollback().await?;
-        if !matches {
-            return Ok(DecisionOutcome::Conflict);
-        }
-        let Some(recorded_id) = resource_id else {
-            return Ok(DecisionOutcome::Missing);
-        };
-        let mut connection = pool.acquire().await?;
-        return Ok(match submission_record(&mut connection, project_id, recorded_id).await? {
-            Some(record) => DecisionOutcome::Existing(record),
-            None => DecisionOutcome::Missing,
-        });
-    }
-    let locked = sqlx::query(&format!(
-        "SELECT {SUBMISSION_COLUMNS} FROM knowledge_submissions s WHERE s.id = $1 AND s.project_id = $2 FOR UPDATE"
-    ))
-    .bind(submission_id)
-    .bind(project_id)
-    .fetch_optional(&mut *transaction)
-    .await?;
-    let Some(row) = locked else {
-        transaction.rollback().await?;
-        return Ok(DecisionOutcome::Missing);
-    };
-    let current = submission_from_row(row);
-    if current.state != "submitted" {
-        transaction.rollback().await?;
-        return Ok(DecisionOutcome::InvalidTransition);
-    }
-    let updated = sqlx::query(&format!(
-        "UPDATE knowledge_submissions SET state = $3, decision_comment = $4, decided_by = $5, decided_at = now() WHERE id = $1 AND project_id = $2 AND state = 'submitted' RETURNING {SUBMISSION_RETURN}"
-    ))
-    .bind(submission_id)
-    .bind(project_id)
-    .bind(decision)
-    .bind(comment)
-    .bind(subject)
-    .fetch_optional(&mut *transaction)
-    .await?;
-    let Some(row) = updated else {
-        transaction.rollback().await?;
-        return Ok(DecisionOutcome::InvalidTransition);
-    };
-    let record = submission_from_row(row);
-    record_request(
-        &mut transaction,
-        subject,
-        project_id,
-        OPERATION_DECIDE_SUBMISSION,
-        request_id,
-        payload,
-        Some(record.id),
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(DecisionOutcome::Decided(record))
-}
-
 async fn connection_record(
     connection: &mut PgConnection,
     project_id: &str,
@@ -601,21 +437,6 @@ async fn evidence_by_locator(
     .fetch_optional(&mut *connection)
     .await?;
     Ok(row.map(evidence_from_row))
-}
-
-async fn submission_record(
-    connection: &mut PgConnection,
-    project_id: &str,
-    submission_id: i64,
-) -> Result<Option<SubmissionRecord>, sqlx::Error> {
-    let row = sqlx::query(&format!(
-        "SELECT {SUBMISSION_COLUMNS} FROM knowledge_submissions s WHERE s.id = $1 AND s.project_id = $2"
-    ))
-    .bind(submission_id)
-    .bind(project_id)
-    .fetch_optional(&mut *connection)
-    .await?;
-    Ok(row.map(submission_from_row))
 }
 
 async fn journal_entry(

@@ -1,6 +1,7 @@
 pub(crate) mod engine_assets;
 mod change_review;
 mod dashboard;
+mod evidence_context;
 mod error;
 mod execution;
 mod execution_store;
@@ -400,6 +401,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/runs/{id}/notes", post(add_note))
         .route("/api/runs/{id}/events", get(sse::run_events))
         .route("/api/runs/{id}/evidence", post(add_evidence))
+        .route("/api/runs/{id}/evidence/{sequence}/context", get(evidence_context::get_context))
         .route(
             "/api/runs/{id}/executions",
             get(execution::list_executions).post(execution::create_execution),

@@ -43,7 +43,7 @@ impl Binding {
         Ok(binding)
     }
 
-    pub(super) async fn search(&self, snapshot: &str, query: &str) -> Result<Vec<Hit>, Failure> {
+    pub(super) async fn search(&self, snapshot: &str, query: &str) -> Result<SourceResults, Failure> {
         let result = self.call_tool("search_knowledge", json!({
             "snapshotKey": snapshot, "query": query, "limit": MAX_HITS,
         })).await?;
@@ -163,9 +163,37 @@ pub(crate) struct Hit {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SourceResults {
+pub(crate) struct SourceResults {
     snapshot_key: String,
-    hits: Vec<Hit>,
+    pub(crate) hits: Vec<Hit>,
+    #[serde(default)]
+    pub(crate) source_gaps: Vec<SourceGap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceGap {
+    pub(crate) source_id: String,
+    pub(crate) related_source_id: Option<String>,
+    pub(crate) reason: SourceGapReason,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SourceGapReason {
+    SourceUnavailable,
+    Timeout,
+    PermissionDenied,
+}
+
+impl SourceGapReason {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::SourceUnavailable => "取得不可",
+            Self::Timeout => "取得時間切れ",
+            Self::PermissionDenied => "利用権限なし",
+        }
+    }
 }
 
 pub(crate) fn structured_content(result: Value) -> Result<Value, Failure> {
@@ -177,7 +205,7 @@ pub(crate) fn structured_content(result: Value) -> Result<Value, Failure> {
     result.get("structuredContent").cloned().ok_or(Failure::InvalidResponse)
 }
 
-fn validate_result(result: Value, snapshot: &str) -> Result<Vec<Hit>, Failure> {
+fn validate_result(result: Value, snapshot: &str) -> Result<SourceResults, Failure> {
     let contents = structured_content(result)?;
     let output: SourceResults = serde_json::from_value(contents).map_err(|_| Failure::InvalidResponse)?;
     if output.snapshot_key != snapshot || output.hits.len() > MAX_HITS || output.hits.iter().any(|hit| {
@@ -186,7 +214,24 @@ fn validate_result(result: Value, snapshot: &str) -> Result<Vec<Hit>, Failure> {
     }) {
         return Err(Failure::InvalidResponse);
     }
-    Ok(output.hits)
+    // A partial response cannot declare the same source both retrieved and unavailable.
+    // A related source identifies the available side of an unconfirmed relationship.
+    let mut unavailable = std::collections::HashSet::new();
+    if output.source_gaps.len() > 8 || output.source_gaps.iter().any(|gap| {
+        !valid_source_scope(&gap.source_id)
+            || !unavailable.insert(gap.source_id.as_str())
+            || output.hits.iter().any(|hit| hit.source_id == gap.source_id)
+            || gap.related_source_id.as_ref().is_some_and(|id| {
+                !valid_source_scope(id) || !output.hits.iter().any(|hit| &hit.source_id == id)
+            })
+    }) {
+        return Err(Failure::InvalidResponse);
+    }
+    Ok(output)
+}
+
+fn valid_source_scope(value: &str) -> bool {
+    valid(value, 120) && value == value.trim() && !value.chars().any(char::is_control)
 }
 
 pub(super) fn valid(value: &str, max: usize) -> bool {
@@ -243,17 +288,43 @@ mod tests {
         };
         let query = "入力チェックはどこですか。";
         let hits = binding.search("synthetic-complete", query).await.unwrap();
-        assert_eq!(hits.len(), 3);
-        assert_eq!(hits[0].locator, "screen.jsp:1");
-        assert!(binding.search("synthetic-empty", query).await.unwrap().is_empty());
+        assert_eq!(hits.hits.len(), 3);
+        assert_eq!(hits.hits[0].locator, "screen.jsp:1");
+        assert!(binding.search("synthetic-empty", query).await.unwrap().hits.is_empty());
         assert!(matches!(binding.search("synthetic-unavailable", query).await, Err(Failure::Unavailable)));
         assert!(matches!(binding.search("synthetic-wrong-snapshot", query).await, Err(Failure::InvalidResponse)));
     }
 
     #[test]
+    fn partial_search_preserves_hits_and_rejects_inconsistent_coverage() {
+        let mut outcome = json!({"structuredContent":{
+            "snapshotKey":"r1", "hits":[{"sourceId":"Check.java","title":"Java","locator":"Check.java:1","excerpt":"call"}],
+            "sourceGaps":[{"sourceId":"schema.sql","relatedSourceId":"Check.java","reason":"source_unavailable"}]
+        }});
+        let valid = validate_result(outcome.clone(), "r1").unwrap();
+        assert_eq!(valid.hits.len(), 1);
+        assert_eq!(valid.source_gaps[0].source_id, "schema.sql");
+        let root = &mut outcome["structuredContent"];
+        let valid_gap = root["sourceGaps"][0].clone();
+        root["sourceGaps"] = json!([valid_gap.clone(), valid_gap.clone()]);
+        assert!(matches!(validate_result(outcome.clone(), "r1"), Err(Failure::InvalidResponse)));
+        outcome["structuredContent"]["sourceGaps"] = json!([valid_gap]);
+        outcome["structuredContent"]["sourceGaps"][0]["sourceId"] = json!("Check.java");
+        assert!(matches!(validate_result(outcome.clone(), "r1"), Err(Failure::InvalidResponse)));
+        outcome["structuredContent"]["sourceGaps"][0]["sourceId"] = json!("schema.sql");
+        outcome["structuredContent"]["sourceGaps"][0]["relatedSourceId"] = json!("missing.java");
+        assert!(matches!(validate_result(outcome.clone(), "r1"), Err(Failure::InvalidResponse)));
+        outcome["structuredContent"]["sourceGaps"][0]["relatedSourceId"] = Value::Null;
+        outcome["structuredContent"]["hits"] = json!([]);
+        let no_hits = validate_result(outcome, "r1").unwrap();
+        assert!(no_hits.hits.is_empty());
+        assert_eq!(no_hits.source_gaps.len(), 1);
+    }
+
+    #[test]
     fn invalid_snapshot_and_failed_calls_do_not_become_zero_hits() {
         let result = json!({"structuredContent":{"snapshotKey":"r1","hits":[]}});
-        assert!(validate_result(result.clone(), "r1").unwrap().is_empty());
+        assert!(validate_result(result.clone(), "r1").unwrap().hits.is_empty());
         assert!(matches!(validate_result(result, "r2"), Err(Failure::InvalidResponse)));
         assert!(matches!(validate_result(json!({"isError":true}), "r1"), Err(Failure::Unavailable)));
     }

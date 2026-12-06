@@ -75,6 +75,7 @@ pub struct ExecutionInput {
     pub objective: String,
     pub pinned_source_ids: Vec<i64>,
     pub external_evidence: Vec<PinnedExternalEvidence>,
+    pub(crate) external_source_gaps: Vec<crate::knowledge::search::SourceGap>,
     pub engine: Option<EngineSpec>,
 }
 
@@ -357,6 +358,16 @@ impl Adapter {
         match self {
             Self::Fixture(_) | Self::Failures(_) => "1".to_owned(),
             Self::Codex(adapter) => adapter.version().to_owned(),
+        }
+    }
+
+    /// Internal release-proof identity, never written to client-visible JSON.
+    pub(crate) fn gate_fingerprint(&self) -> Option<String> {
+        match self {
+            Self::Codex(adapter) => adapter.gate_fingerprint(),
+            // Explicitly synthetic. It can never match a Codex proof.
+            Self::Fixture(_) => Some("fixture-v1".to_owned()),
+            Self::Failures(_) => None,
         }
     }
 

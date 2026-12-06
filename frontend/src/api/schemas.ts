@@ -70,6 +70,14 @@ export const runEventSchema = z.object({
 })
 
 export const localSourceSchema = z.object({ id: positiveInteger, name: z.string(), importedAt: timestamp })
+export const evidenceContextSchema = z.object({
+  source: localSourceSchema,
+  anchorLine: positiveInteger,
+  lines: z.array(z.object({ line: positiveInteger, text: z.string(), clipped: z.boolean() })).min(1).max(11),
+  omittedBefore: z.boolean(),
+  omittedAfter: z.boolean(),
+})
+export type EvidenceContext = z.infer<typeof evidenceContextSchema>
 export const localSourceVersionsSchema = z.object({ versions: z.array(localSourceSchema).max(100), truncated: z.boolean() })
 export const localSourceDiffSchema = z.object({
   before: localSourceSchema, after: localSourceSchema,
@@ -125,6 +133,7 @@ export const executionFailureCodeSchema = z.enum([
   'engine_invalid_output',
   'plugin_unauthorized',
   'engine_asset_unsupported',
+  'engine_quality_runtime_changed',
   'engine_mcp_opt_in_required',
   'engine_mcp_unconfigured',
   'engine_mcp_unavailable',
@@ -204,6 +213,12 @@ export const engineReleaseSchema = z.object({
   budget: jsonObject,
   assetVersionIds: z.array(positiveInteger),
   candidate: z.literal(true).optional(),
+  qualityPolicy: z.object({
+    requiredCaseVersionIds: z.array(positiveInteger),
+    maxLatencyMs: positiveInteger,
+    baselineReleaseId: positiveInteger.nullable(),
+    runtimeProfile: z.string(),
+  }).optional(),
   qualityGate: z.object({
     evalRunId: positiveInteger,
     maxLatencyMs: positiveInteger,
@@ -395,6 +410,13 @@ const localSearchTraceSchema = z.object({
   contextHits: z.array(z.object({ sourceId: positiveInteger, line: positiveInteger })).max(102).optional(),
 })
 
+const externalSourceGapSchema = z.object({
+  sourceId: z.string().min(1).max(120),
+  relatedSourceId: z.string().min(1).max(120).nullable(),
+  reason: z.enum(['source_unavailable', 'timeout', 'permission_denied']),
+})
+export type ExternalSourceGap = z.infer<typeof externalSourceGapSchema>
+
 export const executionEventPayloadSchema = z.object({
   executionId: positiveInteger,
   status: executionStatusSchema.optional(),
@@ -405,7 +427,8 @@ export const executionEventPayloadSchema = z.object({
   externalSnapshotSearch: z.object({
     snapshotId: positiveInteger,
     snapshotKey: z.string(),
-    state: z.enum(['matched', 'no_match', 'source_unavailable']),
+    state: z.enum(['matched', 'partial', 'no_match', 'source_unavailable']),
+    sourceGaps: z.array(externalSourceGapSchema).max(8).optional(),
     hitCount: z.number().int().nonnegative().max(20).nullable(),
     pinnedCount: z.number().int().nonnegative().max(8),
     unavailableReason: z.string().nullable(),
@@ -568,7 +591,8 @@ export const knowledgeConnectionSchema = z.object({
 export const externalKnowledgeSearchSchema = z.object({
   snapshotId: positiveInteger,
   snapshotKey: z.string(),
-  state: z.enum(['matched', 'no_match', 'source_unavailable']),
+  state: z.enum(['matched', 'partial', 'no_match', 'source_unavailable']),
+  sourceGaps: z.array(externalSourceGapSchema).max(8).optional(),
   unavailableReason: z.string().nullable(),
   hits: z.array(z.object({
     sourceId: z.string(),
@@ -576,9 +600,15 @@ export const externalKnowledgeSearchSchema = z.object({
     locator: z.string(),
     excerpt: z.string(),
   })).max(20),
-}).refine(({ state, hits, unavailableReason }) => state === 'matched'
-  ? hits.length > 0 && unavailableReason === null
-  : hits.length === 0 && (state === 'no_match' ? unavailableReason === null : !!unavailableReason))
+}).refine(({ state, hits, unavailableReason, sourceGaps }) => {
+  if (state === 'partial') return !!sourceGaps?.length && unavailableReason === null &&
+    sourceGaps.every(gap => !hits.some(hit => hit.sourceId === gap.sourceId) &&
+      (!gap.relatedSourceId || hits.some(hit => hit.sourceId === gap.relatedSourceId)))
+  if (sourceGaps?.length) return false
+  return state === 'matched'
+    ? hits.length > 0 && unavailableReason === null
+    : hits.length === 0 && (state === 'no_match' ? unavailableReason === null : !!unavailableReason)
+})
 export type ExternalKnowledgeSearch = z.infer<typeof externalKnowledgeSearchSchema>
 
 export const knowledgeGraphDirectionSchema = z.enum(['incoming', 'outgoing', 'both'])

@@ -17,7 +17,7 @@ import { useProductProjects } from '../../app/product-projects'
 import { formatDateTime } from '../../app/strings'
 import { Badge, Button, Empty, Field, LinkButton, Modal, Notice, PageHeader, Panel } from '../../ui/components'
 
-import { ArchivePreview, ineligibleArchive, missingArchiveEvidence } from './archive-preview'
+import { ArchivePreview, missingArchiveEvidence } from './archive-preview'
 
 const title = 'レビュー・申請'
 const description = '調査の報告をアーカイブし、明示的に提出した申請を人が審査します。'
@@ -232,7 +232,7 @@ export function ReviewsProduct() {
           {archives.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>版</th><th>内容ハッシュ</th><th>アーカイブ日時</th><th>操作</th></tr></thead><tbody>
             {archives.map(item => {
               const parsed = runReportSchema.safeParse(item.report)
-              const canSubmit = parsed.success && !ineligibleArchive(parsed.data)
+              const canSubmit = parsed.success && parsed.data.runId === item.runId && !missingArchiveEvidence(parsed.data)
               return <tr key={item.id}>
               <td><strong>revision {item.revision}</strong><small className="block muted">アーカイブ {item.id} ／ {item.archivedBy ?? '—'}
                 {parsed.success && parsed.data.execution && ` ／ 実行 #${parsed.data.execution.id}`}</small></td>
@@ -253,7 +253,7 @@ export function ReviewsProduct() {
         <Panel title="申請と審査の流れ" icon={ClipboardCheck}><div className="panel-body">
           <ol>
             <li>最新の実行の所見を確認して報告をアーカイブする。実行結果のみの記録は申請できない。</li>
-            <li>アーカイブごとに申請理由付きで申請する（進行中・承認済みの申請があると 409）。</li>
+            <li>出典・原文がそろった固定版だけに申請理由を付けて提出する（進行中・承認済みの申請があると 409）。</li>
             <li>審査者が承認または差し戻しを記録する。</li>
           </ol>
           <Notice>承認を記録しても、正式なナレッジベースへの反映はこの段階では行いません。反映は別の明示的な処理として後で接続します。</Notice>
@@ -270,7 +270,7 @@ export function ReviewsProduct() {
       <Notice>申請はアーカイブごとに 1 件です。進行中または承認済みの申請があるアーカイブには追加できません。</Notice>
     </Modal>}
     {preview && <Modal title="アーカイブの確認" close={() => setPreview(undefined)}>
-      {report ? <ArchivePreview archive={preview} report={report}/> : <Notice tone="red">固定版の報告を表示できません。</Notice>}
+      {report ? <ArchivePreview projectId={projectId} archive={preview} report={report}/> : <Notice tone="red">固定版の報告を表示できません。</Notice>}
     </Modal>}
     {review && <Modal title="ナレッジ登録申請の審査" close={() => setReview(undefined)} actions={review.state === 'submitted' && <>
       <Button disabled={pending !== '' || !activeArchive} onClick={() => decide('returned')}>差し戻す</Button>
@@ -280,7 +280,7 @@ export function ReviewsProduct() {
       <p>{review.reason}</p>
       {reviewError ? <><Notice tone="red">{reviewError}</Notice><Button onClick={() => setRetryReview(value => value + 1)}>再試行</Button></>
         : !activeArchive ? <p role="status">審査対象の固定版を読み込み中…</p>
-        : report ? <ArchivePreview archive={activeArchive} report={report}/>
+        : report ? <ArchivePreview projectId={projectId} archive={activeArchive} report={report}/>
         : <Notice tone="red">固定版の報告を表示できません。現在の Run で代用せず、差し戻してください。</Notice>}
       {review.state === 'submitted'
         ? <Field label="審査コメント" hint="2,000 文字以内。省略できます。"><textarea rows={4} value={comment} onChange={event => setComment(event.target.value)}/></Field>

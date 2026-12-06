@@ -15,19 +15,19 @@ use crate::runtime::{Adapter, CancellationSignal, ExecutionInput, ProgressSink};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(1000);
 
-pub fn spawn_worker(state: AppState) -> tokio::task::JoinHandle<()> {
+pub fn spawn_worker(state: AppState, mut stop: tokio::sync::watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let pool = state.store.pool().clone();
-        if let Err(error) = store::recover_interrupted(&pool).await {
-            eprintln!("eval recovery failure: {error}");
-        }
-        loop {
+        while !*stop.borrow() {
             match store::claim_run(&pool).await {
                 Ok(Some(claimed)) => run_eval(&state, claimed).await,
                 Ok(None) => {}
                 Err(error) => eprintln!("eval claim failure: {error}"),
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            tokio::select! {
+                _ = stop.wait_for(|value| *value) => break,
+                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+            }
         }
     })
 }
@@ -66,11 +66,14 @@ pub(crate) async fn run_eval(state: &AppState, claimed: ClaimedEvalRun) {
         } else {
             claimed.comparison_release_id
         };
+        let before_fingerprint = adapter.gate_fingerprint();
         let (status, detail) = evaluate(state, &adapter, &claimed, case, release_id, &claimed.source_ids).await;
         if status == "error" {
             errored += 1;
         }
-        if let Err(error) = store::insert_result(pool, claimed.id, case.case_version_id, &case.side, status, &detail).await
+        let after_fingerprint = adapter.gate_fingerprint();
+        let attested = before_fingerprint.as_deref().filter(|fingerprint| after_fingerprint.as_deref() == Some(*fingerprint));
+        if let Err(error) = store::insert_result(pool, claimed.id, case.case_version_id, &case.side, status, &detail, attested).await
         {
             eprintln!("eval result failure: {error}");
             settle(pool, claimed.id, "failed", Some("storage_failed")).await;
@@ -147,6 +150,7 @@ async fn evaluate(
         objective: case.objective.clone(),
         pinned_source_ids: source_ids.to_vec(),
         external_evidence: Vec::new(),
+        external_source_gaps: Vec::new(),
         engine: Some(engine),
     };
     let started = Instant::now();

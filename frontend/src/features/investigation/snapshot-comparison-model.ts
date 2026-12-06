@@ -1,9 +1,9 @@
-import type { ExternalKnowledgeSearch, RunExternalEvidence } from '../../api/schemas'
+import type { ExternalKnowledgeSearch, ExternalSourceGap, RunExternalEvidence } from '../../api/schemas'
 
 export type SnapshotPin = { id: number; snapshotKey: string }
 type Hit = ExternalKnowledgeSearch['hits'][number]
 type SearchFailure = { state: 'unavailable'; reason: string }
-export type ComparisonSide = SearchFailure | { state: 'no_match' | 'matched'; hits: Hit[] }
+export type ComparisonSide = SearchFailure | { state: 'no_match' | 'matched'; hits: Hit[] } | { state: 'partial'; hits: Hit[]; gaps: ExternalSourceGap[] }
 
 const unavailableReasons: Record<string, string> = {
   mcp_unconfigured: 'MCP アダプターが設定されていません。',
@@ -20,6 +20,7 @@ export function normalizeComparisonSide(pin: SnapshotPin, response: ExternalKnow
   if (response.state === 'source_unavailable') {
     return { state: 'unavailable', reason: unavailableReasons[response.unavailableReason ?? ''] ?? '接続先の応答を確認できません。' }
   }
+  if (response.state === 'partial') return { state: 'partial', hits: response.hits, gaps: response.sourceGaps ?? [] }
   return { state: response.state, hits: response.hits }
 }
 
@@ -49,7 +50,8 @@ export function compareSearchHits(before: ComparisonSide, after: ComparisonSide)
   return [...pairs.values()].map(pair => ({
     ...pair,
     state: pair.before.length > 1 || pair.after.length > 1 ? 'conflict'
-      : before.state === 'unavailable' || after.state === 'unavailable' ? 'unavailable'
+      : before.state === 'unavailable' || after.state === 'unavailable' ||
+          (before.state === 'partial' && !pair.before.length) || (after.state === 'partial' && !pair.after.length) ? 'unavailable'
         : !pair.before.length ? 'only_after'
           : !pair.after.length ? 'only_before'
             : pair.before[0].excerpt === pair.after[0].excerpt ? 'same' : 'changed',
@@ -58,7 +60,7 @@ export function compareSearchHits(before: ComparisonSide, after: ComparisonSide)
 
 export function assessSavedQuote(item: RunExternalEvidence, side: ComparisonSide) {
   if (!item.verifiedSourceId) return 'unverified'
-  if (side.state === 'unavailable') return 'unavailable'
+  if (side.state === 'unavailable' || (side.state === 'partial' && side.gaps.some(gap => gap.sourceId === item.verifiedSourceId))) return 'unavailable'
   const excerpts = new Set(side.hits
     .filter(hit => hit.sourceId === item.verifiedSourceId && hit.locator === item.locator)
     .map(hit => hit.excerpt))

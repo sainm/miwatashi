@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 
 use super::store::append_event;
-use crate::knowledge::{run_snapshot::{self, Snapshot}, search::Hit};
+use crate::knowledge::{run_snapshot::{self, Snapshot}, search::{Hit, SourceGap, SourceResults}};
 use super::{Store, sources};
 use crate::runtime::{
     EngineSpec, ExaminedScope, PinnedExternalEvidence, MAX_EXTERNAL_EVIDENCE_PER_EXECUTION, ExecutionOutput, FindingDraft, EvidenceRef, Target, MAX_EVIDENCE_PER_FINDING,
@@ -661,8 +661,8 @@ impl Store {
     /// Returning None means this execution was stopped before its results could be committed.
     pub(crate) async fn record_snapshot_search(
         &self, execution_id: i64, run_id: i64, snapshot: &Snapshot,
-        result: Result<Vec<Hit>, crate::knowledge::search::Failure>,
-    ) -> Result<Option<(String, Vec<PinnedExternalEvidence>)>, sqlx::Error> {
+        result: Result<SourceResults, crate::knowledge::search::Failure>,
+    ) -> Result<Option<(String, Vec<PinnedExternalEvidence>, Vec<SourceGap>)>, sqlx::Error> {
         let mut tx = self.pool().begin().await?;
         let running: Option<String> = sqlx::query_scalar(
             "SELECT status FROM run_executions WHERE id = $1 AND run_id = $2
@@ -676,10 +676,12 @@ impl Store {
 
         let mut reason = None;
         let mut hits: Vec<Hit> = Vec::new();
+        let mut source_gaps = Vec::new();
         match result {
             Err(error) => reason = Some(error.code()),
-            Ok(items) => {
-                for hit in items {
+            Ok(outcome) => {
+                source_gaps = outcome.source_gaps;
+                for hit in outcome.hits {
                     if let Some(old) = hits.iter().find(|old| old.locator == hit.locator) {
                         if old.excerpt != hit.excerpt || old.source_id != hit.source_id {
                             reason = Some("mcp_invalid_response");
@@ -732,22 +734,28 @@ impl Store {
             }
         }
         let (state, message) = if reason.is_some() {
+            source_gaps.clear();
             ("source_unavailable", "固定 Snapshot を取得できません。所見は生成しません。")
+        } else if !source_gaps.is_empty() {
+            ("partial", "固定 Snapshot の一部を取得できません。確認できた引用と、未確認の資料範囲を分けて保存しました。")
         } else if pins.is_empty() {
             ("no_match", "固定 Snapshot の検索は成功しましたが該当なし（0 件）。所見は生成しません。")
         } else {
             ("matched", "固定 Snapshot で一致した読み取り専用の根拠を固定しました。")
         };
-        let payload = json!({
+        let mut payload = json!({
             "executionId": execution_id, "stage": "external_snapshot_search", "message": message,
             "externalSnapshotSearch": { "snapshotId": snapshot.id, "snapshotKey": snapshot.key,
                 "state": state, "hitCount": if reason.is_some() { None } else { Some(returned) },
                 "pinnedCount": pins.len(), "unavailableReason": reason },
         });
+        if !source_gaps.is_empty() {
+            payload["externalSnapshotSearch"]["sourceGaps"] = json!(&source_gaps);
+        }
         append_event(&mut tx, run_id, "execution.progress", None, None, None, Some(&payload)).await?;
         tx.commit().await?;
         self.signal();
-        Ok(Some((state.to_owned(), pins)))
+        Ok(Some((state.to_owned(), pins, source_gaps)))
     }
 
     pub async fn execution_status(&self, execution_id: i64) -> Result<Option<String>, sqlx::Error> {
@@ -1404,6 +1412,7 @@ mod tests {
             objective: claimed.objective,
             pinned_source_ids: claimed.source_ids,
             external_evidence: claimed.external_evidence,
+            external_source_gaps: Vec::new(),
             engine: claimed.engine,
         };
         let cancellation = CancellationSignal::new();

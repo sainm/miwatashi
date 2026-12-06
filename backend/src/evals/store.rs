@@ -513,15 +513,17 @@ pub async fn insert_result(
     side: &str,
     status: &str,
     detail: &Value,
+    runtime_fingerprint: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO eval_results (eval_run_id, case_version_id, side, status, detail_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (eval_run_id, case_version_id, side) DO NOTHING",
+        "INSERT INTO eval_results (eval_run_id, case_version_id, side, status, detail_json, runtime_fingerprint) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (eval_run_id, case_version_id, side) DO NOTHING",
     )
     .bind(eval_run_id)
     .bind(case_version_id)
     .bind(side)
     .bind(status)
     .bind(detail)
+    .bind(runtime_fingerprint)
     .execute(pool)
     .await?;
     Ok(())

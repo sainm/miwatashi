@@ -600,12 +600,29 @@ async fn create_release(
     } else {
         authorize(&state, &project_id, if request.stage_for_evaluation { &ADMIN_ROLES } else { &AUTHOR_ROLES }).await?;
     }
+    if request.stage_for_evaluation != request.quality_policy.is_some() {
+        return Err(invalid_input("公開候補を登録する時だけ、確認済みの評価方針が必要です。"));
+    }
+    if let Some(policy) = request.quality_policy.as_mut() {
+        policy.required_case_version_ids.sort_unstable();
+        if !(1..=300_000).contains(&policy.max_latency_ms)
+            || !(2..=50).contains(&policy.required_case_version_ids.len())
+            || policy.required_case_version_ids.iter().any(|id| *id <= 0)
+            || policy.required_case_version_ids.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(invalid_input("異なるケース版 2～50 件と、1～300000 ms の固定上限を指定してください。"));
+        }
+    }
+    let runtime = if request.stage_for_evaluation || request.promote.is_some() {
+        state.adapter.as_ref().and_then(|adapter| adapter.gate_fingerprint().map(|fingerprint| (adapter.name(), fingerprint)))
+    } else { None };
     let mut canonical = json!({
         "revision": request.revision,
         "assetVersionIds": request.asset_version_ids,
     });
     if request.stage_for_evaluation {
         canonical["stageForEvaluation"] = json!(true);
+        canonical["qualityPolicy"] = json!(request.quality_policy);
     }
     if let Some(promotion) = &request.promote {
         canonical["promote"] = json!(promotion);
@@ -622,6 +639,8 @@ async fn create_release(
         &request.asset_version_ids,
         request.stage_for_evaluation,
         request.promote.as_ref(),
+        request.quality_policy.as_ref(),
+        runtime.as_ref().map(|(profile, fingerprint)| (*profile, fingerprint.as_str())),
     )
     .await?
     {
@@ -695,6 +714,10 @@ mod tests {
     }
 
     async fn harness() -> Harness {
+        harness_with_fixture(false).await
+    }
+
+    async fn harness_with_fixture(fixture: bool) -> Harness {
         let guard = TEST_LOCK.lock().await;
         let url = std::env::var("MIWATASHI_TEST_DATABASE_URL")
             .expect("MIWATASHI_TEST_DATABASE_URL を設定してください。");
@@ -704,7 +727,7 @@ mod tests {
         let address = listener.local_addr().expect("addr");
         let state = AppState {
             store: store.clone(),
-            adapter: None,
+            adapter: fixture.then(|| crate::runtime::Adapter::Fixture(crate::runtime::fixture::FixtureAdapter::new(store.clone()))),
         };
         tokio::spawn(async move {
             let _ = axum::serve(listener, router(state)).await;
@@ -925,7 +948,7 @@ mod tests {
 
     #[tokio::test]
     async fn staged_engine_requires_admin_and_cannot_enter_runtime_fallback() {
-        let harness = harness().await;
+        let harness = harness_with_fixture(true).await;
         let project_id = unique_id("registry-gate");
         create_project(&harness, &project_id).await;
         let engine = create_engine(&harness, &project_id, "engine", draft()).await;
@@ -933,7 +956,14 @@ mod tests {
         let releases = format!("/api/projects/{project_id}/engines/{engine_id}/releases");
         let validations = format!("/api/projects/{project_id}/engines/{engine_id}/validations");
         assert_eq!(call(harness.address, "POST", &validations, Some(json!({"revision":1}))).await.0, 200);
-        let staged = json!({"requestId":"staged","revision":1,"stageForEvaluation":true});
+        let eval_case: i64 = sqlx::query_scalar("INSERT INTO eval_cases (project_id, key) VALUES ($1, 'gate-test') RETURNING id")
+            .bind(&project_id).fetch_one(harness.store.pool()).await.unwrap();
+        let versions: Vec<i64> = sqlx::query_scalar(
+            "INSERT INTO eval_case_versions (case_id, version_no, objective, expected_json, content_hash)
+             VALUES ($1, 1, 'test', '{}', 'a'), ($1, 2, 'test', '{}', 'b') RETURNING id",
+        ).bind(eval_case).fetch_all(harness.store.pool()).await.unwrap();
+        let staged = json!({"requestId":"staged","revision":1,"stageForEvaluation":true,
+            "qualityPolicy":{"requiredCaseVersionIds":versions,"maxLatencyMs":2000}});
         sqlx::query("UPDATE project_members SET role = 'author' WHERE project_id = $1 AND subject_id = 'local-user'")
             .bind(&project_id).execute(harness.store.pool()).await.unwrap();
         assert_eq!(call(harness.address, "POST", &releases, Some(staged.clone())).await.0, 403);

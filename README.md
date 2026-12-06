@@ -38,6 +38,20 @@ npm run dev
 静的資格情報の変更には再起動が必要です。サーバーは引き続き
 127.0.0.1 のみで待ち受けます。実際の企業アカウントや公開環境は未検証です。
 
+## 単一起動と停止
+
+同じ PostgreSQL データベースで実行ワーカーを動かす Miwatashi は
+一つです。専用 DB セッションで[セッション単位のアドバイザリロック](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS)
+を取得できない二つ目のプロセスは、調査の状態を触らずに停止します。
+起動復旧が完了してから HTTP を受け付けます。SIGTERM／Ctrl+C では
+新しい受付とワーカーの新規取得を止め、短い猶予の後に未完了の処理を
+次回起動の復旧に残します。ロックのセッションを失った場合は停止し、
+自動的に再接続してロックを取り直しません。
+
+DB セッションを保持できる接続を使い、トランザクション単位の接続
+プール経由では利用しないでください。複数レプリカでの並列運転や
+DB フェイルオーバー時の無停止切り替えを保証する構成ではありません。
+
 ## 工程構成
 
 ```text
@@ -61,7 +75,7 @@ miwatashi/
 | 調査画面の改善 | `frontend/src/features/investigation/` |
 | ナレッジ探索やチャットの改善 | `frontend/src/features/knowledge-explorer.tsx`、`chat.tsx` |
 | エンジン、Skill／MCP／Agent、プラグインの改善 | `frontend/src/features/studio/`、`management/` |
-| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 97 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
+| API の実装 | `backend/src/main.rs` から開始。実装済みは契約 98 操作のすべて（health、Run・ローカル資料・実行と所見、プロジェクト・Engine・メンバー・プロファイル、会話と利用者設定、ナレッジ、Evals、Run の文脈・候補・工程評価・報告、アーカイブと申請・審査、制作資産 Skill／MCP／Agent、市場と利用許可）。 |
 | Codex と MCP の接続確認 | `poc/src/codex.rs`（App Server）、`knowledge.rs`（MCP サンプル）、`model_fixture.rs`（固定モデル応答）。手順は [技術 PoC](docs/TECHNICAL_POC_ja.md)。 |
 
 npm の定義・ロックファイルはルートと `frontend/package.json`、TypeScript／Vite／Playwright の設定は `frontend/` にあります。Rust のマニフェスト、ロックファイル、ツールチェーン指定は `backend/` と `poc/` に独立して配置しています。

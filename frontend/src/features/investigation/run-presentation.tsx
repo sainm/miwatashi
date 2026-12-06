@@ -9,6 +9,7 @@ import '@openuidev/react-ui/styles/index.css'
 import { z } from 'zod/v4'
 import { executionEventPayloadSchema, type Execution, type Finding, type InvestigationPlan, type RunEvent } from '../../api/schemas'
 import { executionStatusLabels, impactLabels, reviewStateLabels, targetKindLabels } from '../../app/strings'
+import { EvidenceContextButton, type EvidenceScope } from './evidence-context'
 import { evidenceLabel } from './evidence-label'
 import { readSupplementEvent, supplementFor } from './supplement-progress'
 import { planRankFor, unresolvedFor } from './plan-ranking'
@@ -20,6 +21,7 @@ type Presentation = {
   execution?: Execution
   findings?: Finding[]
   evidence?: RunEvent[]
+  evidenceScope?: EvidenceScope
   supplementEvents?: RunEvent[]
   rankingEvents?: RunEvent[]
   renderFinding?: (finding: Finding) => ReactNode
@@ -64,12 +66,13 @@ function Findings({ findings, plan, renderFinding }: Presentation) {
   </Accordion>
 }
 
-function Evidence({ evidence }: { evidence?: RunEvent[] }) {
+function Evidence({ evidence, evidenceScope }: Pick<Presentation, 'evidence' | 'evidenceScope'>) {
   if (!evidence?.length) return <p className="muted">根拠はまだありません。</p>
   return <div className="table-scroll"><Table>
     <TableHeader><TableRow><TableHead>資料と位置</TableHead><TableHead>抜粋</TableHead></TableRow></TableHeader>
     <TableBody>{evidence.map(event => <TableRow key={event.sequence}>
-      <TableCell>{evidenceLabel(event)}</TableCell><TableCell>{event.text}</TableCell>
+      <TableCell>{evidenceLabel(event)}{evidenceScope && <div><EvidenceContextButton event={event} scope={evidenceScope}/></div>}</TableCell>
+      <TableCell>{event.text}</TableCell>
     </TableRow>)}</TableBody>
   </Table></div>
 }
@@ -226,7 +229,7 @@ const RunView = defineComponent({
       case 'unresolved': return <Unresolved {...data}/>
       case 'rankedPlan': return <RankedPlan {...data}/>
       case 'supplement': return <Supplement {...data}/>
-      case 'evidence': return <Evidence evidence={data.evidence}/>
+      case 'evidence': return <Evidence evidence={data.evidence} evidenceScope={data.evidenceScope}/>
       case 'briefing': return <>
         {data.execution && <div className="investigation-tags">
           <Tag variant="info" text={executionStatusLabels[data.execution.status]}/>
@@ -240,7 +243,7 @@ const RunView = defineComponent({
           {unresolvedFor(data.execution, data.rankingEvents).length > 0 && <AccordionItem value="unresolved"><AccordionTrigger text="実行後の未確認事項"/><AccordionContent><Unresolved {...data}/></AccordionContent></AccordionItem>}
           {supplementFor(data.execution, data.supplementEvents) && <AccordionItem value="supplement"><AccordionTrigger text="補足調査"/><AccordionContent><Supplement {...data}/></AccordionContent></AccordionItem>}
           {data.execution && <AccordionItem value="findings"><AccordionTrigger text="影響所見"/><AccordionContent><Findings {...data}/></AccordionContent></AccordionItem>}
-          {!!data.evidence?.length && <AccordionItem value="evidence"><AccordionTrigger text="最近の根拠"/><AccordionContent><Evidence evidence={data.evidence}/></AccordionContent></AccordionItem>}
+          {!!data.evidence?.length && <AccordionItem value="evidence"><AccordionTrigger text="最近の根拠"/><AccordionContent><Evidence evidence={data.evidence} evidenceScope={data.evidenceScope}/></AccordionContent></AccordionItem>}
         </Accordion>
       </>
     }
